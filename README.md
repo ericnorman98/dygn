@@ -24,7 +24,8 @@ Dygn öppnar en exempelvilla på 160 m² i Göteborg när du startar programmet 
    **Luftbehandling** anger du fläktarnas SFP och ställer in värmeåtervinning och tilluftsbatterier.
 4. Lägg in ytor, fönster, dörrar och köldbryggor under **Zoner**. Ange till- och frånluftsflöden
    och välj aggregat och ordinarie driftfall för varje zon. Ange avvikande tider efter datum,
-   veckodag och klockslag.
+   veckodag och klockslag. Typåret börjar en måndag och har 365 dagar. Dela tider som passerar
+   midnatt i två rader med rätt datum och veckodagar.
 5. Välj system för värme, tappvarmvatten, kyla och solel under **Installationer**.
 
 Nyckeltalen uppdateras när du ändrar indata. **Energibalans** visar tillförd och avgiven värme

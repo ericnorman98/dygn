@@ -335,6 +335,11 @@ impl Construction {
 }
 
 impl ScheduleRule {
+    /// January 1 is Monday in the model year, including when a period spans New Year.
+    pub(crate) fn applies_in_typical_year(&self, day: u16, hour: u8) -> bool {
+        self.applies(day, usize::from(day % 7), hour)
+    }
+
     /// `day` counts from 0 for 1 January, `weekday` from 0 for Monday.
     pub fn applies(&self, day: u16, weekday: usize, hour: u8) -> bool {
         let day = day + 1;
@@ -373,7 +378,7 @@ impl Zone {
         self.schedule
             .iter()
             .rev()
-            .find(|rule| rule.applies(day as u16, day % 7, hour))
+            .find(|rule| rule.applies_in_typical_year(day as u16, hour))
             .map_or(self.operating_case, |rule| rule.operating_case)
     }
 }

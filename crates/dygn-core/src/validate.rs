@@ -203,9 +203,9 @@ fn check_zone(project: &Project, zone: &Zone, findings: &mut Findings) {
     if zone.schedule.iter().any(|r| {
         !(1..=365).contains(&r.first_day)
             || !(1..=365).contains(&r.last_day)
-            || !r.weekdays.contains(&true)
             || r.from_hour >= r.to_hour
             || r.to_hour > 24
+            || !(0..365).any(|day| r.applies_in_typical_year(day, r.from_hour))
     }) {
         findings.add(at, Problem::InvalidSchedule);
     }

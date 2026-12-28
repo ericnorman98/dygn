@@ -64,7 +64,7 @@ hint:
   zone_systems: Ett tomt effektfält innebär att effekten är obegränsad.
   parts: Dra av fönster och dörrar från ytan. Mät riktningen medurs från norr och lutningen från horisontalplanet. För mark och ouppvärmda utrymmen ersätts riktningen av omkrets (m) respektive reduktionsfaktor (%).
   windows: Mät höjden från marken till fönstrets mitt. Horisontvinkeln mäts från horisontalplanet till hindrets överkant.
-  schedule: Raderna ersätter ordinarie drift under angivna tider. Om tiderna överlappar gäller den sista raden. Skriv datum som dag/månad.
+  schedule: Raderna ersätter ordinarie drift. Vid överlapp gäller sista raden. Skriv dag/månad. Typåret börjar en måndag.
   heat_pump: Vid kombinerad drift prioriterar värmepumpen tappvarmvatten.
   heating: Välj energibärare för uppvärmning och tappvarmvatten. Med värmepump gäller valet tillskottsvärmen.
   cooling: Kylkällan försörjer både rum och kylbatterier. Ange börvärdet för rumskyla under Driftfall.
@@ -398,7 +398,7 @@ problem:
   no_envelope: Lägg in zonens ytor. Byggnaden måste ha en klimatskärm.
   non_positive_loss: Zonens värmeförlust genom klimatskärmen måste vara positiv. Kontrollera ytor och köldbryggor.
   no_cooling_source: Välj en kylkälla för rumskyla eller kylbatteri, eller stäng av kylan i driftfallet eller aggregatet.
-  invalid_schedule: Kontrollera datum och veckodagar. Ange start före slut mellan kl. 0 och 24. Dela tider över midnatt i två rader.
+  invalid_schedule: Välj en veckodag som infaller mellan datumen. Typåret börjar en måndag. Ange start före slut mellan kl. 0 och 24. Dela tider över midnatt i två rader.
   impossible_cop: Värmepumpens COP överstiger modellens teoretiska gräns vid märktemperaturerna. Kontrollera COP och temperaturer.
   invalid_rating: Vid märkpunkten måste framledningstemperaturen vara högre än källtemperaturen.
   no_layers: Lägg till minst ett skikt i byggdelen.
