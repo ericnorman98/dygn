@@ -1,6 +1,8 @@
 //! Checks a project before it is calculated. Past this point the engine relies on its values.
 
-use crate::model::{Exposure, HeatSource, Id, Project, Zone};
+use crate::compliance::Envelope;
+use crate::model::{CoolingSource, EnergyCarrier, Exposure, HeatSource, Id, Project, Zone};
+use crate::solar::Orientation;
 
 /// Where a problem is, so that the interface can take the user there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,6 +24,11 @@ pub enum Problem {
     /// The named reference points to something that doesn't exist.
     Missing(&'static str),
     NoZones,
+    NoEnvelope,
+    NonPositiveLoss,
+    NoCoolingSource,
+    InvalidSchedule,
+    InvalidRating,
     NoLayers,
     DuplicateId,
     HeatsAboveCooling,
@@ -50,6 +57,11 @@ impl Findings {
         if !(min..=max).contains(&value) {
             self.add(place, Problem::OutOfRange(field));
         }
+    }
+
+    fn orientation(&mut self, place: Place, orientation: Orientation) {
+        self.range(place, "azimuth", orientation.azimuth_deg, 0.0, 360.0);
+        self.range(place, "tilt", orientation.tilt_deg, 0.0, 180.0);
     }
 
     fn unique(&mut self, ids: impl Iterator<Item = Id>, place: fn(Id) -> Place) {
@@ -89,13 +101,15 @@ fn check_zone(project: &Project, zone: &Zone, findings: &mut Findings) {
             Exposure::Unheated { reduction } => {
                 findings.range(at, "reduction", reduction, 0.0, 1.0);
             }
-            Exposure::Outdoor(_) | Exposure::Internal => {}
+            Exposure::Outdoor(orientation) => findings.orientation(at, orientation),
+            Exposure::Internal => {}
         }
         if project.construction(part.construction).is_none() {
             findings.add(at, Problem::Missing("construction"));
         }
     }
     for window in &zone.windows {
+        findings.orientation(at, window.orientation);
         findings.range(at, "area", window.area_m2, SMALLEST, ANY_AREA);
         findings.range(at, "height", window.height_m, -50.0, 1000.0);
         findings.range(at, "horizon", window.horizon_deg, 0.0, 89.0);
@@ -112,22 +126,37 @@ fn check_zone(project: &Project, zone: &Zone, findings: &mut Findings) {
         .iter()
         .map(|r| r.operating_case)
         .chain([zone.operating_case]);
-    if cases
-        .into_iter()
-        .any(|id| project.operating_case(id).is_none())
-    {
-        findings.add(at, Problem::Missing("operating_case"));
+    // Unused templates (e.g. the office case in the house library) do not need a plant.
+    for id in cases {
+        match project.operating_case(id) {
+            None => findings.add(at, Problem::Missing("operating_case")),
+            Some(case) if case.cool_to_c.is_some() && project.plant.cooling.is_none() => {
+                findings.add(Place::Plant, Problem::NoCoolingSource);
+            }
+            Some(_) => {}
+        }
     }
     if zone.schedule.iter().any(|r| {
-        !(1..=365).contains(&r.first_day) || !(1..=365).contains(&r.last_day) || r.to_hour > 24
+        !(1..=365).contains(&r.first_day)
+            || !(1..=365).contains(&r.last_day)
+            || !r.weekdays.contains(&true)
+            || r.from_hour >= r.to_hour
+            || r.to_hour > 24
     }) {
-        findings.add(at, Problem::OutOfRange("schedule"));
+        findings.add(at, Problem::InvalidSchedule);
     }
-    if zone
-        .air_handling_unit
-        .is_some_and(|id| project.air_handling_unit(id).is_none())
-    {
-        findings.add(at, Problem::Missing("air_handling_unit"));
+    if let Some(id) = zone.air_handling_unit {
+        match project.air_handling_unit(id) {
+            None => findings.add(at, Problem::Missing("air_handling_unit")),
+            Some(unit)
+                if unit.cool_supply_to_c.is_some()
+                    && zone.supply_air_l_s > 0.0
+                    && project.plant.cooling.is_none() =>
+            {
+                findings.add(Place::Plant, Problem::NoCoolingSource);
+            }
+            Some(_) => {}
+        }
     }
 }
 
@@ -167,6 +196,14 @@ fn check_library(project: &Project, findings: &mut Findings) {
         findings.range(at, "leakage", window.leakage_50pa_l_sm2, 0.0, 100.0);
         if let Some(shading) = window.shading {
             findings.range(at, "transmitted_share", shading.transmitted_share, 0.0, 1.0);
+            findings.range(
+                at,
+                "above_irradiance",
+                shading.above_irradiance_w_m2,
+                0.0,
+                f64::MAX,
+            );
+            findings.range(at, "above_indoor", shading.above_indoor_c, -70.0, 95.0);
         }
     }
     for case in &project.operating_cases {
@@ -205,6 +242,13 @@ fn check_library(project: &Project, findings: &mut Findings) {
         );
         findings.range(at, "supply_fan", unit.supply_fan_kw_per_m3_s, 0.0, 20.0);
         findings.range(at, "exhaust_fan", unit.exhaust_fan_kw_per_m3_s, 0.0, 20.0);
+        findings.range(at, "coldest_exhaust", unit.coldest_exhaust_c, -70.0, 95.0);
+        if let Some(heat) = unit.heat_supply_to_c {
+            findings.range(at, "heat_supply_to", heat, -70.0, 95.0);
+        }
+        if let Some(cool) = unit.cool_supply_to_c {
+            findings.range(at, "cool_supply_to", cool, -70.0, 95.0);
+        }
         if let (Some(heat), Some(cool)) = (unit.heat_supply_to_c, unit.cool_supply_to_c)
             && cool < heat
         {
@@ -216,6 +260,12 @@ fn check_library(project: &Project, findings: &mut Findings) {
 fn check_plant(project: &Project, findings: &mut Findings) {
     let plant = &project.plant;
     let at = Place::Plant;
+    if plant.boiler.carrier == EnergyCarrier::DistrictCooling {
+        findings.add(at, Problem::OutOfRange("boiler_carrier"));
+    }
+    if let Some(CoolingSource::Chiller { cop }) = plant.cooling {
+        findings.range(at, "chiller_cop", cop, SMALLEST, f64::MAX);
+    }
     findings.range(at, "boiler_efficiency", plant.boiler.efficiency, 0.05, 1.2);
     findings.range(at, "circulation_loss", plant.circulation_loss_w, 0.0, 1e7);
     findings.range(
@@ -238,11 +288,20 @@ fn check_plant(project: &Project, findings: &mut Findings) {
     if let Some(pump) = &plant.heat_pump {
         findings.range(at, "heat_pump_power", pump.rated_heat_w, 1.0, 1e8);
         findings.range(at, "heat_pump_cop", pump.rated_cop, 1.0, 15.0);
+        findings.range(at, "rated_source", pump.rated_source_c, -70.0, 95.0);
+        findings.range(at, "rated_supply", pump.rated_supply_c, 0.0, 95.0);
+        if pump.rated_source_c >= pump.rated_supply_c {
+            findings.add(at, Problem::InvalidRating);
+        }
+        if let HeatSource::Ground { brine_c } = pump.source {
+            findings.range(at, "brine", brine_c, -70.0, 95.0);
+        }
         if let HeatSource::ExhaustAir { coldest_c } = pump.source {
             findings.range(at, "coldest_exhaust", coldest_c, -20.0, 20.0);
         }
     }
     if let Some(collector) = plant.solar_collector {
+        findings.orientation(at, collector.orientation);
         findings.range(at, "collector_area", collector.area_m2, 0.0, ANY_AREA);
         findings.range(
             at,
@@ -255,6 +314,7 @@ fn check_plant(project: &Project, findings: &mut Findings) {
         findings.range(at, "tank", collector.tank_l, 1.0, 1e8);
     }
     if let Some(cells) = plant.solar_cells {
+        findings.orientation(at, cells.orientation);
         findings.range(at, "cell_power", cells.peak_power_w, 0.0, 1e9);
         findings.range(at, "performance_ratio", cells.performance_ratio, 0.0, 1.0);
     }
@@ -300,6 +360,25 @@ pub fn validate(project: &Project) -> Vec<Finding> {
         check_zone(project, zone, &mut findings);
     }
     check_plant(project, &mut findings);
+    // Only form U-values after validating layers, areas and references. An internal zone
+    // can have no external surfaces, but the building as a whole must have an envelope.
+    if findings.0.is_empty() {
+        let mut has_envelope = false;
+        for zone in &project.zones {
+            let envelope = Envelope::of(project, std::slice::from_ref(zone));
+            has_envelope |= envelope.area_m2 > 0.0;
+            if zone.parts.is_empty() && zone.windows.is_empty() {
+                findings.add(Place::Zone(zone.id), Problem::NoEnvelope);
+            } else if envelope.loss_w_k < 0.0
+                || (envelope.area_m2 > 0.0 && envelope.loss_w_k == 0.0)
+            {
+                findings.add(Place::Zone(zone.id), Problem::NonPositiveLoss);
+            }
+        }
+        if !has_envelope && findings.0.is_empty() {
+            findings.add(Place::Zone(project.zones[0].id), Problem::NoEnvelope);
+        }
+    }
     findings.0
 }
 

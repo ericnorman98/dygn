@@ -389,6 +389,11 @@ problem:
   out_of_range: "”%{field}” ligger utanför tillåtet intervall."
   missing: "%{field} saknas."
   no_zones: Projektet måste innehålla minst en zon.
+  no_envelope: Lägg in zonens ytor. Byggnaden måste ha en klimatskärm.
+  non_positive_loss: Zonens värmeförlust genom klimatskärmen måste vara positiv. Kontrollera ytor och köldbryggor.
+  no_cooling_source: Välj en kylkälla för rumskyla eller kylbatteri, eller stäng av kylan i driftfallet eller aggregatet.
+  invalid_schedule: Kontrollera datum och veckodagar. Ange start före slut mellan kl. 0 och 24. Dela tider över midnatt i två rader.
+  invalid_rating: Vid märkpunkten måste framledningstemperaturen vara högre än källtemperaturen.
   no_layers: Lägg till minst ett skikt i byggdelen.
   duplicate_id: Två poster i projektfilen har samma id.
   heats_above_airing: Gränsen för vädring får inte vara lägre än börvärdet för värme.

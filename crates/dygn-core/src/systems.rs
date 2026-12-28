@@ -156,7 +156,8 @@ impl Tank {
         need_w: f64,
         hot_water_c: f64,
     ) -> f64 {
-        let loss_w_m2 = collector.loss_w_m2k * (self.temperature_c - outdoor_c);
+        // Ambient heat is not solar yield, even when the tank starts below outdoor temperature.
+        let loss_w_m2 = collector.loss_w_m2k * (self.temperature_c - outdoor_c).max(0.0);
         let gain_w =
             ((collector.zero_loss_efficiency * sun_w_m2 - loss_w_m2) * collector.area_m2).max(0.0);
         let room_w = (HOTTEST_TANK_C - self.temperature_c).max(0.0) * self.heat_wh_k;
@@ -263,7 +264,9 @@ pub fn run_plant(project: &Project, climate: &Climate, simulation: &Simulation) 
             result.boiler_energy_w = result.boiler_heat_w / plant.boiler.efficiency;
             result.cooling_energy_w = match plant.cooling {
                 Some(CoolingSource::Chiller { cop }) => result.cooling_w / cop,
-                Some(CoolingSource::DistrictCooling) | None => result.cooling_w,
+                Some(CoolingSource::DistrictCooling) => result.cooling_w,
+                // Validation rules out both room cooling and an active cooling coil here.
+                None => 0.0,
             };
             if let Some(cells) = plant.solar_cells {
                 result.solar_cells_w = cells.peak_power_w * radiation(cells.orientation) / 1000.0
