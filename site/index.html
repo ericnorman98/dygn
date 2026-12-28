@@ -36,7 +36,7 @@
       <source src="dygn.mp4" type="video/mp4">
       <a href="dygn.mp4">Se filmen om Dygn</a>
     </video>
-    <figcaption id="film-text">Med 150 mm extra väggisolering minskar exempelvillans behov av köpt energi från 17,8 till 17,1 kWh/m². Film utan ljud, 53 sekunder.</figcaption>
+    <figcaption id="film-text">Med 150 mm extra väggisolering minskar exempelvillans behov av köpt energi från 17,7 till 17,0 kWh/m². Film utan ljud, 53 sekunder.</figcaption>
   </figure>
 
   <section class="wrap pair">
@@ -52,7 +52,7 @@
     <div>
       <h2>Krav enligt BFS 2026:9</h2>
       <p>Välj kravnivå för en ny nära-nollenergibyggnad, en ny nollutsläppsbyggnad eller en befintlig byggnad. Dygn visar beräknat värde och gränsvärde för varje krav.</p>
-      <p>Kravkontrollen använder klimatdata för en av 16 svenska orter. För energibalansen kan du också läsa in en egen EPW-fil.</p>
+      <p>Dygn hämtar dimensionerande vinterutetemperatur för byggnadens kommun och väderdata från närmaste av 26 orter, varav tio i Västmanland. Du kan också läsa in en egen EPW-fil.</p>
     </div>
     <img src="rules-dark.webp" width="1600" height="1112" loading="lazy" alt="Exempelvillans E-tal, Um och Pel med gränsvärden och beräkningsunderlag.">
   </section>
@@ -60,16 +60,16 @@
   <section class="wrap pair">
     <div>
       <h2>Rapport och timvärden</h2>
-      <p>Rapporten innehåller projektuppgifter, kravkontroll, köpt energi och månadsvisa energiflöden. Öppna HTML-filen i webbläsaren för att skriva ut den eller spara den som PDF.</p>
+      <p>Rapporten innehåller kravkontroll, köpt energi, månadsvisa energiflöden och de indata och antaganden som resultatet bygger på. Öppna HTML-filen i webbläsaren för att skriva ut den eller spara den som PDF.</p>
       <p>Exportera timvärden per zon till en CSV-fil som kan öppnas i Excel.</p>
     </div>
-    <img class="page" src="report.webp" width="1000" height="1414" loading="lazy" alt="Rapportens första sida visar kravkontroll, köpt energi och temperaturer för exempelvillan.">
+    <img class="page" src="report.webp" width="1000" height="1414" loading="lazy" alt="Rapportens första sida visar kravkontroll, normalt brukande och köpt energi för exempelvillan.">
   </section>
 
   <section class="wrap facts">
     <h2>Testresultat och begränsningar</h2>
-    <p>I tre av fyra testfall ur ASHRAE 140 ligger både värme- och kylbehovet inom referensintervallen. I fall 900 ligger värmebehovet cirka 1 % över den övre gränsen och kylbehovet cirka 3 % över.</p>
-    <p>Modellen tar inte hänsyn till värmeutbyte mellan zoner, fukt eller extra markförluster från golvvärme.</p>
+    <p>I tre av fyra testfall ur ASHRAE 140 ligger både värme- och kylbehovet inom referensintervallen. I fall 900 ligger värmebehovet inom intervallet och kylbehovet cirka 3 % över den övre gränsen.</p>
+    <p>Modellen tar inte hänsyn till värme genom väggar mellan zoner, fukt eller extra markförluster från golvvärme.</p>
     <p><a href="https://github.com/ericnorman98/dygn#readme">Testfall, beräkningsantaganden och klimatdata</a></p>
   </section>
 
@@ -80,13 +80,13 @@
       <li>Starta <code>dygn.exe</code> på Windows eller <code>dygn</code> på Linux.</li>
       <li>Ändra exempelvillan och spara projektet med <b>Arkiv → Spara som</b>.</li>
     </ol>
-    <p>Windows kan visa en varning vid första start eftersom programmet är osignerat. Linux kräver en grafikdrivrutin med stöd för Vulkan.</p>
+    <p>Dygn kräver Windows 10 eller senare. Programmet är osignerat, så Windows kan visa rutan <i>Windows skyddade datorn</i> vid första start. Välj <b>Mer info</b> och sedan <b>Kör ändå</b>. Linux kräver en grafikdrivrutin med stöd för Vulkan.</p>
   </section>
 </main>
 
 <footer>
   <div class="wrap">
-    <p>Typåren bygger på SMHI:s stationsdata och solstrålning från STRÅNG för perioden 2006–2025.</p>
+    <p>Typåren bygger på SMHI:s stationsdata och solstrålning från STRÅNG för perioden 2006–2025. Dimensionerande vinterutetemperatur kommer från Boverket och SMHI.</p>
     <p><a href="https://github.com/ericnorman98/dygn">Källkod på GitHub</a></p>
   </div>
 </footer>
