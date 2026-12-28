@@ -2,14 +2,13 @@
 
 use std::fmt::Write as _;
 
-use dygn_core::compliance::{Level, Requirement};
+use dygn_core::compliance::{Envelope, Level, Requirement};
 use dygn_core::model::Project;
 use dygn_core::results::{Balance, MONTH_DAYS};
 
 use crate::charts::axis;
 use crate::flows::{ELECTRICITY, EMITTED, Flow, SUPPLIED, total};
 use crate::format::number;
-use crate::pages::wall_u_value;
 use crate::results::SMALLEST_SHOWN_KWH;
 use crate::session::Calculation;
 use crate::text::{self, tr};
@@ -204,7 +203,8 @@ fn envelope(project: &Project) -> String {
                 part.name.clone(),
                 construction.map_or_else(String::new, |c| c.name.clone()),
                 number(part.area_m2, 1),
-                construction.map_or_else(String::new, |c| number(wall_u_value(c), 3)),
+                Envelope::part_u_w_m2k(project, part)
+                    .map_or_else(|| tr("report.excluded").to_string(), |u| number(u, 3)),
             ]
         });
         let windows = zone.windows.iter().map(|window| {
@@ -219,7 +219,7 @@ fn envelope(project: &Project) -> String {
         });
         parts.chain(windows).collect::<Vec<_>>()
     });
-    table(
+    let mut html = table(
         &[
             "table.zone",
             "field.name",
@@ -228,7 +228,47 @@ fn envelope(project: &Project) -> String {
             "table.u_value",
         ],
         parts,
-    )
+    );
+    let bridges = project.zones.iter().flat_map(|zone| {
+        zone.thermal_bridges.iter().map(|bridge| {
+            vec![
+                zone.name.clone(),
+                bridge.name.clone(),
+                number(bridge.psi_w_mk, 3),
+                number(bridge.length_m, 1),
+                number(bridge.psi_w_mk * bridge.length_m, 2),
+            ]
+        })
+    });
+    let mut bridges = bridges.peekable();
+    if bridges.peek().is_some() {
+        let _ = write!(html, "<h3>{}</h3>", escape(&tr("section.thermal_bridges")));
+        html += &table(
+            &[
+                "table.zone",
+                "field.name",
+                "report.psi",
+                "report.length",
+                "field.loss",
+            ],
+            bridges,
+        );
+    }
+    let envelope = Envelope::of(project, &project.zones);
+    html += &table(
+        &[],
+        [
+            vec![
+                tr("report.envelope_area").to_string(),
+                format!("{} m²", number(envelope.area_m2, 1)),
+            ],
+            vec![
+                tr("report.envelope_loss").to_string(),
+                format!("{} W/K", number(envelope.loss_w_k, 2)),
+            ],
+        ],
+    );
+    html
 }
 
 /// A page that any browser shows and prints. It holds everything it needs, in one file.
@@ -456,10 +496,12 @@ mod tests {
         let project = example_house();
         let html = envelope(&project);
         // Ground coupling at 80 m² and 36 m perimeter, not the resistance of a vertical wall.
-        assert!(html.contains("<td>0,106</td>"));
-        assert!(!html.contains("<td>0,120</td>"));
-        assert!(!html.contains("<td>0,541</td>"), "internal wall");
-        assert!(html.contains(&project.zones[0].thermal_bridges[0].name));
+        let (parts, bridges) = html.split_once("</table>").unwrap();
+        assert!(parts.contains("<td>0,106</td>"));
+        assert!(!parts.contains("<td>0,120</td>"));
+        assert!(!parts.contains("<td>0,541</td>"), "internal wall");
+        assert!(bridges.contains(&project.zones[0].thermal_bridges[0].name));
+        assert!(bridges.contains("<td>0,120</td>"), "perimeter bridge Ψ");
     }
 
     #[test]

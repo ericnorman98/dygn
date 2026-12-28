@@ -439,6 +439,11 @@ report:
   date: Datum
   flows: Energiflöden per månad och år, kWh
   envelope: Byggdelar, fönster och dörrar
+  excluded: Ingår inte i Um
+  psi: Ψ, W/mK
+  length: Längd, m
+  envelope_area: Omslutande area
+  envelope_loss: Transmissionsförlust inklusive köldbryggor
   energy_kwh: Energi, kWh
   energy_kwh_m2: kWh/m² Atemp
   zones: Antal zoner

@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use crate::climate::Climate;
 use crate::conduction::u_value;
 use crate::ground::GroundFloor;
-use crate::model::{Category, EnergyCarrier, Exposure, OperatingCase, Project, Zone};
+use crate::model::{Category, EnergyCarrier, Exposure, Layer, OperatingCase, Part, Project, Zone};
 use crate::results::{Results, calculate};
 use crate::simulate::{SimulationError, inner_surface_m2k_w};
 use crate::systems::{ExhaustAir, run_heat_pump, supply_temperature_c};
@@ -296,6 +296,35 @@ pub struct Envelope {
 }
 
 impl Envelope {
+    /// The effective transmittance used for Um, including corrections and the boundary
+    /// on the other side. Internal partitions have no entry in the envelope.
+    pub fn part_u_w_m2k(project: &Project, part: &Part) -> Option<f64> {
+        let construction = project.construction(part.construction)?;
+        let slabs = construction.slabs();
+        let extra = construction.extra_u_w_m2k;
+        Some(match part.exposure {
+            Exposure::Internal => return None,
+            Exposure::Outdoor(orientation) => {
+                u_value(
+                    &slabs,
+                    OUTER_SURFACE_M2K_W,
+                    inner_surface_m2k_w(orientation.tilt_deg),
+                ) + extra
+            }
+            Exposure::Unheated { reduction } => {
+                let inner = inner_surface_m2k_w(90.0);
+                (u_value(&slabs, inner, inner) + extra) * reduction
+            }
+            Exposure::Ground { perimeter_m } => {
+                let layers = slabs.iter().map(|s| s.resistance_m2k_w()).sum();
+                let surfaces = inner_surface_m2k_w(180.0) + OUTER_SURFACE_M2K_W;
+                let conductivity = project.site.ground_conductivity_w_mk;
+                GroundFloor::new(part.area_m2, perimeter_m, layers, surfaces, conductivity).u_w_m2k
+                    + extra
+            }
+        })
+    }
+
     pub fn of(project: &Project, zones: &[Zone]) -> Self {
         let mut envelope = Self {
             loss_w_k: 0.0,
@@ -303,30 +332,10 @@ impl Envelope {
         };
         for zone in zones {
             for part in &zone.parts {
-                let Some(construction) = project.construction(part.construction) else {
+                let Some(u) = Self::part_u_w_m2k(project, part) else {
                     continue;
                 };
-                let slabs = construction.slabs();
-                let u = match part.exposure {
-                    Exposure::Internal => continue,
-                    Exposure::Outdoor(orientation) => u_value(
-                        &slabs,
-                        OUTER_SURFACE_M2K_W,
-                        inner_surface_m2k_w(orientation.tilt_deg),
-                    ),
-                    Exposure::Unheated { reduction } => {
-                        let inner = inner_surface_m2k_w(90.0);
-                        u_value(&slabs, inner, inner) * reduction
-                    }
-                    Exposure::Ground { perimeter_m } => {
-                        let layers: f64 = slabs.iter().map(|s| s.resistance_m2k_w()).sum();
-                        let surfaces = inner_surface_m2k_w(180.0) + OUTER_SURFACE_M2K_W;
-                        let conductivity = project.site.ground_conductivity_w_mk;
-                        GroundFloor::new(part.area_m2, perimeter_m, layers, surfaces, conductivity)
-                            .u_w_m2k
-                    }
-                };
-                envelope.loss_w_k += (u + construction.extra_u_w_m2k) * part.area_m2;
+                envelope.loss_w_k += u * part.area_m2;
                 envelope.area_m2 += part.area_m2;
             }
             for window in &zone.windows {
@@ -357,8 +366,22 @@ impl Envelope {
 /// Heat stored per degree in the layers nearest the rooms, at most 10 cm and only inside the
 /// insulation (SS-EN ISO 13786, simplified).
 fn effective_capacity_wh_k(project: &Project) -> f64 {
-    const DEPTH_M: f64 = 0.1;
-    const INSULATION_W_MK: f64 = 0.06;
+    fn face_wh_m2k<'a>(layers: impl Iterator<Item = &'a Layer>, depth_m: f64) -> f64 {
+        const INSULATION_W_MK: f64 = 0.06;
+        let mut left = depth_m.min(0.1);
+        let mut capacity = 0.0;
+        for layer in layers {
+            let slab = layer.slab();
+            if slab.conductivity_w_mk < INSULATION_W_MK || left <= 0.0 {
+                break;
+            }
+            let used = slab.thickness_m.min(left);
+            left -= used;
+            capacity += used * slab.density_kg_m3 * slab.specific_heat_j_kgk / 3600.0;
+        }
+        capacity
+    }
+
     let mut total = 0.0;
     for zone in &project.zones {
         total += zone.floor_area_m2 * 10_000.0 / 3600.0;
@@ -366,27 +389,16 @@ fn effective_capacity_wh_k(project: &Project) -> f64 {
             let Some(construction) = project.construction(part.construction) else {
                 continue;
             };
-            let sides = if part.exposure == Exposure::Internal {
-                2.0
+            let layers = &construction.layers;
+            let thickness_m: f64 = layers.iter().map(|l| l.thickness_m).sum();
+            // The two finishes can differ. Stop at the middle to count each layer only once.
+            let capacity = if part.exposure == Exposure::Internal {
+                face_wh_m2k(layers.iter().rev(), thickness_m / 2.0)
+                    + face_wh_m2k(layers.iter(), thickness_m / 2.0)
             } else {
-                1.0
+                face_wh_m2k(layers.iter().rev(), thickness_m)
             };
-            let thickness: f64 = construction.layers.iter().map(|l| l.thickness_m).sum();
-            let mut left = DEPTH_M.min(if sides > 1.0 {
-                thickness / 2.0
-            } else {
-                thickness
-            });
-            for slab in construction.slabs().iter().rev() {
-                if slab.conductivity_w_mk < INSULATION_W_MK || left <= 0.0 {
-                    break;
-                }
-                let used = slab.thickness_m.min(left);
-                left -= used;
-                total +=
-                    sides * part.area_m2 * used * slab.density_kg_m3 * slab.specific_heat_j_kgk
-                        / 3600.0;
-            }
+            total += part.area_m2 * capacity;
         }
     }
     total
