@@ -87,6 +87,12 @@ Dygn innehåller typår för 16 svenska orter. Under **Redigera → Välj klimat
 läsa in egna väderdata för energibalansen. Kravkontrollen kräver en inbyggd klimatort eftersom
 Dygn hämtar dimensionerande vinterutetemperatur därifrån.
 
+Dimensionerande vinterutetemperatur (DVUT) hämtas ur [Boverkets och SMHI:s öppna data för
+1991–2020](https://www.boverket.se/sv/om-boverket/oppna-data/dvut-1991-2020/).
+I `crates/dygn-core/data/dvut.csv` finns värdena för 1–30 dygn för de 16 orterna med samma namn
+som i klimatbiblioteket. Pel använder tidskonstanten avrundad till närmaste dygn inom intervallet.
+Värmekurvan använder ett dygn. Kontrollera att orten är representativ för byggnadens läge.
+
 Typåren bygger på SMHI:s stationsobservationer och solstrålning från modellen STRÅNG för perioden
 2006–2025. För varje kalendermånad väljs en representativ månad utifrån temperatur, solstrålning
 och vind. SMHI:s öppna data har licensen [Creative Commons Erkännande 4.0](https://creativecommons.org/licenses/by/4.0/).

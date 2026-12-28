@@ -3,7 +3,6 @@ latitude_deg;59.4446
 longitude_deg;13.3374
 source;SMHI station 93220 och STRÅNG 2006–2025, bearbetat till ett typår
 chosen_years;2018;2012;2015;2015;2009;2008;2013;2009;2011;2011;2008;2016
-design_temperatures_c;-14.9;-14.4;-13.4;-12.1;-11.0;-10.2;-9.7;-9.1;-8.6;-8.4;-7.7;-7.1
 temperature_c;wind_speed_m_s;wind_direction_deg;global_horizontal_w_m2;direct_normal_w_m2
 0.6;3.0;150;0;0
 1.4;3.0;180;0;0

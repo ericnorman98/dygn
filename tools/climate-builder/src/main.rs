@@ -12,7 +12,7 @@ use anyhow::{Context, Result, anyhow};
 
 use places::{PLACES, Place};
 use smhi::{Client, Observation, Radiation, Series};
-use typical_year::{Record, build, design_temperatures};
+use typical_year::{Record, build};
 
 const FIRST_YEAR: i32 = 2006;
 const LAST_YEAR: i32 = 2025;
@@ -39,7 +39,6 @@ fn fetch(client: &Client, place: &Place) -> Result<Record> {
 fn write_place(client: &Client, place: &Place, directory: &Path) -> Result<String> {
     let record = fetch(client, place)?;
     let year = build(&record, FIRST_YEAR..=LAST_YEAR)?;
-    let design = design_temperatures(&record.winter_days(FIRST_YEAR + 1..=LAST_YEAR))?;
 
     let join = |values: &mut dyn Iterator<Item = String>| values.collect::<Vec<_>>().join(";");
     let mut csv = String::new();
@@ -55,11 +54,6 @@ fn write_place(client: &Client, place: &Place, directory: &Path) -> Result<Strin
         csv,
         "chosen_years;{}",
         join(&mut year.chosen_years.iter().map(i32::to_string))
-    )?;
-    writeln!(
-        csv,
-        "design_temperatures_c;{}",
-        join(&mut design.iter().map(|t| format!("{t:.1}")))
     )?;
     writeln!(
         csv,
@@ -88,8 +82,8 @@ fn write_place(client: &Client, place: &Place, directory: &Path) -> Result<Strin
         .sum::<f64>()
         / 1000.0;
     Ok(format!(
-        "{:<11} mean {mean:5.1} C  global {global:5.0} kWh/m2  design 1 day {:5.1} C  years {:?}",
-        place.name, design[0], year.chosen_years
+        "{:<11} mean {mean:5.1} C  global {global:5.0} kWh/m2  years {:?}",
+        place.name, year.chosen_years
     ))
 }
 

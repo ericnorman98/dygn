@@ -465,7 +465,9 @@ pub fn check(
     let envelope = Envelope::of(project, &project.zones);
     let loss_w_k = envelope.loss_w_k + air_loss_w_k(&typical_project);
     let time_constant_h = effective_capacity_wh_k(project) / loss_w_k;
-    let days = (time_constant_h / 24.0).round().clamp(1.0, 12.0) as usize;
+    let days = (time_constant_h / 24.0)
+        .round()
+        .clamp(1.0, design.len() as f64) as usize;
     let design_temperature_c = design[days - 1];
 
     Ok(Compliance {

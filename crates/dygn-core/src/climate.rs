@@ -5,6 +5,11 @@ use thiserror::Error;
 use crate::HOURS_PER_YEAR;
 use crate::validate;
 
+/// Boverket and SMHI's open DVUT data, matched by town name, independent of the typical year.
+/// https://www.boverket.se/sv/om-boverket/oppna-data/dvut-1991-2020/
+const DVUT: &str = include_str!("../data/dvut.csv");
+const DESIGN_DAYS: usize = 30;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Weather {
     pub temperature_c: f64,
@@ -22,8 +27,8 @@ pub struct Climate {
     pub latitude_deg: f64,
     pub longitude_deg: f64,
     pub utc_offset_h: f64,
-    /// Design winter temperature for a mean over 1-12 days. Weather files from elsewhere lack it.
-    pub design_temperatures_c: Option<[f64; 12]>,
+    /// Design winter temperature for a mean over 1-30 days. Weather files from elsewhere lack it.
+    pub design_temperatures_c: Option<[f64; DESIGN_DAYS]>,
     pub hours: Vec<Weather>,
 }
 
@@ -98,6 +103,28 @@ fn numbers<const N: usize>(line: usize, cells: &[&str]) -> Result<[f64; N], Clim
     Ok(values)
 }
 
+fn design_temperatures(name: &str) -> Result<(&'static str, [f64; DESIGN_DAYS]), ClimateError> {
+    let mut lines = DVUT.lines().enumerate();
+    let source = lines
+        .next()
+        .and_then(|(_, s)| s.strip_prefix("source;"))
+        .ok_or_else(|| malformed(0, "missing DVUT source"))?;
+    let mut rows = lines.skip(1).filter_map(|(line, row)| {
+        let (place, values) = row.split_once(';')?;
+        (place == name).then_some((line, values))
+    });
+    let (line, values) = rows
+        .next()
+        .ok_or_else(|| malformed(0, format!("no DVUT for {name}")))?;
+    if let Some((duplicate, _)) = rows.next() {
+        return Err(malformed(duplicate, format!("duplicate DVUT for {name}")));
+    }
+    Ok((
+        source,
+        numbers(line, &values.split(';').collect::<Vec<_>>())?,
+    ))
+}
+
 impl Climate {
     pub fn from_library(id: &str) -> Result<Self, ClimateError> {
         let place = LIBRARY
@@ -126,8 +153,7 @@ impl Climate {
         let [longitude_deg] = numbers(line, &cells)?;
         let source = header("source")?.1.concat();
         header("chosen_years")?;
-        let (line, cells) = header("design_temperatures_c")?;
-        let design_temperatures_c = Some(numbers(line, &cells)?);
+        let (design_source, design) = design_temperatures(&name)?;
         header("temperature_c")?;
 
         let mut hours = Vec::with_capacity(HOURS_PER_YEAR);
@@ -152,11 +178,11 @@ impl Climate {
         }
         Self {
             name,
-            source,
+            source: format!("{source}. {design_source}"),
             latitude_deg,
             longitude_deg,
             utc_offset_h: 1.0,
-            design_temperatures_c,
+            design_temperatures_c: Some(design),
             hours,
         }
         .checked()
@@ -410,5 +436,27 @@ mod tests {
         assert_eq!(temperatures("goteborg")[3], -8.5);
         assert_eq!(temperatures("kiruna")[3], -26.8);
         assert_eq!(temperatures("stockholm").last(), Some(&-7.0));
+    }
+
+    #[test]
+    fn design_days_match_the_library_exactly() {
+        let mut lines = DVUT.lines().skip(1);
+        let header = lines.next().unwrap();
+        let days = header
+            .split(';')
+            .skip(1)
+            .map(|d| d.parse::<usize>().unwrap());
+        assert!(days.eq(1..=DESIGN_DAYS));
+        assert_eq!(lines.count(), LIBRARY.len());
+        for place in LIBRARY {
+            let (_, values) = design_temperatures(place.name).unwrap();
+            assert!(values.is_sorted());
+        }
+    }
+
+    #[test]
+    fn a_similar_name_cannot_silently_supply_another_towns_design_weather() {
+        assert!(design_temperatures("Stockholm-Bromma").is_err());
+        assert!(design_temperatures("Göte").is_err());
     }
 }
