@@ -372,3 +372,17 @@ fn windows_help_limited_cooling_only_when_the_room_reaches_the_opening_temperatu
         }
     }
 }
+
+#[test]
+fn at_the_same_temperature_free_cooling_still_gets_priority() {
+    let mut project = example_house();
+    project.operating_cases[0].cool_to_c = Some(24.0);
+    project.plant.cooling = Some(CoolingSource::DistrictCooling);
+    let climate = climate();
+    let open = calculate(&project, &climate).unwrap();
+    project.operating_cases[0].air_out_above_c = None;
+    let closed = calculate(&project, &climate).unwrap();
+    assert!(open.year.airing > 0.0);
+    assert!(open.year.cooling < closed.year.cooling);
+    assert!(open.simulation.zones[0].iter().all(|h| h.airing_w >= -1e-6));
+}

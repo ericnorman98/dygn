@@ -616,7 +616,15 @@ impl<'a> ZoneState<'a> {
             .air_out_above_c
             .filter(|limit_c| *limit_c > outdoor_c)
             .map_or(0.0, |limit_c| {
-                let surplus_w = closed_sources_w - closed_w_k * limit_c;
+                let mut surplus_w = closed_sources_w - closed_w_k * limit_c;
+                // With a lower cooling setpoint the windows only open if the cooler
+                // has already run out of capacity. At equal setpoints use free cooling first.
+                if case.cool_to_c.is_some_and(|target| target < limit_c) {
+                    let Some(max_w) = zone.max_cooling_w else {
+                        return 0.0;
+                    };
+                    surplus_w -= max_w;
+                }
                 let most_l_s = AIRING_PER_HOUR * zone.air_volume_m3 / 3.6;
                 (surplus_w / (limit_c - outdoor_c)).clamp(0.0, air_w_k(most_l_s, outdoor_c))
             });

@@ -65,9 +65,11 @@ och beräknas som tidigare. Välj kravnivå under **Krav enligt BFS 2026:9** om 
   Uteluftsflödet är konstant med bibehållen fördelning mellan till- och frånluft.
   Fastighetselen i zonen följer driftfallen. Övrig internlast fördelas jämnt över året så att
   medelvärdet av den totala internlasten motsvarar byggnadskategorins värde.
-- Driftfallen styr vädringen, som begränsas till 4 luftomsättningar per timme. När kategorin
-  saknar ett kylbörvärde används projektets egna kylbörvärden. Om en zon utan kylkälla
-  överskrider kategorins kylbörvärde vid normalt brukande visar Dygn antalet timmar och
+- Driftfallen styr vädringen, som begränsas till 4 luftomsättningar per timme. Om kylbörvärdet
+  ligger under vädringsgränsen öppnas fönstren först när kyleffekten inte räcker till. Vid samma
+  temperatur används vädring först.
+- När kategorin saknar ett kylbörvärde används projektets egna kylbörvärden. Om en zon utan
+  kylkälla överskrider kategorins kylbörvärde vid normalt brukande visar Dygn antalet timmar och
   avvaktar med kravjämförelsen tills det finns underlag för att uppskatta komfortkylan.
 - Pel beräknas zonvis vid DVUT med medeleffekt för tappvarmvatten och internlast, en tjugondel
   av läckningen vid 50 Pa samt hänsyn till värmeväxlarens lägsta avluftstemperatur.
