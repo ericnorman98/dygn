@@ -112,6 +112,7 @@ fn flow_table(flows: &[Flow], calculation: &Calculation, has_total: bool) -> Str
         .collect();
     let mut rows: Vec<Vec<String>> = flows
         .iter()
+        .filter(|flow| periods().any(|b| (flow.value)(b) > 0.0))
         .map(|flow| {
             std::iter::once(flow.name().to_string())
                 .chain(periods().map(|b| number((flow.value)(b), 0)))
@@ -128,10 +129,10 @@ fn flow_table(flows: &[Flow], calculation: &Calculation, has_total: bool) -> Str
     table(&header, rows)
 }
 
-fn legend(flows: &[Flow], year: &Balance) -> String {
+fn legend(flows: &[Flow], months: &[Balance; 12]) -> String {
     let entries: String = flows
         .iter()
-        .filter(|flow| (flow.value)(year) >= SMALLEST_SHOWN_KWH)
+        .filter(|flow| months.iter().any(|b| (flow.value)(b) >= SMALLEST_SHOWN_KWH))
         .map(|flow| {
             format!(
                 r##"<li><i style="background:#{:06x}"></i>{}</li>"##,
@@ -331,11 +332,12 @@ pub fn report(project: &Project, calculation: &Calculation, level: Level, date: 
             + &format!(
                 "<div class=\"legends\"><div><h3>{}</h3>{}</div><div><h3>{}</h3>{}</div></div>",
                 escape(&tr("chart.supplied")),
-                legend(SUPPLIED, &results.year),
+                legend(SUPPLIED, &results.months),
                 escape(&tr("chart.emitted")),
-                legend(EMITTED, &results.year)
+                legend(EMITTED, &results.months)
             ),
         heading("report.flows")
+            + &format!("<p>{}</p>", escape(&tr("table.flows_hint")))
             + &format!("<h3>{}</h3>", escape(&tr("table.supplied")))
             + &flow_table(SUPPLIED, calculation, true)
             + &format!("<h3>{}</h3>", escape(&tr("table.emitted")))

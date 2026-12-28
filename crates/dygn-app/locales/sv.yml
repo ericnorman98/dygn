@@ -269,6 +269,7 @@ flow:
   people: Personer
   electricity_heat: Spillvärme från el
   recovered: Värmeåtervinning
+  cold_recovery: Kylåtervinning
   solar_heat: Solfångare
   heat_pump_heat: Värmepump
   boiler_heat: Övrig uppvärmning
@@ -284,6 +285,8 @@ flow:
   cooling: Kyla
   to_storage: Lagrad värme
   heat_pump_electricity: El till värmepump
+  boiler_electricity: El till övrig uppvärmning
+  chiller_electricity: El till kylmaskin
   fan_electricity: El till fläktar
   auxiliary_electricity: El till pumpar och styrutrustning
   building_electricity: Fastighetsel i zonerna
@@ -330,7 +333,7 @@ table:
   per_area: Per m² Atemp
   flow: Flöde
   year: År
-  flows_hint: Energi per månad och år i kWh.
+  flows_hint: Energi i kWh. Varje månad och året som helhet visar nettoflödet i den riktning värmen går. Endast flöden som förekommer visas.
   supplied: Tillförd värme
   emitted: Avgiven värme
   electricity: El

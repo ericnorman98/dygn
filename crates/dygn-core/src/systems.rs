@@ -39,23 +39,29 @@ pub struct PlantHour {
 }
 
 impl PlantHour {
-    /// Electricity for the building, before the solar cells' share is taken off.
-    pub fn building_electricity_need_w(&self, plant: &Plant) -> f64 {
-        let boiler = if plant.boiler.carrier == EnergyCarrier::Electricity {
+    pub(crate) fn boiler_electricity_w(&self, plant: &Plant) -> f64 {
+        if plant.boiler.carrier == EnergyCarrier::Electricity {
             self.boiler_energy_w
         } else {
             0.0
-        };
-        let cooling = match plant.cooling {
+        }
+    }
+
+    pub(crate) fn chiller_electricity_w(&self, plant: &Plant) -> f64 {
+        match plant.cooling {
             Some(CoolingSource::Chiller { .. }) => self.cooling_energy_w,
             Some(CoolingSource::DistrictCooling) | None => 0.0,
-        };
+        }
+    }
+
+    /// Electricity for the building, before the solar cells' share is taken off.
+    pub fn building_electricity_need_w(&self, plant: &Plant) -> f64 {
         self.heat_pump_electricity_w
             + self.fan_electricity_w
             + self.auxiliary_electricity_w
             + self.building_electricity_w
-            + boiler
-            + cooling
+            + self.boiler_electricity_w(plant)
+            + self.chiller_electricity_w(plant)
     }
 }
 

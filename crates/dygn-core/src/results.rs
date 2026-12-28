@@ -1,7 +1,7 @@
 //! The year's energy balance and key figures, added up from the hours.
 
 use crate::climate::Climate;
-use crate::model::{CoolingSource, EnergyCarrier, Project};
+use crate::model::{CoolingSource, EnergyCarrier, Plant, Project};
 use crate::simulate::{Simulation, SimulationError, ZoneHour, simulate};
 use crate::systems::{PlantHour, run_plant};
 
@@ -34,6 +34,8 @@ pub struct Balance {
     pub from_storage: f64,
 
     pub heat_pump_electricity: f64,
+    pub boiler_electricity: f64,
+    pub chiller_electricity: f64,
     pub fan_electricity: f64,
     pub auxiliary_electricity: f64,
     pub solar_cells: f64,
@@ -95,17 +97,22 @@ impl Balance {
         }
     }
 
-    fn add_plant(&mut self, p: &PlantHour, useful_circulation_w: f64) {
+    fn add_plant(&mut self, p: &PlantHour, plant: &Plant) {
         for (total, power_w) in [
             (&mut self.hot_water, p.hot_water_w),
             (
                 &mut self.circulation_loss,
-                p.circulation_w - useful_circulation_w,
+                p.circulation_w * (1.0 - plant.circulation_loss_useful_share),
             ),
             (&mut self.solar_heat, p.solar_heat_w),
             (&mut self.heat_pump_heat, p.heat_pump_heat_w),
             (&mut self.boiler_heat, p.boiler_heat_w),
             (&mut self.heat_pump_electricity, p.heat_pump_electricity_w),
+            (&mut self.boiler_electricity, p.boiler_electricity_w(plant)),
+            (
+                &mut self.chiller_electricity,
+                p.chiller_electricity_w(plant),
+            ),
             (&mut self.fan_electricity, p.fan_electricity_w),
             (&mut self.auxiliary_electricity, p.auxiliary_electricity_w),
             (&mut self.solar_cells, p.solar_cells_w),
@@ -167,8 +174,6 @@ fn bought(project: &Project, hours: &[PlantHour]) -> Bought {
 pub fn calculate(project: &Project, climate: &Climate) -> Result<Results, SimulationError> {
     let simulation = simulate(project, climate)?;
     let plant = run_plant(project, climate, &simulation);
-    let useful_circulation_w =
-        project.plant.circulation_loss_w * project.plant.circulation_loss_useful_share;
 
     let mut months = [Balance::default(); 12];
     let mut year = Balance::default();
@@ -184,7 +189,7 @@ pub fn calculate(project: &Project, climate: &Climate) -> Result<Results, Simula
             }
             plant[hours.clone()]
                 .iter()
-                .for_each(|p| balance.add_plant(p, useful_circulation_w));
+                .for_each(|p| balance.add_plant(p, &project.plant));
         }
     }
     Ok(Results {

@@ -21,7 +21,8 @@ impl Flow {
     }
 }
 
-/// Heat in. What the building's mass gives off counts here, and what it takes up in `EMITTED`.
+/// Heat in. Split signed net flows by direction for each period, including warm
+/// outside air, the ground and the building's mass giving heat back to the room.
 pub const SUPPLIED: &[Flow] = &[
     Flow {
         key: "solar",
@@ -41,7 +42,7 @@ pub const SUPPLIED: &[Flow] = &[
     Flow {
         key: "recovered",
         color: 0x0086_B89B,
-        value: |b| b.recovered,
+        value: |b| b.recovered.max(0.0),
     },
     Flow {
         key: "solar_heat",
@@ -63,6 +64,36 @@ pub const SUPPLIED: &[Flow] = &[
         color: 0x00B8_B0A0,
         value: |b| b.from_storage.max(0.0),
     },
+    Flow {
+        key: "transmission",
+        color: 0x0027_4C77,
+        value: |b| (-b.transmission).max(0.0),
+    },
+    Flow {
+        key: "window_transmission",
+        color: 0x0045_83B5,
+        value: |b| (-b.window_transmission).max(0.0),
+    },
+    Flow {
+        key: "ground",
+        color: 0x007A_6A55,
+        value: |b| (-b.ground).max(0.0),
+    },
+    Flow {
+        key: "infiltration",
+        color: 0x0093_BFD9,
+        value: |b| (-b.infiltration).max(0.0),
+    },
+    Flow {
+        key: "airing",
+        color: 0x00B3_5C8A,
+        value: |b| (-b.airing).max(0.0),
+    },
+    Flow {
+        key: "ventilation",
+        color: 0x002F_8F8B,
+        value: |b| (-b.ventilation).max(0.0),
+    },
 ];
 
 /// Heat out.
@@ -70,32 +101,37 @@ pub const EMITTED: &[Flow] = &[
     Flow {
         key: "transmission",
         color: 0x0027_4C77,
-        value: |b| b.transmission,
+        value: |b| b.transmission.max(0.0),
     },
     Flow {
         key: "window_transmission",
         color: 0x0045_83B5,
-        value: |b| b.window_transmission,
+        value: |b| b.window_transmission.max(0.0),
     },
     Flow {
         key: "ground",
         color: 0x007A_6A55,
-        value: |b| b.ground,
+        value: |b| b.ground.max(0.0),
     },
     Flow {
         key: "infiltration",
         color: 0x0093_BFD9,
-        value: |b| b.infiltration,
+        value: |b| b.infiltration.max(0.0),
     },
     Flow {
         key: "airing",
         color: 0x00B3_5C8A,
-        value: |b| b.airing,
+        value: |b| b.airing.max(0.0),
     },
     Flow {
         key: "ventilation",
         color: 0x002F_8F8B,
-        value: |b| b.ventilation,
+        value: |b| b.ventilation.max(0.0),
+    },
+    Flow {
+        key: "cold_recovery",
+        color: 0x0086_B89B,
+        value: |b| (-b.recovered).max(0.0),
     },
     Flow {
         key: "hot_water",
@@ -125,6 +161,16 @@ pub const ELECTRICITY: &[Flow] = &[
         key: "heat_pump_electricity",
         color: 0,
         value: |b| b.heat_pump_electricity,
+    },
+    Flow {
+        key: "boiler_electricity",
+        color: 0,
+        value: |b| b.boiler_electricity,
+    },
+    Flow {
+        key: "chiller_electricity",
+        color: 0,
+        value: |b| b.chiller_electricity,
     },
     Flow {
         key: "fan_electricity",
@@ -177,9 +223,21 @@ mod tests {
         let results = calculate(&example_house(), &climate).unwrap();
         for balance in results.months.iter().chain([&results.year]) {
             let (supplied, emitted) = (total(SUPPLIED, balance), total(EMITTED, balance));
-            let stored = (-balance.from_storage).max(0.0);
-            assert!((supplied - balance.supplied() - stored).abs() < 1e-6);
-            assert!((emitted - balance.emitted() - stored).abs() < 1e-6);
+            let reversed: f64 = [
+                balance.from_storage,
+                balance.recovered,
+                balance.transmission,
+                balance.window_transmission,
+                balance.ground,
+                balance.infiltration,
+                balance.ventilation,
+                balance.airing,
+            ]
+            .into_iter()
+            .map(|value| (-value).max(0.0))
+            .sum();
+            assert!((supplied - balance.supplied() - reversed).abs() < 1e-6);
+            assert!((emitted - balance.emitted() - reversed).abs() < 1e-6);
             assert!(
                 (supplied - emitted).abs() < 1e-3 * emitted,
                 "{supplied} {emitted}"

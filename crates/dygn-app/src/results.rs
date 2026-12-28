@@ -230,14 +230,19 @@ fn flows_page(calculation: &Calculation, cx: &App) -> AnyElement {
             .child(heading(tr(title), None, cx))
             .child(div().h_2())
             .child(table_header(&names, cx))
-            .children(flows.iter().map(|flow| {
-                table_row(
-                    flow.name(),
-                    periods().map(|b| number((flow.value)(b), 0)),
-                    false,
-                    cx,
-                )
-            }))
+            .children(
+                flows
+                    .iter()
+                    .filter(|flow| periods().any(|b| (flow.value)(b) > 0.0))
+                    .map(|flow| {
+                        table_row(
+                            flow.name(),
+                            periods().map(|b| number((flow.value)(b), 0)),
+                            false,
+                            cx,
+                        )
+                    }),
+            )
             .when(has_total, |table| {
                 table.child(table_row(
                     tr("chart.total"),
