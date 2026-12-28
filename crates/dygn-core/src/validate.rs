@@ -92,6 +92,7 @@ pub enum Problem {
     NoCoolingSource,
     InvalidSchedule,
     InvalidRating,
+    ImpossibleCop,
     NoLayers,
     DuplicateId,
     HeatsAboveCooling,
@@ -329,7 +330,18 @@ fn check_plant(project: &Project, findings: &mut Findings) {
     if let Some(CoolingSource::Chiller { cop }) = plant.cooling {
         findings.range(at, "chiller_cop", cop, SMALLEST, f64::MAX);
     }
-    findings.range(at, "boiler_efficiency", plant.boiler.efficiency, 0.05, 1.2);
+    let max_efficiency = match plant.boiler.carrier {
+        // A condensing boiler can be rated against the lower heating value of the fuel.
+        EnergyCarrier::FossilFuel | EnergyCarrier::RenewableFuel => 1.2,
+        _ => 1.0,
+    };
+    findings.range(
+        at,
+        "boiler_efficiency",
+        plant.boiler.efficiency,
+        0.05,
+        max_efficiency,
+    );
     findings.range(at, "circulation_loss", plant.circulation_loss_w, 0.0, 1e7);
     findings.range(
         at,
@@ -355,6 +367,9 @@ fn check_plant(project: &Project, findings: &mut Findings) {
         findings.range(at, "rated_supply", pump.rated_supply_c, 0.0, 95.0);
         if pump.rated_source_c >= pump.rated_supply_c {
             findings.add(at, Problem::InvalidRating);
+        } else if pump.rated_cop > crate::systems::carnot(pump.rated_source_c, pump.rated_supply_c)
+        {
+            findings.add(at, Problem::ImpossibleCop);
         }
         if let HeatSource::Ground { brine_c } = pump.source {
             findings.range(at, "brine", brine_c, -70.0, 95.0);

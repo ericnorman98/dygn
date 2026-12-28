@@ -399,6 +399,7 @@ problem:
   non_positive_loss: Zonens värmeförlust genom klimatskärmen måste vara positiv. Kontrollera ytor och köldbryggor.
   no_cooling_source: Välj en kylkälla för rumskyla eller kylbatteri, eller stäng av kylan i driftfallet eller aggregatet.
   invalid_schedule: Kontrollera datum och veckodagar. Ange start före slut mellan kl. 0 och 24. Dela tider över midnatt i två rader.
+  impossible_cop: Värmepumpens COP överstiger modellens teoretiska gräns vid märktemperaturerna. Kontrollera COP och temperaturer.
   invalid_rating: Vid märkpunkten måste framledningstemperaturen vara högre än källtemperaturen.
   no_layers: Lägg till minst ett skikt i byggdelen.
   duplicate_id: Två poster i projektfilen har samma id.

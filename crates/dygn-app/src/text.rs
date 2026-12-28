@@ -80,6 +80,7 @@ pub fn finding(finding: &Finding) -> SharedString {
         Problem::NoCoolingSource => t!("problem.no_cooling_source"),
         Problem::InvalidSchedule => t!("problem.invalid_schedule"),
         Problem::InvalidRating => t!("problem.invalid_rating"),
+        Problem::ImpossibleCop => t!("problem.impossible_cop"),
         Problem::NoLayers => t!("problem.no_layers"),
         Problem::DuplicateId => t!("problem.duplicate_id"),
         Problem::HeatsAboveAiring => t!("problem.heats_above_airing"),

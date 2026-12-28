@@ -71,7 +71,7 @@ pub fn supply_temperature_c(plant: &Plant, outdoor_c: f64, coldest_c: f64) -> f6
     plant.supply_c_warmest + (plant.supply_c_coldest - plant.supply_c_warmest) * share
 }
 
-fn carnot(source_c: f64, sink_c: f64) -> f64 {
+pub(crate) fn carnot(source_c: f64, sink_c: f64) -> f64 {
     let lift = (sink_c - source_c).max(10.0);
     (sink_c + KELVIN) / lift
 }
