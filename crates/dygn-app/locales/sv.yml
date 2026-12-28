@@ -380,8 +380,8 @@ figure:
   cooling: Kyla
   peak_heating: Högsta värmeeffekt
   too_warm: Operativ temperatur över 26 °C
-  unmet_heating: Under värmebörvärdet, max per zon
-  unmet_cooling: Över kylbörvärdet, max per zon
+  unmet_heating: Värmebrist, max per zon
+  unmet_cooling: Kylbrist, max per zon
 status:
   calculating: Beräknar…
   ready: Beräkning klar
