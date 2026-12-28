@@ -524,11 +524,8 @@ impl MainWindow {
             let Some(path) = Self::ask_where(&this, name_end, cx).await? else {
                 return Ok(());
             };
-            std::fs::write(&path, content).map_err(|error| {
-                SharedString::from(
-                    t!("error.write_file", path = path.display(), cause = error).into_owned(),
-                )
-            })?;
+            std::fs::write(&path, content)
+                .map_err(|error| text::io_error("error.write_file", &path, &error))?;
             let _ = cx.update(|_, cx| cx.open_with_system(&path));
             Ok(())
         });

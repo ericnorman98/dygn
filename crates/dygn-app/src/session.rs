@@ -55,15 +55,8 @@ fn load_climate(choice: &ClimateChoice) -> Result<Climate, SharedString> {
     match choice {
         ClimateChoice::Library(id) => Climate::from_library(id),
         ClimateChoice::File(path) => {
-            let content = std::fs::read_to_string(path).map_err(|source| {
-                text::file_error(
-                    &FileError::Io {
-                        path: path.into(),
-                        source,
-                    },
-                    "error.read_file",
-                )
-            })?;
+            let content = std::fs::read_to_string(path)
+                .map_err(|error| text::io_error("error.read_file", Path::new(path), &error))?;
             Climate::from_epw(&content)
         }
     }

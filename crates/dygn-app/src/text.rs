@@ -1,5 +1,8 @@
 //! The words on screen, from `locales/`.
 
+use std::io;
+use std::path::Path;
+
 use dygn_core::climate::ClimateError;
 use dygn_core::compliance::{Compliance, ComplianceError, Level};
 use dygn_core::file::FileError;
@@ -100,16 +103,26 @@ pub fn place(project: &dygn_core::model::Project, place: Place) -> SharedString 
     }
 }
 
+pub fn io_error(key: &str, path: &Path, error: &io::Error) -> SharedString {
+    let cause = match error.kind() {
+        io::ErrorKind::NotFound => tr("error.not_found"),
+        io::ErrorKind::PermissionDenied => tr("error.permission_denied"),
+        io::ErrorKind::IsADirectory => tr("error.is_directory"),
+        io::ErrorKind::ReadOnlyFilesystem => tr("error.read_only"),
+        io::ErrorKind::StorageFull => tr("error.storage_full"),
+        _ => error.to_string().into(),
+    };
+    t!(key, path = path.display(), cause = cause)
+        .into_owned()
+        .into()
+}
+
 pub fn file_error(error: &FileError, io_key: &str) -> SharedString {
     match error {
-        FileError::Io { path, source } => {
-            t!(io_key, path = path.display(), cause = source)
-        }
-        FileError::NotAProject(_) => t!("error.not_a_project"),
-        FileError::TooNew(_) => t!("error.too_new"),
+        FileError::Io { path, source } => io_error(io_key, path, source),
+        FileError::NotAProject(_) => tr("error.not_a_project"),
+        FileError::TooNew(_) => tr("error.too_new"),
     }
-    .into_owned()
-    .into()
 }
 
 pub fn climate_error(error: &ClimateError) -> SharedString {
@@ -157,6 +170,19 @@ mod tests {
 
     fn has(key: &str) -> bool {
         crate::_rust_i18n_try_translate("sv", key).is_some()
+    }
+
+    #[test]
+    fn file_errors_identify_the_operation_path_and_cause() {
+        let path = Path::new("test.dygn");
+        let error = std::io::ErrorKind::PermissionDenied.into();
+        let read = super::io_error("error.read_file", path, &error);
+        let write = super::io_error("error.write_file", path, &error);
+        assert_ne!(read, write);
+        for message in [read, write] {
+            assert!(message.contains("test.dygn"));
+            assert!(message.contains(super::tr("error.permission_denied").as_ref()));
+        }
     }
 
     /// Every string literal in a source file, up to its tests.

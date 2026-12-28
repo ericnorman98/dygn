@@ -20,10 +20,11 @@ Dygn öppnar en exempelvilla på 160 m² i Göteborg när du startar programmet 
    bestämmer den geografiska justeringsfaktorn.
 2. Ange material och skikttjocklekar under **Byggdelar**. Under **Fönstertyper** anger du
    U-värde, g-värde, glasandel och eventuella solskydd.
-3. Ange temperaturer, luftflöden och internlaster under **Driftfall**. Välj fläktar,
-   värmeåtervinning och batterier under **Luftbehandling**.
-4. Lägg in ytor, fönster, dörrar och köldbryggor under **Zoner**. Välj aggregat och ordinarie
-   driftfall för varje zon. Ange avvikande tider efter datum, veckodag och klockslag.
+3. Ange börvärden, andel av fullt luftflöde och internlaster under **Driftfall**. Under
+   **Luftbehandling** anger du fläktarnas SFP och ställer in värmeåtervinning och tilluftsbatterier.
+4. Lägg in ytor, fönster, dörrar och köldbryggor under **Zoner**. Ange till- och frånluftsflöden
+   och välj aggregat och ordinarie driftfall för varje zon. Ange avvikande tider efter datum,
+   veckodag och klockslag.
 5. Välj system för värme, tappvarmvatten, kyla och solel under **Installationer**.
 
 Nyckeltalen uppdateras när du ändrar indata. **Energibalans** visar tillförd och avgiven värme

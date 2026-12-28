@@ -396,6 +396,11 @@ problem:
 error:
   read_file: "Kunde inte läsa filen ”%{path}”. %{cause}"
   write_file: "Kunde inte spara filen ”%{path}”. %{cause}"
+  not_found: Sökvägen finns inte.
+  permission_denied: Åtkomst nekad.
+  is_directory: Sökvägen går till en mapp.
+  read_only: Filsystemet är skrivskyddat.
+  storage_full: Det finns inte tillräckligt med ledigt utrymme.
   not_a_project: Filen är skadad eller har fel format. Välj en projektfil från Dygn (.dygn).
   too_new: Projektet har sparats i en nyare version av Dygn. Uppdatera Dygn för att öppna det.
   unknown_place: Klimatorten ”%{id}” saknas. Välj en annan klimatort under Projekt och plats.
