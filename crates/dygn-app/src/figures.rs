@@ -228,8 +228,10 @@ impl Render for Figures {
                 .text_color(p.bad)
                 .child(message.clone())
                 .into_any_element(),
-            (_, Some(calculation)) => figures(calculation, cx),
-            (_, None) => label(tr("status.calculating"), cx).into_any_element(),
+            (_, Some(calculation)) if calculation.project.level == project.level => {
+                figures(calculation, cx)
+            }
+            _ => label(tr("status.calculating"), cx).into_any_element(),
         };
         v_flex()
             .size_full()
@@ -244,7 +246,7 @@ impl Render for Figures {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(tr("figure.title")),
             )
-            .child(label(text::level(session.level), cx))
+            .children(project.level.map(|level| label(text::level(level), cx)))
             .child(content)
     }
 }

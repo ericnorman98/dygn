@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use dygn_core::compliance::{Envelope, Level, Requirement, weighting_factor};
+use dygn_core::compliance::{Envelope, Requirement, weighting_factor};
 use dygn_core::model::Project;
 use dygn_core::results::{Balance, MONTH_DAYS};
 
@@ -335,7 +335,8 @@ fn comfort(project: &Project, calculation: &Calculation) -> String {
 }
 
 /// A page that any browser shows and prints. It holds everything it needs, in one file.
-pub fn report(project: &Project, calculation: &Calculation, level: Level, date: &str) -> String {
+pub fn report(calculation: &Calculation, date: &str) -> String {
+    let project = &calculation.project;
     let results = &calculation.results;
     let info = &project.info;
     let facts = table(
@@ -353,7 +354,14 @@ pub fn report(project: &Project, calculation: &Calculation, level: Level, date: 
                 "rule.floor_area",
                 format!("{} m²", number(results.floor_area_m2, 1)),
             ),
-            ("rule.level", text::level(level).to_string()),
+            (
+                "rule.level",
+                project
+                    .level
+                    .map(text::level)
+                    .unwrap_or_default()
+                    .to_string(),
+            ),
             ("field.notes", info.notes.clone()),
         ]
         .into_iter()
@@ -428,7 +436,8 @@ pub fn report(project: &Project, calculation: &Calculation, level: Level, date: 
 }
 
 /// Every hour of the year, for Excel: semicolons and decimal commas.
-pub fn hours(project: &Project, calculation: &Calculation) -> String {
+pub fn hours(calculation: &Calculation) -> String {
+    let project = &calculation.project;
     const KEYS: [&str; 10] = [
         "indoor",
         "operative",
@@ -502,8 +511,9 @@ mod tests {
     fn calculated(project: &Project) -> Calculation {
         let climate = Climate::from_library("malmo").unwrap();
         Calculation {
+            project: project.clone(),
             results: calculate(project, &climate).unwrap(),
-            rules: check(project, &climate, Level::NewNearlyZeroEnergy),
+            rules: check(project, &climate, project.level),
             climate,
         }
     }
@@ -513,12 +523,7 @@ mod tests {
         let mut project = example_house();
         project.info.name = "Rör & Luft <Söder>".to_owned();
         project.zones[0].name = "<script>".to_owned();
-        let page = report(
-            &project,
-            &calculated(&project),
-            Level::NewNearlyZeroEnergy,
-            "2026-12-28",
-        );
+        let page = report(&calculated(&project), "2026-12-28");
         assert!(page.contains("<h1>Rör &amp; Luft &lt;Söder&gt;</h1>"));
         assert!(!page.contains("<script>"));
         assert!(!page.contains("NaN"));
@@ -547,7 +552,7 @@ mod tests {
     fn the_hours_have_the_same_columns_on_every_row() {
         let mut project = example_house();
         project.zones[0].name = "A;B".to_owned();
-        let text = hours(&project, &calculated(&project));
+        let text = hours(&calculated(&project));
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 8761);
         let columns = lines[0].split(';').count();
@@ -579,12 +584,7 @@ mod tests {
             .filter(|h| h.indoor_c < 21.0 - 1e-6)
             .count();
         assert!(hours > 0);
-        let html = report(
-            &project,
-            &calculation,
-            Level::NewNearlyZeroEnergy,
-            "2026-12-28",
-        );
+        let html = report(&calculation, "2026-12-28");
         assert!(html.contains(&format!("{} h", number(hours as f64, 0))));
     }
 }

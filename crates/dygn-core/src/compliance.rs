@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use crate::climate::Climate;
 use crate::conduction::u_value;
 use crate::ground::GroundFloor;
+pub use crate::model::Level;
 use crate::model::{Category, EnergyCarrier, Exposure, Layer, OperatingCase, Part, Project, Zone};
 use crate::results::{Results, calculate};
 use crate::simulate::{SETPOINT_EPSILON_K, SimulationError, inner_surface_m2k_w, supply_air};
@@ -26,14 +27,6 @@ pub struct TypicalUse {
     pub outdoor_air_l_sm2: f64,
     pub internal_load_w_m2: f64,
     pub hot_water_kwh_m2: f64,
-}
-
-/// Which limit for the energy performance figure applies (annex 2, tables 1-3).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Level {
-    NewNearlyZeroEnergy,
-    NewZeroEmission,
-    Existing,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -67,6 +60,8 @@ pub struct Compliance {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ComplianceError {
+    #[error("the project has no comparison level")]
+    NoLevel,
     #[error("no geographic factor for the municipality \"{0}\"")]
     UnknownMunicipality(String),
     #[error("the climate file has no design temperature")]
@@ -496,9 +491,9 @@ fn electric_power_w(typical: &Project, design_c: f64) -> f64 {
 pub fn check(
     project: &Project,
     climate: &Climate,
-    level: Level,
+    level: impl Into<Option<Level>>,
 ) -> Result<Compliance, ComplianceError> {
-    crate::validate::for_compliance(project)?;
+    let level = crate::validate::for_compliance(project, level.into())?;
     let factor = geographic_factor(&project.site.municipality)
         .ok_or_else(|| ComplianceError::UnknownMunicipality(project.site.municipality.clone()))?;
     let design = climate

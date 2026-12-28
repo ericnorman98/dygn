@@ -279,7 +279,7 @@ fn duration(values: impl Iterator<Item = f64>) -> Vec<f64> {
 
 impl ResultView {
     fn hours_page(&self, calculation: &Calculation, cx: &mut Context<Self>) -> AnyElement {
-        let project = self.session.read(cx).project().clone();
+        let project = &calculation.project;
         let zones = &calculation.results.simulation.zones;
         let zone = self.zone.min(zones.len() - 1);
         let hours = &zones[zone];
@@ -417,12 +417,13 @@ impl ResultView {
     }
 
     fn rules_page(&self, calculation: &Calculation, cx: &mut Context<Self>) -> AnyElement {
-        let level = self.session.read(cx).level;
+        let level = self.session.read(cx).project().level;
+        let selected = text::LEVELS.iter().position(|l| Some(*l) == level);
         let session = self.session.clone();
         let levels = TabBar::new("levels")
             .segmented()
             .small()
-            .selected_index(text::LEVELS.iter().position(|l| *l == level).unwrap_or(0))
+            .when_some(selected, |tabs, index| tabs.selected_index(index))
             .on_click(move |index: &usize, _, cx| {
                 if let Some(level) = text::LEVELS.get(*index) {
                     session.update(cx, |session, cx| session.set_level(*level, cx));
@@ -430,6 +431,11 @@ impl ResultView {
             })
             .children(text::LEVELS.map(|level| Tab::new().label(text::level(level))));
         let page = v_flex().gap_8().child(h_flex().child(levels));
+        if level != calculation.project.level {
+            return page
+                .child(label(tr("status.calculating"), cx))
+                .into_any_element();
+        }
         match &calculation.rules {
             Ok(rules) => page.child(self.rules(calculation, rules, cx)),
             Err(error) => page.child(
@@ -443,7 +449,7 @@ impl ResultView {
 
     fn rules(&self, calculation: &Calculation, rules: &Compliance, cx: &App) -> impl IntoElement {
         let p = palette(cx);
-        let project = self.session.read(cx).project();
+        let project = &calculation.project;
         let requirement = |key: &str, requirement: &Requirement, unit: &str, decimals: usize| {
             v_flex()
                 .flex_1()

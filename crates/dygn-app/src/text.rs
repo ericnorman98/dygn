@@ -142,6 +142,7 @@ pub fn climate_error(error: &ClimateError) -> SharedString {
 
 pub fn compliance_error(error: &ComplianceError) -> SharedString {
     match error {
+        ComplianceError::NoLevel => tr("error.no_level"),
         ComplianceError::UnknownMunicipality(name) => t!("error.unknown_municipality", name = name)
             .into_owned()
             .into(),
@@ -174,6 +175,7 @@ pub fn compliance_error(error: &ComplianceError) -> SharedString {
 pub fn compliance_help(error: &ComplianceError) -> SharedString {
     let message = compliance_error(error);
     let action = match error {
+        ComplianceError::NoLevel => tr("error.select_level"),
         ComplianceError::UnknownMunicipality(_) => tr("error.select_municipality"),
         ComplianceError::NoDesignTemperature => tr("error.select_place"),
         ComplianceError::CoolingEstimate { .. } => tr("error.select_cooling"),

@@ -500,7 +500,7 @@ impl MainWindow {
     fn export(
         &mut self,
         name_end: &'static str,
-        make: fn(&Session, &crate::session::Calculation) -> String,
+        make: fn(&crate::session::Calculation) -> String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -508,7 +508,7 @@ impl MainWindow {
             let session = self.session.read(cx);
             // An older calculation must never be handed over as the current one.
             match (&session.status, &session.calculation) {
-                (Status::Ready, Some(calculation)) => make(session, calculation),
+                (Status::Ready, Some(calculation)) => make(calculation),
                 (status, _) => {
                     let message = match status {
                         Status::Calculating => "error.export_pending",
@@ -534,9 +534,9 @@ impl MainWindow {
     fn on_export_report(&mut self, _: &ExportReport, window: &mut Window, cx: &mut Context<Self>) {
         self.export(
             ".html",
-            |session, calculation| {
+            |calculation| {
                 let date = jiff::Zoned::now().strftime("%Y-%m-%d").to_string();
-                export::report(session.project(), calculation, session.level, &date)
+                export::report(calculation, &date)
             },
             window,
             cx,
@@ -544,12 +544,7 @@ impl MainWindow {
     }
 
     fn on_export_hours(&mut self, _: &ExportHours, window: &mut Window, cx: &mut Context<Self>) {
-        self.export(
-            ".csv",
-            |session, calculation| export::hours(session.project(), calculation),
-            window,
-            cx,
-        );
+        self.export(".csv", export::hours, window, cx);
     }
 
     fn title_bar(&self, cx: &App) -> impl IntoElement {

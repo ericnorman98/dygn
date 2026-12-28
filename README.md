@@ -55,15 +55,28 @@ visar årsvyn dygnsmedelvärden. Välj en månad för att se timvärden för en 
 ### Krav enligt BFS 2026:9
 
 Dygn jämför energiprestandatal (E-tal), genomsnittligt U-värde (Um) och specifik eleffekt (Pel)
-med gränsvärdena för vald kravnivå. E-tal och Pel beräknas för normalt brukande. Energibalansen
-och timvärdena följer projektets driftfall.
+med gränsvärdena för vald kravnivå. Nivån sparas med projektet. Äldre projektfiler kan öppnas
+och beräknas som tidigare. Välj kravnivå under **Krav enligt BFS 2026:9** om filen saknar den.
 
-Kontrollera följande antaganden mot föreskriften innan du lämnar in en beräkning till en myndighet.
+- Energibalansen och timvärdena följer projektets driftfall och effektgränser. Rapporten visar
+  hur många timmar lufttemperaturen underskrider värmebörvärdet eller överskrider kylbörvärdet
+  i varje zon. Räkna med värme- och kylbatterier utöver rummets effektgränser.
+- Vid normalt brukande beräknas behovet för att hålla börvärdena utan rummens effektgränser.
+  Uteluftsflödet är konstant med bibehållen fördelning mellan till- och frånluft.
+  Fastighetselen i zonen följer driftfallen. Övrig internlast fördelas jämnt över året så att
+  medelvärdet av den totala internlasten motsvarar byggnadskategorins värde.
+- Driftfallen styr vädringen, som begränsas till 4 luftomsättningar per timme. När kategorin
+  saknar ett kylbörvärde används projektets egna kylbörvärden. Om en zon utan kylkälla
+  överskrider kategorins kylbörvärde vid normalt brukande visar Dygn antalet timmar och
+  avvaktar med kravjämförelsen tills det finns underlag för att uppskatta komfortkylan.
+- Pel beräknas zonvis vid DVUT med medeleffekt för tappvarmvatten och internlast, en tjugondel
+  av läckningen vid 50 Pa samt hänsyn till värmeväxlarens lägsta avluftstemperatur.
+  En frånluftsvärmepump får endast tillgodoräkna sig värme som återstår efter växlaren.
 
-- Pel beräknas med medeleffekten för tappvarmvatten och internlasten vid normalt brukande.
-- I beräkningen av Pel antas luftläckningen vara en tjugondel av läckningen vid 50 Pa.
-- Gränsen för vädring hämtas från zonens ordinarie driftfall även vid normalt brukande.
-  Vädringen begränsas till 4 luftomsättningar per timme.
+Kontrollera att rätt delar av byggnaden omfattas av [BFS 2026:9](https://rinfo.boverket.se/BFS2026-9/pdf/BFS2026-9.pdf)
+och att antagandena passar projektet. Dygn avstår från kravjämförelsen vid Atemp under 50 m².
+Övriga undantag, anpassningar, krav på installationernas funktion och dimensionerande effekter
+behöver bedömas separat.
 
 ## Testresultat enligt ASHRAE 140-2020
 

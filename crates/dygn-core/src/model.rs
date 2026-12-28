@@ -8,8 +8,19 @@ use crate::solar::Orientation;
 /// Refers to something else in the same project.
 pub type Id = u32;
 
+/// Which limit for the energy performance figure applies (annex 2, tables 1-3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Level {
+    NewNearlyZeroEnergy,
+    NewZeroEmission,
+    Existing,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Project {
+    /// Older projects did not record the level. Never inherit it from another building.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<Level>,
     pub info: Info,
     pub site: Site,
     pub constructions: Vec<Construction>,

@@ -417,6 +417,8 @@ error:
   unknown_place: Klimatorten ”%{id}” saknas. Välj en annan klimatort under Projekt och plats.
   malformed_climate: Fel på rad %{line} i klimatfilen.
   climate_length: Klimatfilen innehåller %{hours} timmar. Beräkningen kräver 8 760 timmar utan skottdagen.
+  no_level: Projektfilen saknar kravnivå.
+  select_level: Välj kravnivå under Krav enligt BFS 2026:9.
   unknown_municipality: Geografisk justeringsfaktor saknas för ”%{name}”.
   no_design_temperature: Klimatfilen saknar dimensionerande vinterutetemperatur.
   below_minimum_area: BFS 2026:9 gäller inte för byggnader med Atemp under 50 m².

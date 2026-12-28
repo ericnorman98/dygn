@@ -5,8 +5,8 @@
 
 use crate::model::{
     AirHandlingUnit, Boiler, Category, ClimateChoice, Construction, EnergyCarrier, Exposure,
-    HeatPump, HeatSource, Id, Info, Layer, Material, OperatingCase, Part, Plant, Project, Shading,
-    Site, ThermalBridge, Window, WindowType, Zone,
+    HeatPump, HeatSource, Id, Info, Layer, Level, Material, OperatingCase, Part, Plant, Project,
+    Shading, Site, ThermalBridge, Window, WindowType, Zone,
 };
 use crate::solar::Orientation;
 
@@ -315,6 +315,7 @@ pub fn example_house() -> Project {
         max_cooling_w: None,
     };
     Project {
+        level: Some(Level::NewNearlyZeroEnergy),
         info: Info {
             name: "Exempelvilla".to_owned(),
             ..Info::default()
