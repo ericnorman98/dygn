@@ -24,7 +24,7 @@ jobs:
         with:
           persist-credentials: false
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-x11-dev libvulkan1 mesa-vulkan-drivers xvfb imagemagick
+        run: sudo apt-get update && sudo apt-get install -y libfontconfig-dev libxkbcommon-x11-dev libvulkan1 mesa-vulkan-drivers xvfb imagemagick
       - run: rustup toolchain install
       - name: The tag is the version of the program
         shell: bash

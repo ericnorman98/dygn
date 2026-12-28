@@ -16,7 +16,7 @@ menu:
   undo: Ångra
   redo: Gör om
   climate: Välj klimatfil (EPW)…
-  theme: Växla ljust och mörkt
+  theme: Byt färgtema
 nav:
   project: Projekt och plats
   constructions: Byggdelar
@@ -27,7 +27,7 @@ nav:
   plant: Installationer
   balance: Energibalans
   flows: Energiflöden
-  hours: Timme för timme
+  hours: Temperatur och effekt
   rules: Krav enligt BFS 2026:9
 section:
   project: Projekt
@@ -37,7 +37,7 @@ section:
   window_type: Egenskaper
   shading: Solskydd
   operating_case: Temperatur och luftflöde
-  gains: Laster
+  gains: Internlaster och tappvarmvatten
   air_handling_unit: Fläktar
   heat_recovery: Värmeåtervinning
   coils: Batterier
@@ -46,7 +46,7 @@ section:
   parts: Ytor
   windows: Fönster och dörrar
   thermal_bridges: Köldbryggor
-  operation: Drift
+  operation: Ordinarie drift
   schedule: Avvikande tider
   heat_pump: Värmepump
   heating: Värme och hjälpel
@@ -55,19 +55,19 @@ section:
   solar_collector: Solfångare
   solar_cells: Solceller
 hint:
-  site: Vindandelen är vinden vid huset jämfört med väderstationen. En egen klimatfil väljs under Redigera.
-  operating_case: Fönster öppnas när det är för varmt inne och svalare ute, med högst 4 luftomsättningar per timme.
-  layers: Utifrån och in. Värdena kommer från biblioteket och kan ändras till produktens deklarerade värden.
-  shading: Solskyddet fälls ned när båda gränserna är passerade.
-  gains: Medelvärden per golvyta under de timmar driftfallet gäller.
-  heat_recovery: Återvinningen begränsas så att avluften inte blir kallare än gränsen.
-  zone_systems: Lämna effekten tom om systemet alltid räcker till.
-  parts: Nettoytor utan fönster. Riktning 0° är norr, 90° öster och 180° söder. Lutning 0° är ett platt tak och 90° en vägg.
-  windows: Horisonten är vinkeln upp till det som skymmer.
-  schedule: Reglerna gäller före zonens vanliga driftfall. En senare rad går före en tidigare. Datum skrivs dag/månad.
-  heat_pump: Värmepumpen gör varmvatten först och värme med den effekt som är kvar. Tillskottet täcker resten.
-  heating: Tillskottet täcker det som värmepumpen inte klarar, eller hela behovet utan värmepump.
-  cooling: Kylan används av driftfall med en övre temperatur och av kylbatterier.
+  site: Ange vindhastigheten vid byggnaden i procent av väderstationens vindhastighet. Välj egen EPW-fil under Redigera.
+  operating_case: Vid vädring öppnas fönstren när det är varmare än gränsvärdet inne och kallare än gränsvärdet ute. Högst 4 luftomsättningar per timme.
+  layers: Ange skikten utifrån och in. Du kan ersätta bibliotekets materialdata med produktens deklarerade värden.
+  shading: Solskyddet fälls ned när både solinstrålningen och innetemperaturen överstiger sina gränsvärden.
+  gains: Ange medeleffekten per m² Atemp för de timmar som driftfallet gäller.
+  heat_recovery: Återvinningen minskar när avluften når den lägsta tillåtna temperaturen.
+  zone_systems: Lämna effektfältet tomt om värme- eller kyleffekten är obegränsad.
+  parts: Dra av fönster och dörrar från ytan. Riktningen mäts medurs från norr (0°). Ett plant tak lutar 0° och en lodrät vägg 90°.
+  windows: Ange höjden till fönstrets mitt och horisontvinkeln från horisontalplanet till hindrets överkant.
+  schedule: Driftfallet på raden ersätter ordinarie drift under angiven tid. Vid överlapp gäller den sista raden. Skriv datum som dag/månad.
+  heat_pump: Om värmepumpen även värmer tappvarmvatten har det företräde framför uppvärmning av rummen.
+  heating: Välj energibärare för tillskottsvärmen. Utan värmepump används den för hela värmebehovet.
+  cooling: Välj kylkälla för rumskyla och kylbatterier. Ställ in rumstemperaturen under Driftfall.
 field:
   name: Namn
   project_name: Projektnamn
@@ -78,54 +78,54 @@ field:
   notes: Anteckningar
   climate: Klimatort
   municipality: Kommun
-  wind_share: Vindandel
-  ground_reflectance: Markens reflektion
-  ground_conductivity: Markens värmeledning
+  wind_share: Vindhastighet vid byggnaden
+  ground_reflectance: Markens reflektans
+  ground_conductivity: Markens värmeledningsförmåga
   u_value: U-värde
-  total_thickness: Tjocklek
-  extra_u: Tillägg för fästdon
-  absorptance: Solabsorption utsida
+  total_thickness: Total tjocklek
+  extra_u: U-värdestillägg
+  absorptance: Solabsorption på utsidan
   leakage: Luftläckning vid 50 Pa
   material: Material
-  thickness: Tjocklek, mm
+  thickness: Tjocklek
   conductivity: λ, W/mK
   density: Densitet, kg/m³
   specific_heat: Värmekap., J/kgK
   resistance: R, m²K/W
-  solar_factor: g-värde, rakt infall
+  solar_factor: g-värde vid vinkelrätt infall
   glazed_share: Glasandel
-  shading: Har solskydd
-  transmitted_share: Släpper igenom
-  above_irradiance: Vid sol över
-  above_indoor: Vid innetemperatur över
-  heat_to: Värms till
-  cools: Kyls
-  cool_to: Kyls till
-  airs: Vädras
-  air_out_above: Fönster öppnas över
-  ventilation_share: Andel av fullt flöde
+  shading: Använd solskydd
+  transmitted_share: Andel solvärme som släpps igenom
+  above_irradiance: Gräns för solinstrålning
+  above_indoor: Gräns för innetemperatur
+  heat_to: Börvärde för värme
+  cools: Rumskyla
+  cool_to: Börvärde för kyla
+  airs: Fönstervädring
+  air_out_above: Gräns för vädring
+  ventilation_share: Andel av fullt luftflöde
   people: Personvärme
   activity_electricity: Hushålls- och verksamhetsel
   building_electricity: Fastighetsel i zonen
   hot_water: Tappvarmvatten
   supply_fan: Tilluftsfläkt, SFP
   exhaust_fan: Frånluftsfläkt, SFP
-  specific_fan_power: SFP, hela aggregatet
-  recovers: Har återvinning
-  heat_recovery: Verkningsgrad
-  coldest_exhaust: Kallaste avluft
-  heats_supply: Värmer tilluften
-  heat_supply_to: Tilluften värms till
-  cools_supply: Kyler tilluften
-  cool_supply_to: Tilluften kyls till
+  specific_fan_power: Aggregatets SFP
+  recovers: Använd värmeåtervinning
+  heat_recovery: Temperaturverkningsgrad
+  coldest_exhaust: Lägsta avluftstemperatur
+  heats_supply: Värmebatteri
+  heat_supply_to: Börvärde för värme
+  cools_supply: Kylbatteri
+  cool_supply_to: Börvärde för kyla
   category: Verksamhet
   floor_area: Atemp
   air_volume: Luftvolym
   storeys: Antal plan
-  air_handling_unit: Luftbehandling
+  air_handling_unit: Luftbehandlingsaggregat
   supply_air: Tilluft
   exhaust_air: Frånluft
-  specific_air: Luftflöde per yta
+  specific_air: Luftflöde per m² Atemp
   max_power: Högsta effekt
   max_heating: Högsta värmeeffekt
   max_cooling: Högsta kyleffekt
@@ -137,49 +137,49 @@ field:
   azimuth: Riktning
   tilt: Lutning
   perimeter: Omkrets
-  reduction: Andel av uteklimatet
+  reduction: Reduktionsfaktor
   height: Höjd
-  horizon: Horisont
+  horizon: Horisontvinkel
   psi: Ψ-värde
   length: Längd
   loss: Förlust, W/K
   operating_case: Driftfall
   schedule: Avvikande tider
-  first_day: Från dag
-  last_day: Till dag
+  first_day: Från datum
+  last_day: Till datum
   weekdays: Veckodagar
   from_hour: Från kl.
   to_hour: Till kl.
-  has_heat_pump: Har värmepump
+  has_heat_pump: Använd värmepump
   heat_source: Värmekälla
   brine: Köldbärare in
-  coldest_air: Kallaste avluft
+  coldest_air: Lägsta avluftstemperatur
   heat_pump_use: Används till
   rated_heat: Värmeeffekt vid märkpunkt
   rated_cop: COP vid märkpunkt
-  rated_source: Märkpunkt, källa
-  rated_supply: Märkpunkt, framledning
-  boiler_carrier: Tillskott eller värmekälla
+  rated_source: Källtemperatur vid märkpunkt
+  rated_supply: Framledning vid märkpunkt
+  boiler_carrier: Energibärare
   boiler_efficiency: Verkningsgrad
-  supply_coldest: Framledning, kallaste dagen
+  supply_coldest: Framledning vid lägsta utetemperatur
   supply_warmest: Framledning vid 20 °C ute
-  auxiliary_electricity: Pumpar och styr
+  auxiliary_electricity: Pumpar och styrutrustning
   hot_water_temperature: Varmvattentemperatur
   circulation_loss: VVC-förlust
-  circulation_useful: VVC som värmer huset
+  circulation_useful: Nyttig andel av VVC-förlusten
   cooling: Kyla
   cooling_source: Kylkälla
   chiller_cop: Kylmaskinens köldfaktor
-  has_collector: Har solfångare
+  has_collector: Använd solfångare
   collector_efficiency: Optisk verkningsgrad
   collector_loss: Förlustfaktor
   tank: Ackumulatortank
-  has_cells: Har solceller
+  has_cells: Använd solceller
   peak_power: Toppeffekt
   cells_azimuth: Riktning
   cells_tilt: Lutning
   performance_ratio: Systemverkningsgrad
-  useful_share: VVC som värmer huset
+  useful_share: Nyttig andel av VVC-förlusten
   supply_temperature: Framledningstemperatur
   heat_pump_power: Värmepumpens effekt
   heat_pump_cop: Värmepumpens COP
@@ -201,8 +201,9 @@ action:
   copy_text: Kopiera
   paste: Klistra in
   select_all: Markera allt
+  select: Välj…
   search: Sök
-  nothing_found: Inget hittades
+  nothing_found: Inga träffar
 new:
   copy: kopia
   part: Ny yta
@@ -216,18 +217,18 @@ new:
 list:
   recovery: återvinning
 choice:
-  no_unit: Ingen
+  no_unit: Inget aggregat
   no_cooling: Ingen
   chiller: Kylmaskin
   district_cooling: Fjärrkyla
   heating_and_water: Värme och varmvatten
-  heating_only: Bara värme
+  heating_only: Endast värme
 source:
   ground: Berg eller mark
   outdoor_air: Uteluft
   exhaust_air: Frånluft
 exposure:
-  outdoor: Ute
+  outdoor: Uteluft
   ground: Mark
   unheated: Ouppvärmt utrymme
   internal: Inne i zonen
@@ -259,7 +260,7 @@ carrier:
   renewable_fuel: Biobränsle
   fossil_fuel: Fossilt bränsle
 level:
-  nearly_zero: Ny byggnad, nära noll
+  nearly_zero: Ny nära-nollenergibyggnad
   zero_emission: Ny nollutsläppsbyggnad
   existing: Befintlig byggnad
 flow:
