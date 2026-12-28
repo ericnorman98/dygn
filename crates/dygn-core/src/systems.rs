@@ -90,6 +90,25 @@ pub struct ExhaustAir {
     pub temperature_c: f64,
 }
 
+impl ExhaustAir {
+    /// Combine the flows after heat recovery, weighted by exhaust volume.
+    pub(crate) fn mix(streams: impl Iterator<Item = (f64, f64)>) -> Self {
+        let mut flow_l_s = 0.0;
+        let mut weighted = 0.0;
+        for (flow, temperature_c) in streams {
+            flow_l_s += flow;
+            weighted += flow * temperature_c;
+        }
+        if flow_l_s <= 0.0 {
+            return Self::default();
+        }
+        Self {
+            flow_l_s,
+            temperature_c: weighted / flow_l_s,
+        }
+    }
+}
+
 /// Runs the heat pump for hot water first and then for the radiators, within its capacity.
 /// Returns heat for water, heat for the radiators, and electricity.
 pub fn run_heat_pump(
@@ -116,6 +135,10 @@ pub fn run_heat_pump(
     let capacity_w = pump.capacity_w(source_c);
     let mut free_share = 1.0;
     let mut deliver = |(need_w, sink_c): (f64, f64)| -> (f64, f64) {
+        // The COP floor must not turn a stopped exhaust-air pump into a resistance heater.
+        if available_w <= 0.0 {
+            return (0.0, 0.0);
+        }
         let cop = pump.cop(source_c, sink_c);
         // Of each unit of heat, 1 - 1/COP is taken from the source.
         let from_source = 1.0 - 1.0 / cop;
@@ -169,21 +192,6 @@ impl Tank {
         let delivered_w = (need_w * share).min(stored_w);
         self.temperature_c -= delivered_w / self.heat_wh_k;
         delivered_w
-    }
-}
-
-fn mixed_exhaust(zones: &[&ZoneHour]) -> ExhaustAir {
-    let flow_l_s: f64 = zones.iter().map(|z| z.exhaust_air_l_s).sum();
-    if flow_l_s <= 0.0 {
-        return ExhaustAir::default();
-    }
-    let weighted: f64 = zones
-        .iter()
-        .map(|z| z.exhaust_air_l_s * z.exhaust_leaves_c)
-        .sum();
-    ExhaustAir {
-        flow_l_s,
-        temperature_c: weighted / flow_l_s,
     }
 }
 
@@ -252,7 +260,11 @@ pub fn run_plant(project: &Project, climate: &Climate, simulation: &Simulation) 
                 let (for_water, for_heating, electricity) = run_heat_pump(
                     pump,
                     weather.temperature_c,
-                    mixed_exhaust(&zones),
+                    ExhaustAir::mix(
+                        zones
+                            .iter()
+                            .map(|z| (z.exhaust_air_l_s, z.exhaust_leaves_c)),
+                    ),
                     (water_w, plant.hot_water_c),
                     (result.space_heating_w, supply_c),
                 );

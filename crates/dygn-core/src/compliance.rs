@@ -10,7 +10,7 @@ use crate::conduction::u_value;
 use crate::ground::GroundFloor;
 use crate::model::{Category, EnergyCarrier, Exposure, Layer, OperatingCase, Part, Project, Zone};
 use crate::results::{Results, calculate};
-use crate::simulate::{SimulationError, inner_surface_m2k_w};
+use crate::simulate::{SimulationError, inner_surface_m2k_w, supply_air};
 use crate::systems::{ExhaustAir, run_heat_pump, supply_temperature_c};
 
 const MUNICIPALITIES: &str = include_str!("../data/municipalities.csv");
@@ -404,7 +404,20 @@ fn effective_capacity_wh_k(project: &Project) -> f64 {
     total
 }
 
-/// Heat losses per degree through ventilation and leakage on the coldest days.
+/// Winter estimate of normal leakage as a twentieth of the flow at 50 Pa.
+fn leakage_l_s(project: &Project, zone: &Zone) -> f64 {
+    zone.parts
+        .iter()
+        .filter(|p| matches!(p.exposure, Exposure::Outdoor(_)))
+        .filter_map(|p| Some(project.construction(p.construction)?.leakage_50pa_l_sm2 * p.area_m2))
+        .chain(zone.windows.iter().filter_map(|w| {
+            Some(project.window_type(w.window_type)?.leakage_50pa_l_sm2 * w.area_m2)
+        }))
+        .sum::<f64>()
+        / 20.0
+}
+
+/// Nominal recovery for the time constant, before selecting the design temperature.
 fn air_loss_w_k(project: &Project) -> f64 {
     let mut total = 0.0;
     for zone in &project.zones {
@@ -414,45 +427,54 @@ fn air_loss_w_k(project: &Project) -> f64 {
         let recovery = unit.and_then(|u| u.heat_recovery).unwrap_or(0.0);
         let recovered = recovery * zone.supply_air_l_s.min(zone.exhaust_air_l_s);
         let through_unit = zone.supply_air_l_s.max(zone.exhaust_air_l_s) - recovered;
-        // A usual estimate: a twentieth of the leakage at 50 Pa passes in normal winter weather.
-        let parts = zone
-            .parts
-            .iter()
-            .filter(|p| matches!(p.exposure, Exposure::Outdoor(_)));
-        let leakage: f64 = parts
-            .filter_map(|p| {
-                Some(project.construction(p.construction)?.leakage_50pa_l_sm2 * p.area_m2)
-            })
-            .chain(zone.windows.iter().filter_map(|w| {
-                Some(project.window_type(w.window_type)?.leakage_50pa_l_sm2 * w.area_m2)
-            }))
-            .sum::<f64>()
-            / 20.0;
-        total += (through_unit + leakage) * 3.6 * AIR_WH_M3K;
+        total += (through_unit + leakage_l_s(project, zone)) * 3.6 * AIR_WH_M3K;
     }
     total
 }
 
-/// Highest electric power for heating and hot water at the design temperature, in watts.
-fn electric_power_w(typical: &Project, loss_w_k: f64, design_c: f64) -> f64 {
+/// Electric power for heating and hot water at the design temperature, in watts.
+fn electric_power_w(typical: &Project, design_c: f64) -> f64 {
     let area_m2 = typical.floor_area_m2();
-    let indoor_c = weighted(typical, |z| typical_use(z.category).heat_to_c);
-    let internal_w = weighted(typical, |z| typical_use(z.category).internal_load_w_m2) * area_m2;
-    let water_w =
-        weighted(typical, |z| typical_use(z.category).hot_water_kwh_m2) * area_m2 * 1000.0
-            / HOURS_PER_YEAR
-            + typical.plant.circulation_loss_w;
-    let heating_w = (loss_w_k * (indoor_c - design_c) - internal_w).max(0.0);
-
     let plant = &typical.plant;
+    let useful_w = plant.circulation_loss_w * plant.circulation_loss_useful_share;
+    let mut water_w = plant.circulation_loss_w;
+    let mut heating_w = 0.0;
+    let mut exhaust = Vec::with_capacity(typical.zones.len());
+    for zone in &typical.zones {
+        let use_ = typical_use(zone.category);
+        let indoor_c = use_.heat_to_c;
+        let unit = zone
+            .air_handling_unit
+            .and_then(|id| typical.air_handling_unit(id));
+        let supply_l_s = zone.supply_air_l_s;
+        let exhaust_l_s = zone.exhaust_air_l_s;
+        let supply = supply_air(
+            unit,
+            indoor_c,
+            (indoor_c, use_.cool_to_c),
+            design_c,
+            supply_l_s,
+            exhaust_l_s,
+            AIR_WH_M3K * 3600.0,
+        );
+        exhaust.push((exhaust_l_s, supply.exhaust_leaves_c));
+
+        let envelope = Envelope::of(typical, std::slice::from_ref(zone));
+        let air_w_k = (supply_l_s.max(exhaust_l_s) + leakage_l_s(typical, zone)) * 3.6 * AIR_WH_M3K;
+        let loss_w = (envelope.loss_w_k + air_w_k) * (indoor_c - design_c);
+        let supply_w_k = supply_l_s * 3.6 * AIR_WH_M3K;
+        let gain_w = (use_.internal_load_w_m2 + useful_w / area_m2) * zone.floor_area_m2
+            + supply.fan_k * supply_w_k;
+        // The room can need no heat, but an installed supply heater still runs to its target.
+        let need_w = loss_w - gain_w - supply_w_k * (supply.recovered_k - supply.cooling_k);
+        heating_w += need_w.max(supply_w_k * supply.heating_k);
+        water_w += use_.hot_water_kwh_m2 * zone.floor_area_m2 * 1000.0 / HOURS_PER_YEAR;
+    }
+
     let mut left_w = water_w + heating_w;
     let mut electricity_w = 0.0;
     if let Some(pump) = &plant.heat_pump {
-        let flow_l_s = typical.zones.iter().map(|z| z.exhaust_air_l_s).sum();
-        let exhaust = ExhaustAir {
-            flow_l_s,
-            temperature_c: indoor_c,
-        };
+        let exhaust = ExhaustAir::mix(exhaust.into_iter());
         let supply_c = supply_temperature_c(plant, design_c, design_c);
         let (water, heating, used) = run_heat_pump(
             pump,
@@ -529,7 +551,7 @@ pub fn check(
             limit: weighted(project, |z| mean_u_limit(z.category, z.storeys)),
         },
         electric_power: Requirement {
-            value: electric_power_w(&typical_project, loss_w_k, design_temperature_c) / area_m2,
+            value: electric_power_w(&typical_project, design_temperature_c) / area_m2,
             limit: weighted(project, |z| power_limit(z.category, area_m2, factor)),
         },
         fossil_free: project.plant.boiler.carrier != EnergyCarrier::FossilFuel,

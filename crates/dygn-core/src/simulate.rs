@@ -203,13 +203,71 @@ impl Envelope {
     }
 }
 
-struct SupplyAir {
+pub(crate) struct SupplyAir {
     temperature_c: f64,
-    recovered_k: f64,
-    fan_k: f64,
-    heating_k: f64,
-    cooling_k: f64,
-    exhaust_leaves_c: f64,
+    pub(crate) recovered_k: f64,
+    pub(crate) fan_k: f64,
+    pub(crate) heating_k: f64,
+    pub(crate) cooling_k: f64,
+    pub(crate) exhaust_leaves_c: f64,
+}
+
+/// Shared by the hourly calculation and the winter design point. The heat pump
+/// can only draw from the exhaust left by this same exchanger.
+pub(crate) fn supply_air(
+    unit: Option<&AirHandlingUnit>,
+    indoor_c: f64,
+    (heat_to_c, cool_to_c): (f64, Option<f64>),
+    outdoor_c: f64,
+    supply_l_s: f64,
+    exhaust_l_s: f64,
+    air_heat_j_m3k: f64,
+) -> SupplyAir {
+    let mut result = SupplyAir {
+        temperature_c: outdoor_c,
+        recovered_k: 0.0,
+        fan_k: 0.0,
+        heating_k: 0.0,
+        cooling_k: 0.0,
+        exhaust_leaves_c: indoor_c,
+    };
+    let Some(unit) = unit else { return result };
+    if supply_l_s <= 0.0 {
+        return result;
+    }
+    result.fan_k = unit.supply_fan_kw_per_m3_s * 1000.0 / air_heat_j_m3k;
+    let difference = indoor_c - outdoor_c;
+    let warm_indoors = indoor_c > heat_to_c + BYPASS_ABOVE_K;
+    if let Some(efficiency) = unit.heat_recovery {
+        let ratio = (exhaust_l_s / supply_l_s).min(1.0);
+        let mut recovered = efficiency * ratio * difference;
+        if recovered > 0.0 {
+            let after_fan = outdoor_c + result.fan_k;
+            recovered = match unit.heat_supply_to_c {
+                Some(target) => recovered.min((target - after_fan).max(0.0)),
+                None if warm_indoors => 0.0,
+                None => recovered,
+            };
+            let coldest_drop = (indoor_c - unit.coldest_exhaust_c).max(0.0);
+            recovered = recovered.min(coldest_drop * exhaust_l_s / supply_l_s);
+        } else if cool_to_c.is_none() {
+            // Cold recovery is only of use where the zone is cooled.
+            recovered = 0.0;
+        }
+        result.recovered_k = recovered;
+        if exhaust_l_s > 0.0 {
+            result.exhaust_leaves_c = indoor_c - recovered * supply_l_s / exhaust_l_s;
+        }
+    }
+    let before_coils = outdoor_c + result.fan_k + result.recovered_k;
+    result.heating_k = unit
+        .heat_supply_to_c
+        .map_or(0.0, |t| (t - before_coils).max(0.0));
+    result.cooling_k = unit
+        .cool_supply_to_c
+        .map_or(0.0, |t| (before_coils - t).max(0.0));
+    result.temperature_c = before_coils + result.heating_k - result.cooling_k;
+    result
 }
 
 pub fn inner_surface_m2k_w(tilt_deg: f64) -> f64 {
@@ -431,61 +489,6 @@ impl<'a> ZoneState<'a> {
         }
     }
 
-    fn supply_air(
-        &self,
-        case: &OperatingCase,
-        outdoor_c: f64,
-        supply_l_s: f64,
-        exhaust_l_s: f64,
-    ) -> SupplyAir {
-        let mut result = SupplyAir {
-            temperature_c: outdoor_c,
-            recovered_k: 0.0,
-            fan_k: 0.0,
-            heating_k: 0.0,
-            cooling_k: 0.0,
-            exhaust_leaves_c: self.indoor_c,
-        };
-        let Some(unit) = self.unit else { return result };
-        if supply_l_s <= 0.0 {
-            return result;
-        }
-        result.fan_k =
-            unit.supply_fan_kw_per_m3_s * 1000.0 / (air_density_kg_m3(outdoor_c) * AIR_HEAT_J_KGK);
-        let difference = self.indoor_c - outdoor_c;
-        let warm_indoors = self.indoor_c > case.heat_to_c + BYPASS_ABOVE_K;
-        if let Some(efficiency) = unit.heat_recovery {
-            let ratio = (exhaust_l_s / supply_l_s).min(1.0);
-            let mut recovered = efficiency * ratio * difference;
-            if recovered > 0.0 {
-                let after_fan = outdoor_c + result.fan_k;
-                recovered = match unit.heat_supply_to_c {
-                    Some(target) => recovered.min((target - after_fan).max(0.0)),
-                    None if warm_indoors => 0.0,
-                    None => recovered,
-                };
-                let coldest_drop = (self.indoor_c - unit.coldest_exhaust_c).max(0.0);
-                recovered = recovered.min(coldest_drop * exhaust_l_s / supply_l_s);
-            } else if case.cool_to_c.is_none() {
-                // Cold recovery is only of use where the zone is cooled.
-                recovered = 0.0;
-            }
-            result.recovered_k = recovered;
-            if exhaust_l_s > 0.0 {
-                result.exhaust_leaves_c = self.indoor_c - recovered * supply_l_s / exhaust_l_s;
-            }
-        }
-        let before_coils = outdoor_c + result.fan_k + result.recovered_k;
-        result.heating_k = unit
-            .heat_supply_to_c
-            .map_or(0.0, |t| (t - before_coils).max(0.0));
-        result.cooling_k = unit
-            .cool_supply_to_c
-            .map_or(0.0, |t| (before_coils - t).max(0.0));
-        result.temperature_c = before_coils + result.heating_k - result.cooling_k;
-        result
-    }
-
     fn step(&mut self, case: &OperatingCase, hour: &Hour) -> ZoneHour {
         let zone = self.zone;
         let outdoor_c = hour.weather.temperature_c;
@@ -569,7 +572,15 @@ impl<'a> ZoneState<'a> {
 
         let supply_l_s = zone.supply_air_l_s * case.ventilation_share;
         let exhaust_l_s = zone.exhaust_air_l_s * case.ventilation_share;
-        let supply = self.supply_air(case, outdoor_c, supply_l_s, exhaust_l_s);
+        let supply = supply_air(
+            self.unit,
+            previous_c,
+            (case.heat_to_c, case.cool_to_c),
+            outdoor_c,
+            supply_l_s,
+            exhaust_l_s,
+            air_density_kg_m3(outdoor_c) * AIR_HEAT_J_KGK,
+        );
         let leaking_l_s = infiltration_l_s(
             &self.openings,
             previous_c,
