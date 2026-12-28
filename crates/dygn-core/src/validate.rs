@@ -596,4 +596,33 @@ mod tests {
         bridge.length_m = 120.0;
         assert!(!validate(&project).is_empty());
     }
+
+    #[test]
+    fn direct_electric_and_district_heat_cannot_deliver_more_than_they_buy() {
+        let mut project = example_house();
+        project.plant.heat_pump = None;
+        for carrier in [EnergyCarrier::Electricity, EnergyCarrier::DistrictHeating] {
+            project.plant.boiler.carrier = carrier;
+            project.plant.boiler.efficiency = 1.0;
+            assert!(validate(&project).is_empty());
+            project.plant.boiler.efficiency = 1.2;
+            assert!(validate(&project).contains(&Finding {
+                place: Place::Plant,
+                problem: Problem::OutOfRange("boiler_efficiency"),
+            }));
+        }
+    }
+
+    #[test]
+    fn a_heat_pump_cannot_outperform_its_ideal_cycle_at_the_rating_point() {
+        let mut project = example_house();
+        let pump = project.plant.heat_pump.as_mut().unwrap();
+        pump.rated_source_c = 0.0;
+        pump.rated_supply_c = 55.0;
+        // The ideal cycle between these temperatures has a COP just below 6.
+        pump.rated_cop = 8.0;
+        assert!(!validate(&project).is_empty());
+        project.plant.heat_pump.as_mut().unwrap().rated_cop = 3.0;
+        assert!(validate(&project).is_empty());
+    }
 }
