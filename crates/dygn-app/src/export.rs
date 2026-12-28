@@ -587,4 +587,27 @@ mod tests {
         let html = report(&calculation, "2026-12-28");
         assert!(html.contains(&format!("{} h", number(hours as f64, 0))));
     }
+
+    #[test]
+    fn a_small_excess_is_visible_instead_of_two_equal_rounded_numbers() {
+        let mut calculation = calculated(&example_house());
+        let limits = calculation.rules.as_mut().unwrap();
+        limits.energy_performance = Requirement {
+            value: 82.81,
+            limit: 82.8,
+        };
+        limits.mean_u = Requirement {
+            value: 0.4004,
+            limit: 0.4,
+        };
+        limits.electric_power = Requirement {
+            value: 27.21,
+            limit: 27.2,
+        };
+        let html = rules(&calculation);
+        assert!(html.contains("82,81 kWh/m²"));
+        assert!(html.contains("0,4004 W/m²K"));
+        assert!(html.contains("27,21 W/m²"));
+        assert_eq!(html.matches(tr("rule.not_met").as_ref()).count(), 3);
+    }
 }
