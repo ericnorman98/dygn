@@ -14,7 +14,7 @@ use crate::model::{
     AirHandlingUnit, Exposure, OperatingCase, Project, Shading, Window, WindowType, Zone,
 };
 use crate::solar::{Irradiance, Orientation, SunPosition};
-use crate::validate::{Finding, validate};
+use crate::validate::{self, Finding};
 use crate::{HOURS_PER_YEAR, SECONDS_PER_HOUR};
 
 const AIR_HEAT_J_KGK: f64 = 1006.0;
@@ -48,6 +48,10 @@ pub enum SimulationError {
     InvalidProject(Vec<Finding>),
     #[error("the climate has {0} hours, a year has {HOURS_PER_YEAR}")]
     IncompleteClimate(usize),
+    #[error("invalid climate: {0}")]
+    InvalidClimate(&'static str),
+    #[error("weather at hour {hour}: {problem}")]
+    InvalidWeather { hour: usize, problem: &'static str },
 }
 
 /// One zone during one hour. Every power is a mean over the hour, in watts.
@@ -86,10 +90,21 @@ pub struct ZoneHour {
     pub infiltration_l_s: f64,
 }
 
+/// Ignore floating-point roundoff around the thermostat setpoint.
+pub(crate) const SETPOINT_EPSILON_K: f64 = 1e-6;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UnmetHours {
+    pub heating: usize,
+    pub cooling: usize,
+}
+
 #[derive(Clone, Debug)]
 pub struct Simulation {
     /// For each zone, every hour of the year.
     pub zones: Vec<Vec<ZoneHour>>,
+    /// Hours outside the active air-temperature setpoint, in the same order as `zones`.
+    pub unmet_hours: Vec<UnmetHours>,
 }
 
 enum Outside {
@@ -199,13 +214,71 @@ impl Envelope {
     }
 }
 
-struct SupplyAir {
+pub(crate) struct SupplyAir {
     temperature_c: f64,
-    recovered_k: f64,
-    fan_k: f64,
-    heating_k: f64,
-    cooling_k: f64,
-    exhaust_leaves_c: f64,
+    pub(crate) recovered_k: f64,
+    pub(crate) fan_k: f64,
+    pub(crate) heating_k: f64,
+    pub(crate) cooling_k: f64,
+    pub(crate) exhaust_leaves_c: f64,
+}
+
+/// Shared by the hourly calculation and the winter design point. The heat pump
+/// can only draw from the exhaust left by this same exchanger.
+pub(crate) fn supply_air(
+    unit: Option<&AirHandlingUnit>,
+    indoor_c: f64,
+    (heat_to_c, cool_to_c): (f64, Option<f64>),
+    outdoor_c: f64,
+    supply_l_s: f64,
+    exhaust_l_s: f64,
+    air_heat_j_m3k: f64,
+) -> SupplyAir {
+    let mut result = SupplyAir {
+        temperature_c: outdoor_c,
+        recovered_k: 0.0,
+        fan_k: 0.0,
+        heating_k: 0.0,
+        cooling_k: 0.0,
+        exhaust_leaves_c: indoor_c,
+    };
+    let Some(unit) = unit else { return result };
+    if supply_l_s <= 0.0 {
+        return result;
+    }
+    result.fan_k = unit.supply_fan_kw_per_m3_s * 1000.0 / air_heat_j_m3k;
+    let difference = indoor_c - outdoor_c;
+    let warm_indoors = indoor_c > heat_to_c + BYPASS_ABOVE_K;
+    if let Some(efficiency) = unit.heat_recovery {
+        let ratio = (exhaust_l_s / supply_l_s).min(1.0);
+        let mut recovered = efficiency * ratio * difference;
+        if recovered > 0.0 {
+            let after_fan = outdoor_c + result.fan_k;
+            recovered = match unit.heat_supply_to_c {
+                Some(target) => recovered.min((target - after_fan).max(0.0)),
+                None if warm_indoors => 0.0,
+                None => recovered,
+            };
+            let coldest_drop = (indoor_c - unit.coldest_exhaust_c).max(0.0);
+            recovered = recovered.min(coldest_drop * exhaust_l_s / supply_l_s);
+        } else if cool_to_c.is_none() {
+            // Cold recovery is only of use where the zone is cooled.
+            recovered = 0.0;
+        }
+        result.recovered_k = recovered;
+        if exhaust_l_s > 0.0 {
+            result.exhaust_leaves_c = indoor_c - recovered * supply_l_s / exhaust_l_s;
+        }
+    }
+    let before_coils = outdoor_c + result.fan_k + result.recovered_k;
+    result.heating_k = unit
+        .heat_supply_to_c
+        .map_or(0.0, |t| (t - before_coils).max(0.0));
+    result.cooling_k = unit
+        .cool_supply_to_c
+        .map_or(0.0, |t| (before_coils - t).max(0.0));
+    result.temperature_c = before_coils + result.heating_k - result.cooling_k;
+    result
 }
 
 pub fn inner_surface_m2k_w(tilt_deg: f64) -> f64 {
@@ -427,61 +500,6 @@ impl<'a> ZoneState<'a> {
         }
     }
 
-    fn supply_air(
-        &self,
-        case: &OperatingCase,
-        outdoor_c: f64,
-        supply_l_s: f64,
-        exhaust_l_s: f64,
-    ) -> SupplyAir {
-        let mut result = SupplyAir {
-            temperature_c: outdoor_c,
-            recovered_k: 0.0,
-            fan_k: 0.0,
-            heating_k: 0.0,
-            cooling_k: 0.0,
-            exhaust_leaves_c: self.indoor_c,
-        };
-        let Some(unit) = self.unit else { return result };
-        if supply_l_s <= 0.0 {
-            return result;
-        }
-        result.fan_k =
-            unit.supply_fan_kw_per_m3_s * 1000.0 / (air_density_kg_m3(outdoor_c) * AIR_HEAT_J_KGK);
-        let difference = self.indoor_c - outdoor_c;
-        let warm_indoors = self.indoor_c > case.heat_to_c + BYPASS_ABOVE_K;
-        if let Some(efficiency) = unit.heat_recovery {
-            let ratio = (exhaust_l_s / supply_l_s).min(1.0);
-            let mut recovered = efficiency * ratio * difference;
-            if recovered > 0.0 {
-                let after_fan = outdoor_c + result.fan_k;
-                recovered = match unit.heat_supply_to_c {
-                    Some(target) => recovered.min((target - after_fan).max(0.0)),
-                    None if warm_indoors => 0.0,
-                    None => recovered,
-                };
-                let coldest_drop = (self.indoor_c - unit.coldest_exhaust_c).max(0.0);
-                recovered = recovered.min(coldest_drop * exhaust_l_s / supply_l_s);
-            } else if case.cool_to_c.is_none() {
-                // Cold recovery is only of use where the zone is cooled.
-                recovered = 0.0;
-            }
-            result.recovered_k = recovered;
-            if exhaust_l_s > 0.0 {
-                result.exhaust_leaves_c = self.indoor_c - recovered * supply_l_s / exhaust_l_s;
-            }
-        }
-        let before_coils = outdoor_c + result.fan_k + result.recovered_k;
-        result.heating_k = unit
-            .heat_supply_to_c
-            .map_or(0.0, |t| (t - before_coils).max(0.0));
-        result.cooling_k = unit
-            .cool_supply_to_c
-            .map_or(0.0, |t| (before_coils - t).max(0.0));
-        result.temperature_c = before_coils + result.heating_k - result.cooling_k;
-        result
-    }
-
     fn step(&mut self, case: &OperatingCase, hour: &Hour) -> ZoneHour {
         let zone = self.zone;
         let outdoor_c = hour.weather.temperature_c;
@@ -565,7 +583,15 @@ impl<'a> ZoneState<'a> {
 
         let supply_l_s = zone.supply_air_l_s * case.ventilation_share;
         let exhaust_l_s = zone.exhaust_air_l_s * case.ventilation_share;
-        let supply = self.supply_air(case, outdoor_c, supply_l_s, exhaust_l_s);
+        let supply = supply_air(
+            self.unit,
+            previous_c,
+            (case.heat_to_c, case.cool_to_c),
+            outdoor_c,
+            supply_l_s,
+            exhaust_l_s,
+            air_density_kg_m3(outdoor_c) * AIR_HEAT_J_KGK,
+        );
         let leaking_l_s = infiltration_l_s(
             &self.openings,
             previous_c,
@@ -590,7 +616,15 @@ impl<'a> ZoneState<'a> {
             .air_out_above_c
             .filter(|limit_c| *limit_c > outdoor_c)
             .map_or(0.0, |limit_c| {
-                let surplus_w = closed_sources_w - closed_w_k * limit_c;
+                let mut surplus_w = closed_sources_w - closed_w_k * limit_c;
+                // With a lower cooling setpoint the windows only open if the cooler
+                // has already run out of capacity. At equal setpoints use free cooling first.
+                if case.cool_to_c.is_some_and(|target| target < limit_c) {
+                    let Some(max_w) = zone.max_cooling_w else {
+                        return 0.0;
+                    };
+                    surplus_w -= max_w;
+                }
                 let most_l_s = AIRING_PER_HOUR * zone.air_volume_m3 / 3.6;
                 (surplus_w / (limit_c - outdoor_c)).clamp(0.0, air_w_k(most_l_s, outdoor_c))
             });
@@ -658,13 +692,7 @@ impl<'a> ZoneState<'a> {
 
 /// Calculates the whole year.
 pub fn simulate(project: &Project, climate: &Climate) -> Result<Simulation, SimulationError> {
-    let findings = validate(project);
-    if !findings.is_empty() {
-        return Err(SimulationError::InvalidProject(findings));
-    }
-    if climate.hours.len() != HOURS_PER_YEAR {
-        return Err(SimulationError::IncompleteClimate(climate.hours.len()));
-    }
+    validate::for_simulation(project, climate)?;
     let swing = YearlySwing::fit(climate.hours.iter().map(|h| h.temperature_c));
     let useful_circulation_w =
         project.plant.circulation_loss_w * project.plant.circulation_loss_useful_share;
@@ -683,28 +711,42 @@ pub fn simulate(project: &Project, climate: &Climate) -> Result<Simulation, Simu
         })
         .collect();
 
-    let zones = project
+    let (zones, unmet_hours) = project
         .zones
         .iter()
         .map(|zone| {
             let cases: Vec<&OperatingCase> = (0..HOURS_PER_YEAR)
                 .filter_map(|hour| project.operating_case(zone.case_at(hour)))
                 .collect();
-            let start_c = cases.first().map_or(20.0, |case| case.heat_to_c);
+            // All case references have been validated, including schedule overrides.
+            let start_c = cases[HOURS_PER_YEAR - WARM_UP_HOURS].heat_to_c;
             let gain_w = useful_circulation_w * zone.floor_area_m2 / total_area_m2;
             let mut state = ZoneState::new(project, zone, gain_w, start_c);
-            let mut run = |hours: std::ops::Range<usize>| -> Vec<ZoneHour> {
-                cases[hours.clone()]
-                    .iter()
-                    .zip(&shared[hours])
-                    .map(|(case, hour)| state.step(case, hour))
-                    .collect()
-            };
-            run(HOURS_PER_YEAR - WARM_UP_HOURS..HOURS_PER_YEAR);
-            run(0..HOURS_PER_YEAR)
+            for hour in HOURS_PER_YEAR - WARM_UP_HOURS..HOURS_PER_YEAR {
+                state.step(cases[hour], &shared[hour]);
+            }
+            let mut unmet = UnmetHours::default();
+            let year = cases
+                .into_iter()
+                .zip(&shared)
+                .map(|(case, hour)| {
+                    let result = state.step(case, hour);
+                    if result.indoor_c < case.heat_to_c - SETPOINT_EPSILON_K {
+                        unmet.heating += 1;
+                    }
+                    if case
+                        .cool_to_c
+                        .is_some_and(|target| result.indoor_c > target + SETPOINT_EPSILON_K)
+                    {
+                        unmet.cooling += 1;
+                    }
+                    result
+                })
+                .collect();
+            (year, unmet)
         })
-        .collect();
-    Ok(Simulation { zones })
+        .unzip();
+    Ok(Simulation { zones, unmet_hours })
 }
 
 #[cfg(test)]

@@ -17,8 +17,6 @@ const LONGEST_FILLED_GAP_H: i64 = 6;
 const BLEND_H: usize = 8;
 /// SS-EN ISO 15927-4 asks for at least ten years to choose from.
 const FEWEST_YEARS: usize = 10;
-/// From 1 November to 31 March, without a leap day.
-const WINTER_DAYS: i64 = 151;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Weather {
@@ -65,23 +63,6 @@ impl Record {
             .map(|h| self.at(start + h))
             .collect::<Option<Vec<_>>>()?;
         Some(Month { year, hours })
-    }
-
-    /// Daily mean temperatures from November to March, winter by winter. A day with a long gap in
-    /// its measurements is `None`.
-    pub fn winter_days(&self, winters: std::ops::RangeInclusive<i32>) -> Vec<Vec<Option<f64>>> {
-        winters
-            .filter_map(|winter| {
-                let start = first_hour(winter - 1, 11)?;
-                let day = |day: i64| {
-                    (0..24)
-                        .map(|h| interpolated(&self.temperature, start + day * 24 + h))
-                        .sum::<Option<f64>>()
-                        .map(|sum| sum / 24.0)
-                };
-                Some((0..WINTER_DAYS).map(day).collect())
-            })
-            .collect()
     }
 }
 
@@ -221,45 +202,6 @@ pub fn build(record: &Record, years: std::ops::RangeInclusive<i32>) -> Result<Ty
     })
 }
 
-/// Lowest mean outdoor temperature over 1-12 days that is undercut once a year on average
-/// (the approach of SS-EN ISO 15927-5). Index 0 is one day.
-pub fn design_temperatures(winters: &[Vec<Option<f64>>]) -> Result<[f64; 12]> {
-    let valid_days = winters.iter().flatten().flatten().count();
-    let years = (valid_days as f64 / WINTER_DAYS as f64).round() as usize;
-    if years < FEWEST_YEARS {
-        bail!("winter days for only {years} years, at least {FEWEST_YEARS} are needed");
-    }
-    let mut result = [0.0; 12];
-    let mut shorter = f64::NEG_INFINITY;
-    for (days, value) in (1..).zip(result.iter_mut()) {
-        let mut spells = Vec::new();
-        for winter in winters {
-            let mut means: Vec<(usize, f64)> = winter
-                .windows(days)
-                .enumerate()
-                .filter_map(|(first, window)| {
-                    let sum: f64 = window.iter().copied().sum::<Option<f64>>()?;
-                    Some((first, sum / days as f64))
-                })
-                .collect();
-            means.sort_by(|a, b| a.1.total_cmp(&b.1));
-            let mut kept: Vec<(usize, f64)> = Vec::new();
-            for spell in means {
-                // Overlapping periods belong to the same cold spell and count once.
-                if kept.iter().all(|k| k.0.abs_diff(spell.0) >= days.max(3)) {
-                    kept.push(spell);
-                }
-            }
-            spells.extend(kept.into_iter().map(|k| k.1));
-        }
-        spells.sort_by(f64::total_cmp);
-        // Keeping spells apart can make a longer one look colder, which it never is.
-        shorter = shorter.max(*spells.get(years - 1).context("too few cold spells")?);
-        *value = shorter;
-    }
-    Ok(result)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -293,28 +235,5 @@ mod tests {
             month(2005, 6.0),
         ];
         assert_eq!(choose(months).unwrap().year, 2003);
-    }
-
-    #[test]
-    fn design_temperature_is_reached_once_a_year_and_rises_with_the_length() {
-        // One single cold day in each winter: -20, -19, ... -11.
-        let winters: Vec<Vec<Option<f64>>> = (0..10)
-            .map(|w| {
-                let mut days = vec![Some(0.0); WINTER_DAYS as usize];
-                days[70] = Some(-20.0 + f64::from(w));
-                days
-            })
-            .collect();
-        let design = design_temperatures(&winters).unwrap();
-        assert_eq!(design[0], -11.0);
-        assert!(design.is_sorted());
-    }
-
-    #[test]
-    fn a_day_without_measurements_is_not_a_cold_day_and_too_few_days_are_refused() {
-        let mut winters = vec![vec![Some(-5.0); WINTER_DAYS as usize]; 11];
-        winters[0][3] = None;
-        assert_eq!(design_temperatures(&winters).unwrap(), [-5.0; 12]);
-        assert!(design_temperatures(&winters[..9]).is_err());
     }
 }

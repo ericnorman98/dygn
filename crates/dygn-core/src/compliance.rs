@@ -3,12 +3,15 @@
 //! The rules judge the building with typical use for its category, not with the project's own
 //! operating cases, so the year is calculated once more with the values of annex 1.
 
+use std::collections::BTreeMap;
+
 use crate::climate::Climate;
 use crate::conduction::u_value;
 use crate::ground::GroundFloor;
-use crate::model::{Category, EnergyCarrier, Exposure, OperatingCase, Project, Zone};
+pub use crate::model::Level;
+use crate::model::{Category, EnergyCarrier, Exposure, Layer, OperatingCase, Part, Project, Zone};
 use crate::results::{Results, calculate};
-use crate::simulate::{SimulationError, inner_surface_m2k_w};
+use crate::simulate::{SETPOINT_EPSILON_K, SimulationError, inner_surface_m2k_w, supply_air};
 use crate::systems::{ExhaustAir, run_heat_pump, supply_temperature_c};
 
 const MUNICIPALITIES: &str = include_str!("../data/municipalities.csv");
@@ -24,14 +27,6 @@ pub struct TypicalUse {
     pub outdoor_air_l_sm2: f64,
     pub internal_load_w_m2: f64,
     pub hot_water_kwh_m2: f64,
-}
-
-/// Which limit for the energy performance figure applies (annex 2, tables 1-3).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Level {
-    NewNearlyZeroEnergy,
-    NewZeroEmission,
-    Existing,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -65,10 +60,24 @@ pub struct Compliance {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ComplianceError {
+    #[error("the project has no comparison level")]
+    NoLevel,
     #[error("no geographic factor for the municipality \"{0}\"")]
     UnknownMunicipality(String),
     #[error("the climate file has no design temperature")]
     NoDesignTemperature,
+    #[error("the conditioned area is below 50 m²")]
+    BelowMinimumArea,
+    #[error("no design air flow for zone {0}")]
+    NoAirFlow(String),
+    #[error("building electricity exceeds the typical internal load in zone {0}")]
+    ExcessBuildingGains(String),
+    #[error("zone {zone} exceeds {limit_c} °C for {hours} hours and has no cooling estimate")]
+    CoolingEstimate {
+        zone: String,
+        limit_c: f64,
+        hours: usize,
+    },
     #[error(transparent)]
     Simulation(#[from] SimulationError),
 }
@@ -217,57 +226,61 @@ fn weighted(project: &Project, limit: impl Fn(&Zone) -> f64) -> f64 {
         / project.floor_area_m2()
 }
 
-fn mean_ventilation_share(project: &Project, zone: &Zone) -> f64 {
-    let total: f64 = (0..HOURS_PER_YEAR as usize)
-        .filter_map(|hour| project.operating_case(zone.case_at(hour)))
-        .map(|case| case.ventilation_share)
-        .sum();
-    total / HOURS_PER_YEAR
-}
-
-/// The same building with the typical use of each zone's category.
+/// The same building at typical use. Retain the timing of installed equipment, including
+/// lighting, and the project's comfort cooling where Annex 1 gives no cooling temperature.
 pub fn with_typical_use(project: &Project) -> Project {
     let mut typical = project.clone();
     typical.operating_cases.clear();
-    for (id, zone) in (1..).zip(&mut typical.zones) {
-        let own = project.operating_case(zone.operating_case);
-        let building_electricity_w_m2 = own.map_or(0.0, |c| c.building_electricity_w_m2);
+    for zone in &mut typical.zones {
         let use_ = typical_use(zone.category);
-        typical.operating_cases.push(OperatingCase {
-            id,
-            name: zone.name.clone(),
-            heat_to_c: use_.heat_to_c,
-            // A building without cooling isn't given any: it would then have to buy it.
-            cool_to_c: use_.cool_to_c.filter(|_| project.plant.cooling.is_some()),
-            // The regulation says nothing about opening windows, so the building's own is kept.
-            air_out_above_c: own.and_then(|c| c.air_out_above_c),
-            // The load includes everything that gives off heat in the zone.
-            activity_electricity_w_m2: (use_.internal_load_w_m2 - building_electricity_w_m2)
-                .max(0.0),
-            building_electricity_w_m2,
-            people_w_m2: 0.0,
-            hot_water_w_m2: use_.hot_water_kwh_m2 * 1000.0 / HOURS_PER_YEAR,
-            ventilation_share: 1.0,
-        });
-        zone.operating_case = id;
-        zone.schedule.clear();
-        // The balance between supply and exhaust is the building's own; the amount is typical.
-        let mean_share =
-            mean_ventilation_share(project, project_zone(project, zone.id).unwrap_or(zone));
-        let flow = zone.supply_air_l_s.max(zone.exhaust_air_l_s) * mean_share;
-        let wanted = use_.outdoor_air_l_sm2 * zone.floor_area_m2;
+        // Power limits affect delivered heat and comfort in the project run. Using that
+        // shortfall as an energy saving here would reward an undersized installation.
+        zone.max_heating_w = None;
+        zone.max_cooling_w = None;
+        // The flow ratio belongs to the installation, even when the schedule stops the fans.
+        let flow = zone.supply_air_l_s.max(zone.exhaust_air_l_s);
         if flow > 0.0 {
-            zone.supply_air_l_s *= mean_share * wanted / flow;
-            zone.exhaust_air_l_s *= mean_share * wanted / flow;
-        } else {
-            zone.exhaust_air_l_s = wanted;
+            let scale = use_.outdoor_air_l_sm2 * zone.floor_area_m2 / flow;
+            zone.supply_air_l_s *= scale;
+            zone.exhaust_air_l_s *= scale;
+        }
+
+        let lighting = zone.mean_building_electricity_w_m2(project);
+        let other_gains = (use_.internal_load_w_m2 - lighting).max(0.0);
+        // An operating case can serve several categories. Remap references per zone and
+        // preserve the schedule order, including exceptions that override earlier rules.
+        let mut mapped = BTreeMap::new();
+        let ids = std::iter::once(&mut zone.operating_case).chain(
+            zone.schedule
+                .iter_mut()
+                .map(|rule| &mut rule.operating_case),
+        );
+        for id in ids {
+            let Some(own) = project.operating_case(*id) else {
+                continue;
+            };
+            *id = *mapped.entry(*id).or_insert_with(|| {
+                let id = typical.operating_cases.len() as u32 + 1;
+                typical.operating_cases.push(OperatingCase {
+                    id,
+                    name: own.name.clone(),
+                    heat_to_c: use_.heat_to_c,
+                    cool_to_c: use_
+                        .cool_to_c
+                        .or(own.cool_to_c)
+                        .filter(|_| project.plant.cooling.is_some()),
+                    air_out_above_c: own.air_out_above_c,
+                    activity_electricity_w_m2: other_gains,
+                    building_electricity_w_m2: own.building_electricity_w_m2,
+                    people_w_m2: 0.0,
+                    hot_water_w_m2: use_.hot_water_kwh_m2 * 1000.0 / HOURS_PER_YEAR,
+                    ventilation_share: 1.0,
+                });
+                id
+            });
         }
     }
     typical
-}
-
-fn project_zone(project: &Project, id: u32) -> Option<&Zone> {
-    project.zones.iter().find(|z| z.id == id)
 }
 
 /// Heat losses per degree through the envelope, and its inner area.
@@ -278,6 +291,35 @@ pub struct Envelope {
 }
 
 impl Envelope {
+    /// The effective transmittance used for Um, including corrections and the boundary
+    /// on the other side. Internal partitions have no entry in the envelope.
+    pub fn part_u_w_m2k(project: &Project, part: &Part) -> Option<f64> {
+        let construction = project.construction(part.construction)?;
+        let slabs = construction.slabs();
+        let extra = construction.extra_u_w_m2k;
+        Some(match part.exposure {
+            Exposure::Internal => return None,
+            Exposure::Outdoor(orientation) => {
+                u_value(
+                    &slabs,
+                    OUTER_SURFACE_M2K_W,
+                    inner_surface_m2k_w(orientation.tilt_deg),
+                ) + extra
+            }
+            Exposure::Unheated { reduction } => {
+                let inner = inner_surface_m2k_w(90.0);
+                (u_value(&slabs, inner, inner) + extra) * reduction
+            }
+            Exposure::Ground { perimeter_m } => {
+                let layers = slabs.iter().map(|s| s.resistance_m2k_w()).sum();
+                let surfaces = inner_surface_m2k_w(180.0) + OUTER_SURFACE_M2K_W;
+                let conductivity = project.site.ground_conductivity_w_mk;
+                GroundFloor::new(part.area_m2, perimeter_m, layers, surfaces, conductivity).u_w_m2k
+                    + extra
+            }
+        })
+    }
+
     pub fn of(project: &Project, zones: &[Zone]) -> Self {
         let mut envelope = Self {
             loss_w_k: 0.0,
@@ -285,30 +327,10 @@ impl Envelope {
         };
         for zone in zones {
             for part in &zone.parts {
-                let Some(construction) = project.construction(part.construction) else {
+                let Some(u) = Self::part_u_w_m2k(project, part) else {
                     continue;
                 };
-                let slabs = construction.slabs();
-                let u = match part.exposure {
-                    Exposure::Internal => continue,
-                    Exposure::Outdoor(orientation) => u_value(
-                        &slabs,
-                        OUTER_SURFACE_M2K_W,
-                        inner_surface_m2k_w(orientation.tilt_deg),
-                    ),
-                    Exposure::Unheated { reduction } => {
-                        let inner = inner_surface_m2k_w(90.0);
-                        u_value(&slabs, inner, inner) * reduction
-                    }
-                    Exposure::Ground { perimeter_m } => {
-                        let layers: f64 = slabs.iter().map(|s| s.resistance_m2k_w()).sum();
-                        let surfaces = inner_surface_m2k_w(180.0) + OUTER_SURFACE_M2K_W;
-                        let conductivity = project.site.ground_conductivity_w_mk;
-                        GroundFloor::new(part.area_m2, perimeter_m, layers, surfaces, conductivity)
-                            .u_w_m2k
-                    }
-                };
-                envelope.loss_w_k += (u + construction.extra_u_w_m2k) * part.area_m2;
+                envelope.loss_w_k += u * part.area_m2;
                 envelope.area_m2 += part.area_m2;
             }
             for window in &zone.windows {
@@ -339,8 +361,22 @@ impl Envelope {
 /// Heat stored per degree in the layers nearest the rooms, at most 10 cm and only inside the
 /// insulation (SS-EN ISO 13786, simplified).
 fn effective_capacity_wh_k(project: &Project) -> f64 {
-    const DEPTH_M: f64 = 0.1;
-    const INSULATION_W_MK: f64 = 0.06;
+    fn face_wh_m2k<'a>(layers: impl Iterator<Item = &'a Layer>, depth_m: f64) -> f64 {
+        const INSULATION_W_MK: f64 = 0.06;
+        let mut left = depth_m.min(0.1);
+        let mut capacity = 0.0;
+        for layer in layers {
+            let slab = layer.slab();
+            if slab.conductivity_w_mk < INSULATION_W_MK || left <= 0.0 {
+                break;
+            }
+            let used = slab.thickness_m.min(left);
+            left -= used;
+            capacity += used * slab.density_kg_m3 * slab.specific_heat_j_kgk / 3600.0;
+        }
+        capacity
+    }
+
     let mut total = 0.0;
     for zone in &project.zones {
         total += zone.floor_area_m2 * 10_000.0 / 3600.0;
@@ -348,33 +384,35 @@ fn effective_capacity_wh_k(project: &Project) -> f64 {
             let Some(construction) = project.construction(part.construction) else {
                 continue;
             };
-            let sides = if part.exposure == Exposure::Internal {
-                2.0
+            let layers = &construction.layers;
+            let thickness_m: f64 = layers.iter().map(|l| l.thickness_m).sum();
+            // The two finishes can differ. Stop at the middle to count each layer only once.
+            let capacity = if part.exposure == Exposure::Internal {
+                face_wh_m2k(layers.iter().rev(), thickness_m / 2.0)
+                    + face_wh_m2k(layers.iter(), thickness_m / 2.0)
             } else {
-                1.0
+                face_wh_m2k(layers.iter().rev(), thickness_m)
             };
-            let thickness: f64 = construction.layers.iter().map(|l| l.thickness_m).sum();
-            let mut left = DEPTH_M.min(if sides > 1.0 {
-                thickness / 2.0
-            } else {
-                thickness
-            });
-            for slab in construction.slabs().iter().rev() {
-                if slab.conductivity_w_mk < INSULATION_W_MK || left <= 0.0 {
-                    break;
-                }
-                let used = slab.thickness_m.min(left);
-                left -= used;
-                total +=
-                    sides * part.area_m2 * used * slab.density_kg_m3 * slab.specific_heat_j_kgk
-                        / 3600.0;
-            }
+            total += part.area_m2 * capacity;
         }
     }
     total
 }
 
-/// Heat losses per degree through ventilation and leakage on the coldest days.
+/// Winter estimate of normal leakage as a twentieth of the flow at 50 Pa.
+fn leakage_l_s(project: &Project, zone: &Zone) -> f64 {
+    zone.parts
+        .iter()
+        .filter(|p| matches!(p.exposure, Exposure::Outdoor(_)))
+        .filter_map(|p| Some(project.construction(p.construction)?.leakage_50pa_l_sm2 * p.area_m2))
+        .chain(zone.windows.iter().filter_map(|w| {
+            Some(project.window_type(w.window_type)?.leakage_50pa_l_sm2 * w.area_m2)
+        }))
+        .sum::<f64>()
+        / 20.0
+}
+
+/// Nominal recovery for the time constant, before selecting the design temperature.
 fn air_loss_w_k(project: &Project) -> f64 {
     let mut total = 0.0;
     for zone in &project.zones {
@@ -384,45 +422,54 @@ fn air_loss_w_k(project: &Project) -> f64 {
         let recovery = unit.and_then(|u| u.heat_recovery).unwrap_or(0.0);
         let recovered = recovery * zone.supply_air_l_s.min(zone.exhaust_air_l_s);
         let through_unit = zone.supply_air_l_s.max(zone.exhaust_air_l_s) - recovered;
-        // A usual estimate: a twentieth of the leakage at 50 Pa passes in normal winter weather.
-        let parts = zone
-            .parts
-            .iter()
-            .filter(|p| matches!(p.exposure, Exposure::Outdoor(_)));
-        let leakage: f64 = parts
-            .filter_map(|p| {
-                Some(project.construction(p.construction)?.leakage_50pa_l_sm2 * p.area_m2)
-            })
-            .chain(zone.windows.iter().filter_map(|w| {
-                Some(project.window_type(w.window_type)?.leakage_50pa_l_sm2 * w.area_m2)
-            }))
-            .sum::<f64>()
-            / 20.0;
-        total += (through_unit + leakage) * 3.6 * AIR_WH_M3K;
+        total += (through_unit + leakage_l_s(project, zone)) * 3.6 * AIR_WH_M3K;
     }
     total
 }
 
-/// Highest electric power for heating and hot water at the design temperature, in watts.
-fn electric_power_w(typical: &Project, loss_w_k: f64, design_c: f64) -> f64 {
+/// Electric power for heating and hot water at the design temperature, in watts.
+fn electric_power_w(typical: &Project, design_c: f64) -> f64 {
     let area_m2 = typical.floor_area_m2();
-    let indoor_c = weighted(typical, |z| typical_use(z.category).heat_to_c);
-    let internal_w = weighted(typical, |z| typical_use(z.category).internal_load_w_m2) * area_m2;
-    let water_w =
-        weighted(typical, |z| typical_use(z.category).hot_water_kwh_m2) * area_m2 * 1000.0
-            / HOURS_PER_YEAR
-            + typical.plant.circulation_loss_w;
-    let heating_w = (loss_w_k * (indoor_c - design_c) - internal_w).max(0.0);
-
     let plant = &typical.plant;
+    let useful_w = plant.circulation_loss_w * plant.circulation_loss_useful_share;
+    let mut water_w = plant.circulation_loss_w;
+    let mut heating_w = 0.0;
+    let mut exhaust = Vec::with_capacity(typical.zones.len());
+    for zone in &typical.zones {
+        let use_ = typical_use(zone.category);
+        let indoor_c = use_.heat_to_c;
+        let unit = zone
+            .air_handling_unit
+            .and_then(|id| typical.air_handling_unit(id));
+        let supply_l_s = zone.supply_air_l_s;
+        let exhaust_l_s = zone.exhaust_air_l_s;
+        let supply = supply_air(
+            unit,
+            indoor_c,
+            (indoor_c, use_.cool_to_c),
+            design_c,
+            supply_l_s,
+            exhaust_l_s,
+            AIR_WH_M3K * 3600.0,
+        );
+        exhaust.push((exhaust_l_s, supply.exhaust_leaves_c));
+
+        let envelope = Envelope::of(typical, std::slice::from_ref(zone));
+        let air_w_k = (supply_l_s.max(exhaust_l_s) + leakage_l_s(typical, zone)) * 3.6 * AIR_WH_M3K;
+        let loss_w = (envelope.loss_w_k + air_w_k) * (indoor_c - design_c);
+        let supply_w_k = supply_l_s * 3.6 * AIR_WH_M3K;
+        let gain_w = (use_.internal_load_w_m2 + useful_w / area_m2) * zone.floor_area_m2
+            + supply.fan_k * supply_w_k;
+        // The room can need no heat, but an installed supply heater still runs to its target.
+        let need_w = loss_w - gain_w - supply_w_k * (supply.recovered_k - supply.cooling_k);
+        heating_w += need_w.max(supply_w_k * supply.heating_k);
+        water_w += use_.hot_water_kwh_m2 * zone.floor_area_m2 * 1000.0 / HOURS_PER_YEAR;
+    }
+
     let mut left_w = water_w + heating_w;
     let mut electricity_w = 0.0;
     if let Some(pump) = &plant.heat_pump {
-        let flow_l_s = typical.zones.iter().map(|z| z.exhaust_air_l_s).sum();
-        let exhaust = ExhaustAir {
-            flow_l_s,
-            temperature_c: indoor_c,
-        };
+        let exhaust = ExhaustAir::mix(exhaust.into_iter());
         let supply_c = supply_temperature_c(plant, design_c, design_c);
         let (water, heating, used) = run_heat_pump(
             pump,
@@ -444,8 +491,9 @@ fn electric_power_w(typical: &Project, loss_w_k: f64, design_c: f64) -> f64 {
 pub fn check(
     project: &Project,
     climate: &Climate,
-    level: Level,
+    level: impl Into<Option<Level>>,
 ) -> Result<Compliance, ComplianceError> {
+    let level = crate::validate::for_compliance(project, level.into())?;
     let factor = geographic_factor(&project.site.municipality)
         .ok_or_else(|| ComplianceError::UnknownMunicipality(project.site.municipality.clone()))?;
     let design = climate
@@ -454,6 +502,25 @@ pub fn check(
 
     let typical_project = with_typical_use(project);
     let typical = calculate(&typical_project, climate)?;
+    // A passively cooled building may already meet the target. Otherwise an engineer
+    // must supply an estimate of the cooling service, not an arbitrary carrier or COP.
+    if project.plant.cooling.is_none() {
+        for (zone, year) in project.zones.iter().zip(&typical.simulation.zones) {
+            if let Some(limit_c) = typical_use(zone.category).cool_to_c {
+                let hours = year
+                    .iter()
+                    .filter(|h| h.indoor_c > limit_c + SETPOINT_EPSILON_K)
+                    .count();
+                if hours > 0 {
+                    return Err(ComplianceError::CoolingEstimate {
+                        zone: zone.name.clone(),
+                        limit_c,
+                        hours,
+                    });
+                }
+            }
+        }
+    }
     let area_m2 = project.floor_area_m2();
     let weighted_energy: f64 = typical
         .bought
@@ -465,7 +532,9 @@ pub fn check(
     let envelope = Envelope::of(project, &project.zones);
     let loss_w_k = envelope.loss_w_k + air_loss_w_k(&typical_project);
     let time_constant_h = effective_capacity_wh_k(project) / loss_w_k;
-    let days = (time_constant_h / 24.0).round().clamp(1.0, 12.0) as usize;
+    let days = (time_constant_h / 24.0)
+        .round()
+        .clamp(1.0, design.len() as f64) as usize;
     let design_temperature_c = design[days - 1];
 
     Ok(Compliance {
@@ -480,7 +549,7 @@ pub fn check(
             limit: weighted(project, |z| mean_u_limit(z.category, z.storeys)),
         },
         electric_power: Requirement {
-            value: electric_power_w(&typical_project, loss_w_k, design_temperature_c) / area_m2,
+            value: electric_power_w(&typical_project, design_temperature_c) / area_m2,
             limit: weighted(project, |z| power_limit(z.category, area_m2, factor)),
         },
         fossil_free: project.plant.boiler.carrier != EnergyCarrier::FossilFuel,
@@ -543,7 +612,7 @@ mod tests {
     #[test]
     fn typical_use_replaces_the_projects_own() {
         let mut project = example_house();
-        project.operating_cases[0].heat_to_c = 25.0;
+        project.operating_cases[0].heat_to_c = 23.0;
         project.operating_cases[0].hot_water_w_m2 = 50.0;
         let typical = with_typical_use(&project);
         let case = typical
@@ -561,7 +630,8 @@ mod tests {
     fn own_use_does_not_change_the_result() {
         let project = example_house();
         let mut wasteful = project.clone();
-        wasteful.operating_cases[0].heat_to_c = 25.0;
+        // Different from typical use but still below the 24 °C airing threshold.
+        wasteful.operating_cases[0].heat_to_c = 23.0;
         wasteful.operating_cases[0].hot_water_w_m2 = 9.0;
         let value = |p: &Project| {
             check(p, &climate(), Level::NewNearlyZeroEnergy)

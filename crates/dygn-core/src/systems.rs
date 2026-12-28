@@ -39,23 +39,29 @@ pub struct PlantHour {
 }
 
 impl PlantHour {
-    /// Electricity for the building, before the solar cells' share is taken off.
-    pub fn building_electricity_need_w(&self, plant: &Plant) -> f64 {
-        let boiler = if plant.boiler.carrier == EnergyCarrier::Electricity {
+    pub(crate) fn boiler_electricity_w(&self, plant: &Plant) -> f64 {
+        if plant.boiler.carrier == EnergyCarrier::Electricity {
             self.boiler_energy_w
         } else {
             0.0
-        };
-        let cooling = match plant.cooling {
+        }
+    }
+
+    pub(crate) fn chiller_electricity_w(&self, plant: &Plant) -> f64 {
+        match plant.cooling {
             Some(CoolingSource::Chiller { .. }) => self.cooling_energy_w,
             Some(CoolingSource::DistrictCooling) | None => 0.0,
-        };
+        }
+    }
+
+    /// Electricity for the building, before the solar cells' share is taken off.
+    pub fn building_electricity_need_w(&self, plant: &Plant) -> f64 {
         self.heat_pump_electricity_w
             + self.fan_electricity_w
             + self.auxiliary_electricity_w
             + self.building_electricity_w
-            + boiler
-            + cooling
+            + self.boiler_electricity_w(plant)
+            + self.chiller_electricity_w(plant)
     }
 }
 
@@ -65,7 +71,7 @@ pub fn supply_temperature_c(plant: &Plant, outdoor_c: f64, coldest_c: f64) -> f6
     plant.supply_c_warmest + (plant.supply_c_coldest - plant.supply_c_warmest) * share
 }
 
-fn carnot(source_c: f64, sink_c: f64) -> f64 {
+pub(crate) fn carnot(source_c: f64, sink_c: f64) -> f64 {
     let lift = (sink_c - source_c).max(10.0);
     (sink_c + KELVIN) / lift
 }
@@ -88,6 +94,25 @@ impl HeatPump {
 pub struct ExhaustAir {
     pub flow_l_s: f64,
     pub temperature_c: f64,
+}
+
+impl ExhaustAir {
+    /// Combine the flows after heat recovery, weighted by exhaust volume.
+    pub(crate) fn mix(streams: impl Iterator<Item = (f64, f64)>) -> Self {
+        let mut flow_l_s = 0.0;
+        let mut weighted = 0.0;
+        for (flow, temperature_c) in streams {
+            flow_l_s += flow;
+            weighted += flow * temperature_c;
+        }
+        if flow_l_s <= 0.0 {
+            return Self::default();
+        }
+        Self {
+            flow_l_s,
+            temperature_c: weighted / flow_l_s,
+        }
+    }
 }
 
 /// Runs the heat pump for hot water first and then for the radiators, within its capacity.
@@ -116,6 +141,10 @@ pub fn run_heat_pump(
     let capacity_w = pump.capacity_w(source_c);
     let mut free_share = 1.0;
     let mut deliver = |(need_w, sink_c): (f64, f64)| -> (f64, f64) {
+        // The COP floor must not turn a stopped exhaust-air pump into a resistance heater.
+        if available_w <= 0.0 {
+            return (0.0, 0.0);
+        }
         let cop = pump.cop(source_c, sink_c);
         // Of each unit of heat, 1 - 1/COP is taken from the source.
         let from_source = 1.0 - 1.0 / cop;
@@ -156,7 +185,8 @@ impl Tank {
         need_w: f64,
         hot_water_c: f64,
     ) -> f64 {
-        let loss_w_m2 = collector.loss_w_m2k * (self.temperature_c - outdoor_c);
+        // Ambient heat is not solar yield, even when the tank starts below outdoor temperature.
+        let loss_w_m2 = collector.loss_w_m2k * (self.temperature_c - outdoor_c).max(0.0);
         let gain_w =
             ((collector.zero_loss_efficiency * sun_w_m2 - loss_w_m2) * collector.area_m2).max(0.0);
         let room_w = (HOTTEST_TANK_C - self.temperature_c).max(0.0) * self.heat_wh_k;
@@ -168,21 +198,6 @@ impl Tank {
         let delivered_w = (need_w * share).min(stored_w);
         self.temperature_c -= delivered_w / self.heat_wh_k;
         delivered_w
-    }
-}
-
-fn mixed_exhaust(zones: &[&ZoneHour]) -> ExhaustAir {
-    let flow_l_s: f64 = zones.iter().map(|z| z.exhaust_air_l_s).sum();
-    if flow_l_s <= 0.0 {
-        return ExhaustAir::default();
-    }
-    let weighted: f64 = zones
-        .iter()
-        .map(|z| z.exhaust_air_l_s * z.exhaust_leaves_c)
-        .sum();
-    ExhaustAir {
-        flow_l_s,
-        temperature_c: weighted / flow_l_s,
     }
 }
 
@@ -251,7 +266,11 @@ pub fn run_plant(project: &Project, climate: &Climate, simulation: &Simulation) 
                 let (for_water, for_heating, electricity) = run_heat_pump(
                     pump,
                     weather.temperature_c,
-                    mixed_exhaust(&zones),
+                    ExhaustAir::mix(
+                        zones
+                            .iter()
+                            .map(|z| (z.exhaust_air_l_s, z.exhaust_leaves_c)),
+                    ),
                     (water_w, plant.hot_water_c),
                     (result.space_heating_w, supply_c),
                 );
@@ -263,7 +282,9 @@ pub fn run_plant(project: &Project, climate: &Climate, simulation: &Simulation) 
             result.boiler_energy_w = result.boiler_heat_w / plant.boiler.efficiency;
             result.cooling_energy_w = match plant.cooling {
                 Some(CoolingSource::Chiller { cop }) => result.cooling_w / cop,
-                Some(CoolingSource::DistrictCooling) | None => result.cooling_w,
+                Some(CoolingSource::DistrictCooling) => result.cooling_w,
+                // Validation rules out both room cooling and an active cooling coil here.
+                None => 0.0,
             };
             if let Some(cells) = plant.solar_cells {
                 result.solar_cells_w = cells.peak_power_w * radiation(cells.orientation) / 1000.0

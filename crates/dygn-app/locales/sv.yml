@@ -64,7 +64,7 @@ hint:
   zone_systems: Ett tomt effektfält innebär att effekten är obegränsad.
   parts: Dra av fönster och dörrar från ytan. Mät riktningen medurs från norr och lutningen från horisontalplanet. För mark och ouppvärmda utrymmen ersätts riktningen av omkrets (m) respektive reduktionsfaktor (%).
   windows: Mät höjden från marken till fönstrets mitt. Horisontvinkeln mäts från horisontalplanet till hindrets överkant.
-  schedule: Raderna ersätter ordinarie drift under angivna tider. Om tiderna överlappar gäller den sista raden. Skriv datum som dag/månad.
+  schedule: Raderna ersätter ordinarie drift. Vid överlapp gäller sista raden. Skriv dag/månad. Typåret börjar en måndag.
   heat_pump: Vid kombinerad drift prioriterar värmepumpen tappvarmvatten.
   heating: Välj energibärare för uppvärmning och tappvarmvatten. Med värmepump gäller valet tillskottsvärmen.
   cooling: Kylkällan försörjer både rum och kylbatterier. Ange börvärdet för rumskyla under Driftfall.
@@ -269,6 +269,7 @@ flow:
   people: Personer
   electricity_heat: Spillvärme från el
   recovered: Värmeåtervinning
+  cold_recovery: Kylåtervinning
   solar_heat: Solfångare
   heat_pump_heat: Värmepump
   boiler_heat: Övrig uppvärmning
@@ -284,6 +285,8 @@ flow:
   cooling: Kyla
   to_storage: Lagrad värme
   heat_pump_electricity: El till värmepump
+  boiler_electricity: El till övrig uppvärmning
+  chiller_electricity: El till kylmaskin
   fan_electricity: El till fläktar
   auxiliary_electricity: El till pumpar och styrutrustning
   building_electricity: Fastighetsel i zonerna
@@ -330,7 +333,7 @@ table:
   per_area: Per m² Atemp
   flow: Flöde
   year: År
-  flows_hint: Energi per månad och år i kWh.
+  flows_hint: Energi i kWh. Varje månad och året som helhet visar nettoflödet i den riktning värmen går. Endast flöden som förekommer visas.
   supplied: Tillförd värme
   emitted: Avgiven värme
   electricity: El
@@ -367,7 +370,8 @@ rule:
   floor_area: Atemp
   weighting: E-tal per energibärare
   typical_use: Normalt brukande
-  typical_use_hint: E-tal och Pel beräknas för normalt brukande. Energibalansen följer projektets driftfall.
+  typical_use_hint: E-tal och Pel avser normalt brukande. Då räknar Dygn med att rummen når börvärdena utan effektbegränsning. Energibalansen följer projektets driftfall och effektgränser.
+  scheduled_cooling: Enligt driftfall
 figure:
   title: Nyckeltal
   bought: Köpt energi
@@ -376,6 +380,8 @@ figure:
   cooling: Kyla
   peak_heating: Högsta värmeeffekt
   too_warm: Operativ temperatur över 26 °C
+  unmet_heating: Värmebrist, max per zon
+  unmet_cooling: Kylbrist, max per zon
 status:
   calculating: Beräknar…
   ready: Beräkning klar
@@ -389,6 +395,12 @@ problem:
   out_of_range: "”%{field}” ligger utanför tillåtet intervall."
   missing: "%{field} saknas."
   no_zones: Projektet måste innehålla minst en zon.
+  no_envelope: Lägg in zonens ytor. Byggnaden måste ha en klimatskärm.
+  non_positive_loss: Zonens värmeförlust genom klimatskärmen måste vara positiv. Kontrollera ytor och köldbryggor.
+  no_cooling_source: Välj en kylkälla för rumskyla eller kylbatteri, eller stäng av kylan i driftfallet eller aggregatet.
+  invalid_schedule: Välj en veckodag som infaller mellan datumen. Typåret börjar en måndag. Ange start före slut mellan kl. 0 och 24. Dela tider över midnatt i två rader.
+  impossible_cop: Värmepumpens COP överstiger modellens teoretiska gräns vid märktemperaturerna. Kontrollera COP och temperaturer.
+  invalid_rating: Vid märkpunkten måste framledningstemperaturen vara högre än källtemperaturen.
   no_layers: Lägg till minst ett skikt i byggdelen.
   duplicate_id: Två poster i projektfilen har samma id.
   heats_above_airing: Gränsen för vädring får inte vara lägre än börvärdet för värme.
@@ -406,8 +418,15 @@ error:
   unknown_place: Klimatorten ”%{id}” saknas. Välj en annan klimatort under Projekt och plats.
   malformed_climate: Fel på rad %{line} i klimatfilen.
   climate_length: Klimatfilen innehåller %{hours} timmar. Beräkningen kräver 8 760 timmar utan skottdagen.
+  no_level: Projektfilen saknar kravnivå.
+  select_level: Välj kravnivå under Krav enligt BFS 2026:9.
   unknown_municipality: Geografisk justeringsfaktor saknas för ”%{name}”.
   no_design_temperature: Klimatfilen saknar dimensionerande vinterutetemperatur.
+  below_minimum_area: BFS 2026:9 gäller inte för byggnader med Atemp under 50 m².
+  no_air_flow: "Zonen ”%{zone}” saknar angivna luftflöden. Dygn behöver fördelningen mellan till- och frånluft för att beräkna normalt brukande."
+  excess_building_gains: "I zonen ”%{zone}” överstiger fastighetselens årsmedeleffekt den totala internlasten vid normalt brukande. Kontrollera driftfallen."
+  cooling_estimate: "I zonen ”%{zone}” överstiger lufttemperaturen %{limit} °C under %{hours} timmar vid normalt brukande. Energin för komfortkyla behöver uppskattas för att kraven ska kunna bedömas."
+  select_cooling: Välj kylkälla under Installationer för att uppskatta energin.
   rule_simulation: Beräkningen för normalt brukande misslyckades.
   select_municipality: Välj kommun under Projekt och plats.
   select_place: Välj en inbyggd klimatort för att kontrollera kraven.
@@ -426,8 +445,20 @@ unsaved:
 report:
   title: Energiberäkning
   date: Datum
+  comfort: Temperaturer vid projektets driftfall
+  min_air: Lägsta lufttemperatur
+  max_air: Högsta lufttemperatur
+  max_operative: Högsta operativa temperatur
+  unmet_heating: Under värmebörvärdet
+  unmet_cooling: Över kylbörvärdet
+  unmet_hint: Timmarna avser lufttemperatur utanför driftfallets börvärden. Timmar utan börvärde för kyla räknas inte som brist på kyla.
   flows: Energiflöden per månad och år, kWh
   envelope: Byggdelar, fönster och dörrar
+  excluded: Ingår inte i Um
+  psi: Ψ, W/mK
+  length: Längd, m
+  envelope_area: Omslutande area
+  envelope_loss: Transmissionsförlust inklusive köldbryggor
   energy_kwh: Energi, kWh
   energy_kwh_m2: kWh/m² Atemp
   zones: Antal zoner
@@ -453,7 +484,7 @@ film:
   insulation: Öka det yttre isolerskiktet från 50 till 200 mm.
   u_value: Väggens U-värde sjunker från 0,144 till 0,090 W/m²K.
   zone: Alla fyra ytterväggar har samma konstruktion.
-  balance: Köpt energi minskar från 17,9 till 17,1 kWh/m².
+  balance: Köpt energi minskar från 17,8 till 17,1 kWh/m².
   year: Årsvyn visar dygnsmedelvärden.
   month: Välj en månad för att se timvärden.
   rules: Villans E-tal är nu 31 kWh/m². Gränsvärdet är 83 kWh/m².

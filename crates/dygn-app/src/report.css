@@ -14,7 +14,7 @@ table, tr { break-inside: avoid; }
 th, td { text-align: right; padding: .22rem .35rem; border-bottom: 1px solid #ddd6c7; font-size: 9pt; }
 th { color: #626777; font-weight: 600; }
 th:first-child, td:first-child { text-align: left; }
-section:first-of-type td:last-child, section:nth-of-type(6) td:nth-child(-n+3), section:nth-of-type(6) th:nth-child(-n+3) { text-align: left; }
+section:first-of-type td:last-child, section:nth-last-of-type(2) td:nth-child(-n+3), section:nth-last-of-type(2) th:nth-child(-n+3) { text-align: left; }
 section:first-of-type td:first-child { width: 14rem; color: #626777; }
 svg { width: 100%; height: auto; break-inside: avoid; break-after: avoid; }
 .grid { stroke: #ddd6c7; }

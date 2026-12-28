@@ -9,7 +9,7 @@ use gpui_kit::{
 };
 
 use crate::fields::label;
-use crate::format::number;
+use crate::format::{comparison, number};
 use crate::lists::Open;
 use crate::nav::Page;
 use crate::results::{gauge, verdict};
@@ -35,6 +35,7 @@ fn requirement(
     decimals: usize,
     cx: &App,
 ) -> impl IntoElement {
+    let (actual, limit) = comparison(value, decimals);
     v_flex()
         .gap_2()
         .child(label(tr(&format!("rule.{key}")), cx))
@@ -51,12 +52,9 @@ fn requirement(
                                 .text_size(px(22.0))
                                 .line_height(px(24.0))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child(number(value.value, decimals)),
+                                .child(actual),
                         )
-                        .child(label(
-                            format!("/ {} {unit}", number(value.limit, decimals)).into(),
-                            cx,
-                        )),
+                        .child(label(format!("/ {limit} {unit}").into(), cx)),
                 )
                 .child(div().text_size(px(12.0)).child(verdict(value.is_met(), cx))),
         )
@@ -92,6 +90,24 @@ fn figures(calculation: &Calculation, cx: &App) -> AnyElement {
         })
         .max()
         .unwrap_or(0);
+    let unmet = &results.simulation.unmet_hours;
+    let misses = [
+        (
+            "figure.unmet_heating",
+            unmet.iter().map(|u| u.heating).max().unwrap_or(0),
+        ),
+        (
+            "figure.unmet_cooling",
+            unmet.iter().map(|u| u.cooling).max().unwrap_or(0),
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, hours)| *hours > 0)
+    .map(|(key, hours)| {
+        div()
+            .text_color(palette(cx).bad)
+            .child(figure(tr(key), format!("{} h", number(hours as f64, 0))))
+    });
     let per_area = |energy: f64| format!("{} kWh/m²", number(energy / area_m2, 1));
     let rules = match &calculation.rules {
         Ok(rules) => v_flex()
@@ -100,7 +116,7 @@ fn figures(calculation: &Calculation, cx: &App) -> AnyElement {
                 "energy_performance",
                 &rules.energy_performance,
                 "kWh/m²",
-                0,
+                1,
                 cx,
             ))
             .child(requirement("mean_u", &rules.mean_u, "W/m²K", 2, cx))
@@ -150,7 +166,8 @@ fn figures(calculation: &Calculation, cx: &App) -> AnyElement {
                 .child(figure(
                     tr("figure.too_warm"),
                     format!("{} h", number(warmest_zone_h as f64, 0)),
-                )),
+                ))
+                .children(misses),
         )
         .into_any_element()
 }
@@ -209,8 +226,10 @@ impl Render for Figures {
                 .text_color(p.bad)
                 .child(message.clone())
                 .into_any_element(),
-            (_, Some(calculation)) => figures(calculation, cx),
-            (_, None) => label(tr("status.calculating"), cx).into_any_element(),
+            (_, Some(calculation)) if calculation.project.level == project.level => {
+                figures(calculation, cx)
+            }
+            _ => label(tr("status.calculating"), cx).into_any_element(),
         };
         v_flex()
             .size_full()
@@ -225,7 +244,7 @@ impl Render for Figures {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(tr("figure.title")),
             )
-            .child(label(text::level(session.level), cx))
+            .children(project.level.map(|level| label(text::level(level), cx)))
             .child(content)
     }
 }

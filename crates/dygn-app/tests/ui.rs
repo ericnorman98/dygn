@@ -320,3 +320,77 @@ fn fields_in_a_wide_table_keep_their_width_in_a_small_window(cx: &mut TestAppCon
     let (small, large) = (width_in(1100.0), width_in(1440.0));
     assert!(small > large * 0.9, "{small} beside {large}");
 }
+
+#[gpui_kit::test]
+fn the_saved_comparison_level_follows_the_project(cx: &mut TestAppContext) {
+    use dygn_core::compliance::Level;
+
+    let opened = open(cx);
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let path = directory.path().join("existing.dygn");
+    let session = opened.view.read_with(cx, |view, _| view.session().clone());
+    let limit = |cx: &mut TestAppContext| {
+        session.read_with(cx, |s, _| {
+            s.calculation
+                .as_ref()
+                .expect("calculated")
+                .rules
+                .as_ref()
+                .expect("applicable")
+                .energy_performance
+                .limit
+        })
+    };
+    let default_limit = limit(cx);
+    session.update(cx, |s, cx| s.set_level(Level::Existing, cx));
+    opened.settle(cx);
+    let saved = limit(cx);
+    assert_ne!(saved, default_limit);
+    session.update(cx, |s, cx| {
+        s.save(&path, cx).expect("saved");
+        s.set_level(Level::NewZeroEmission, cx);
+        s.open(&path, cx).expect("reopened");
+    });
+    opened.settle(cx);
+    assert_eq!(limit(cx), saved);
+    session.update(cx, |s, cx| s.start_new(cx));
+    opened.settle(cx);
+    assert_eq!(limit(cx), default_limit);
+}
+
+#[gpui_kit::test]
+fn a_file_without_a_level_opens_without_borrowing_a_verdict(cx: &mut TestAppContext) {
+    use dygn_core::{compliance::Level, file, library::example_house};
+
+    let opened = open(cx);
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let path = directory.path().join("legacy.dygn");
+    let legacy: String = file::to_text(&example_house())
+        .expect("saved")
+        .lines()
+        .filter(|line| !line.contains("\"level\""))
+        .collect();
+    std::fs::write(&path, legacy).expect("legacy file");
+    let session = opened.view.read_with(cx, |view, _| view.session().clone());
+    session.update(cx, |s, cx| {
+        s.set_level(Level::Existing, cx);
+        s.open(&path, cx).expect("older files still open");
+    });
+    opened.settle(cx);
+    assert!(opened.bought_kwh(cx) > 0.0);
+    opened.show(Page::Rules, cx);
+    let has_verdict = |cx: &mut TestAppContext| {
+        session.read_with(cx, |s, _| {
+            s.calculation.as_ref().expect("calculated").rules.is_ok()
+        })
+    };
+    assert!(!has_verdict(cx));
+    session.update(cx, |s, cx| s.set_level(Level::NewNearlyZeroEnergy, cx));
+    opened.settle(cx);
+    assert!(has_verdict(cx));
+    assert!(session.read_with(cx, |s, _| s.has_unsaved_changes()));
+    session.update(cx, |s, cx| s.undo(cx));
+    opened.settle(cx);
+    assert!(!has_verdict(cx));
+    assert!(!session.read_with(cx, |s, _| s.has_unsaved_changes()));
+}

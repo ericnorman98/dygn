@@ -24,7 +24,8 @@ Dygn öppnar en exempelvilla på 160 m² i Göteborg när du startar programmet 
    **Luftbehandling** anger du fläktarnas SFP och ställer in värmeåtervinning och tilluftsbatterier.
 4. Lägg in ytor, fönster, dörrar och köldbryggor under **Zoner**. Ange till- och frånluftsflöden
    och välj aggregat och ordinarie driftfall för varje zon. Ange avvikande tider efter datum,
-   veckodag och klockslag.
+   veckodag och klockslag. Typåret börjar en måndag och har 365 dagar. Dela tider som passerar
+   midnatt i två rader med rätt datum och veckodagar.
 5. Välj system för värme, tappvarmvatten, kyla och solel under **Installationer**.
 
 Nyckeltalen uppdateras när du ändrar indata. **Energibalans** visar tillförd och avgiven värme
@@ -55,15 +56,30 @@ visar årsvyn dygnsmedelvärden. Välj en månad för att se timvärden för en 
 ### Krav enligt BFS 2026:9
 
 Dygn jämför energiprestandatal (E-tal), genomsnittligt U-värde (Um) och specifik eleffekt (Pel)
-med gränsvärdena för vald kravnivå. E-tal och Pel beräknas för normalt brukande. Energibalansen
-och timvärdena följer projektets driftfall.
+med gränsvärdena för vald kravnivå. Nivån sparas med projektet. Äldre projektfiler kan öppnas
+och beräknas som tidigare. Välj kravnivå under **Krav enligt BFS 2026:9** om filen saknar den.
 
-Kontrollera följande antaganden mot föreskriften innan du lämnar in en beräkning till en myndighet.
+- Energibalansen och timvärdena följer projektets driftfall och effektgränser. Rapporten visar
+  hur många timmar lufttemperaturen underskrider värmebörvärdet eller överskrider kylbörvärdet
+  i varje zon. Räkna med värme- och kylbatterier utöver rummets effektgränser.
+- Vid normalt brukande beräknas behovet för att hålla börvärdena utan rummens effektgränser.
+  Uteluftsflödet är konstant med bibehållen fördelning mellan till- och frånluft.
+  Fastighetselen i zonen följer driftfallen. Övrig internlast fördelas jämnt över året så att
+  medelvärdet av den totala internlasten motsvarar byggnadskategorins värde.
+- Driftfallen styr vädringen, som begränsas till 4 luftomsättningar per timme. Om kylbörvärdet
+  ligger under vädringsgränsen öppnas fönstren först när kyleffekten inte räcker till. Vid samma
+  temperatur används vädring först.
+- När kategorin saknar ett kylbörvärde används projektets egna kylbörvärden. Om en zon utan
+  kylkälla överskrider kategorins kylbörvärde vid normalt brukande visar Dygn antalet timmar och
+  avvaktar med kravjämförelsen tills det finns underlag för att uppskatta komfortkylan.
+- Pel beräknas zonvis vid DVUT med medeleffekt för tappvarmvatten och internlast, en tjugondel
+  av läckningen vid 50 Pa samt hänsyn till värmeväxlarens lägsta avluftstemperatur.
+  En frånluftsvärmepump får endast tillgodoräkna sig värme som återstår efter växlaren.
 
-- Pel beräknas med medeleffekten för tappvarmvatten och internlasten vid normalt brukande.
-- I beräkningen av Pel antas luftläckningen vara en tjugondel av läckningen vid 50 Pa.
-- Gränsen för vädring hämtas från zonens ordinarie driftfall även vid normalt brukande.
-  Vädringen begränsas till 4 luftomsättningar per timme.
+Kontrollera att rätt delar av byggnaden omfattas av [BFS 2026:9](https://rinfo.boverket.se/BFS2026-9/pdf/BFS2026-9.pdf)
+och att antagandena passar projektet. Dygn avstår från kravjämförelsen vid Atemp under 50 m².
+Övriga undantag, anpassningar, krav på installationernas funktion och dimensionerande effekter
+behöver bedömas separat.
 
 ## Testresultat enligt ASHRAE 140-2020
 
@@ -84,8 +100,16 @@ dem i projekteringen.
 ## Klimatdata
 
 Dygn innehåller typår för 16 svenska orter. Under **Redigera → Välj klimatfil (EPW)** kan du
-läsa in egna väderdata för energibalansen. Kravkontrollen kräver en inbyggd klimatort eftersom
-Dygn hämtar dimensionerande vinterutetemperatur därifrån.
+läsa in egna väderdata för energibalansen. Filen ska innehålla ett helt år i timordning.
+Vid skottår tar Dygn bort den 29 februari. Saknade mätvärden för temperatur, vind eller den
+solstrålning som används måste åtgärdas före beräkningen. Kravkontrollen kräver en inbyggd
+klimatort eftersom Dygn hämtar dimensionerande vinterutetemperatur därifrån.
+
+Dimensionerande vinterutetemperatur (DVUT) hämtas ur [Boverkets och SMHI:s öppna data för
+1991–2020](https://www.boverket.se/sv/om-boverket/oppna-data/dvut-1991-2020/).
+I `crates/dygn-core/data/dvut.csv` finns värdena för 1–30 dygn för de 16 orterna med samma namn
+som i klimatbiblioteket. Pel använder tidskonstanten avrundad till närmaste dygn inom intervallet.
+Värmekurvan använder ett dygn. Kontrollera att orten är representativ för byggnadens läge.
 
 Typåren bygger på SMHI:s stationsobservationer och solstrålning från modellen STRÅNG för perioden
 2006–2025. För varje kalendermånad väljs en representativ månad utifrån temperatur, solstrålning

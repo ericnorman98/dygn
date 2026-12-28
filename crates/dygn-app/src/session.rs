@@ -21,6 +21,7 @@ const PAUSE: Duration = Duration::from_millis(120);
 
 /// A finished year with everything the views need, for the project as it was then.
 pub struct Calculation {
+    pub project: Project,
     pub climate: Climate,
     pub results: Results,
     pub rules: Result<Compliance, ComplianceError>,
@@ -42,7 +43,6 @@ pub struct Session {
     redo: Vec<Project>,
     /// Which field the last edit was in, so that typing in it is undone as one step.
     last_field: Option<String>,
-    pub level: Level,
     pub status: Status,
     /// The latest finished calculation. Kept while a new one runs, so that figures don't flicker.
     pub calculation: Option<Arc<Calculation>>,
@@ -63,11 +63,12 @@ fn load_climate(choice: &ClimateChoice) -> Result<Climate, SharedString> {
     .map_err(|error| text::climate_error(&error))
 }
 
-fn work(project: &Project, level: Level) -> Result<Calculation, SharedString> {
+fn work(project: Project) -> Result<Calculation, SharedString> {
     let climate = load_climate(&project.site.climate)?;
-    let results = calculate(project, &climate).map_err(|_| text::tr("error.simulation"))?;
-    let rules = check(project, &climate, level);
+    let results = calculate(&project, &climate).map_err(|_| text::tr("error.simulation"))?;
+    let rules = check(&project, &climate, project.level);
     Ok(Calculation {
+        project,
         climate,
         results,
         rules,
@@ -84,7 +85,6 @@ impl Session {
             undo: Vec::new(),
             redo: Vec::new(),
             last_field: None,
-            level: Level::NewNearlyZeroEnergy,
             status: Status::Calculating,
             calculation: None,
             layout_version: 0,
@@ -204,8 +204,9 @@ impl Session {
     }
 
     pub fn set_level(&mut self, level: Level, cx: &mut Context<Self>) {
-        self.level = level;
-        self.recalculate(cx);
+        if self.apply(|project| project.level = Some(level), true, cx) {
+            self.last_field = None;
+        }
     }
 
     fn recalculate(&mut self, cx: &mut Context<Self>) {
@@ -217,13 +218,11 @@ impl Session {
             return;
         }
         self.status = Status::Calculating;
-        let (project, level) = (self.project.clone(), self.level);
+        let project = self.project.clone();
         // Replacing the task drops the one before it, so an old answer never lands on a new project.
         self.running = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(PAUSE).await;
-            let outcome = cx
-                .background_spawn(async move { work(&project, level) })
-                .await;
+            let outcome = cx.background_spawn(async move { work(project) }).await;
             // The window can have closed in the meantime; then nobody needs the answer.
             let _ = this.update(cx, |session, cx| {
                 match outcome {

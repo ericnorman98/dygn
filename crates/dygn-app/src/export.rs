@@ -2,14 +2,13 @@
 
 use std::fmt::Write as _;
 
-use dygn_core::compliance::{Level, Requirement};
+use dygn_core::compliance::{Envelope, Requirement, weighting_factor};
 use dygn_core::model::Project;
 use dygn_core::results::{Balance, MONTH_DAYS};
 
 use crate::charts::axis;
 use crate::flows::{ELECTRICITY, EMITTED, Flow, SUPPLIED, total};
-use crate::format::number;
-use crate::pages::wall_u_value;
+use crate::format::{comparison, number};
 use crate::results::SMALLEST_SHOWN_KWH;
 use crate::session::Calculation;
 use crate::text::{self, tr};
@@ -113,6 +112,7 @@ fn flow_table(flows: &[Flow], calculation: &Calculation, has_total: bool) -> Str
         .collect();
     let mut rows: Vec<Vec<String>> = flows
         .iter()
+        .filter(|flow| periods().any(|b| (flow.value)(b) > 0.0))
         .map(|flow| {
             std::iter::once(flow.name().to_string())
                 .chain(periods().map(|b| number((flow.value)(b), 0)))
@@ -129,10 +129,10 @@ fn flow_table(flows: &[Flow], calculation: &Calculation, has_total: bool) -> Str
     table(&header, rows)
 }
 
-fn legend(flows: &[Flow], year: &Balance) -> String {
+fn legend(flows: &[Flow], months: &[Balance; 12]) -> String {
     let entries: String = flows
         .iter()
-        .filter(|flow| (flow.value)(year) >= SMALLEST_SHOWN_KWH)
+        .filter(|flow| months.iter().any(|b| (flow.value)(b) >= SMALLEST_SHOWN_KWH))
         .map(|flow| {
             format!(
                 r##"<li><i style="background:#{:06x}"></i>{}</li>"##,
@@ -150,10 +150,11 @@ fn rules(calculation: &Calculation) -> String {
         Err(error) => return format!("<p>{}</p>", escape(&text::compliance_error(error))),
     };
     let line = |key: &str, r: &Requirement, unit: &str, decimals: usize| {
+        let (actual, limit) = comparison(r, decimals);
         vec![
             tr(&format!("rule.{key}")).to_string(),
-            format!("{} {unit}", number(r.value, decimals)),
-            format!("{} {unit}", number(r.limit, decimals)),
+            format!("{actual} {unit}"),
+            format!("{limit} {unit}"),
             tr(if r.is_met() {
                 "rule.met"
             } else {
@@ -170,9 +171,9 @@ fn rules(calculation: &Calculation) -> String {
             "table.verdict",
         ],
         [
-            line("energy_performance", &rules.energy_performance, "kWh/m²", 0),
-            line("mean_u", &rules.mean_u, "W/m²K", 2),
-            line("electric_power", &rules.electric_power, "W/m²", 1),
+            line("energy_performance", &rules.energy_performance, "kWh/m²", 2),
+            line("mean_u", &rules.mean_u, "W/m²K", 3),
+            line("electric_power", &rules.electric_power, "W/m²", 2),
         ],
     );
     let fact = |key: &str, value: String| vec![tr(&format!("rule.{key}")).to_string(), value];
@@ -192,7 +193,26 @@ fn rules(calculation: &Calculation) -> String {
         ],
     );
     let basis = escape(&tr("rule.typical_use_hint"));
-    format!("<p>{basis}</p>{requirements}{facts}")
+    let typical = &rules.typical;
+    let carriers = table(
+        &[
+            "table.carrier",
+            "table.bought_typical",
+            "table.weight",
+            "table.weighted",
+        ],
+        typical.bought.building.iter().map(|(carrier, kwh)| {
+            let weight = weighting_factor(*carrier);
+            let per_area = kwh / typical.floor_area_m2;
+            vec![
+                text::carrier(*carrier).to_string(),
+                format!("{} kWh/m²", number(per_area, 2)),
+                number(weight, 1),
+                format!("{} kWh/m²", number(weight * per_area, 2)),
+            ]
+        }),
+    );
+    format!("<p>{basis}</p>{requirements}{facts}{carriers}")
 }
 
 fn envelope(project: &Project) -> String {
@@ -204,7 +224,8 @@ fn envelope(project: &Project) -> String {
                 part.name.clone(),
                 construction.map_or_else(String::new, |c| c.name.clone()),
                 number(part.area_m2, 1),
-                construction.map_or_else(String::new, |c| number(wall_u_value(c), 3)),
+                Envelope::part_u_w_m2k(project, part)
+                    .map_or_else(|| tr("report.excluded").to_string(), |u| number(u, 3)),
             ]
         });
         let windows = zone.windows.iter().map(|window| {
@@ -219,7 +240,7 @@ fn envelope(project: &Project) -> String {
         });
         parts.chain(windows).collect::<Vec<_>>()
     });
-    table(
+    let mut html = table(
         &[
             "table.zone",
             "field.name",
@@ -228,11 +249,95 @@ fn envelope(project: &Project) -> String {
             "table.u_value",
         ],
         parts,
-    )
+    );
+    let bridges = project.zones.iter().flat_map(|zone| {
+        zone.thermal_bridges.iter().map(|bridge| {
+            vec![
+                zone.name.clone(),
+                bridge.name.clone(),
+                number(bridge.psi_w_mk, 3),
+                number(bridge.length_m, 1),
+                number(bridge.psi_w_mk * bridge.length_m, 2),
+            ]
+        })
+    });
+    let mut bridges = bridges.peekable();
+    if bridges.peek().is_some() {
+        let _ = write!(html, "<h3>{}</h3>", escape(&tr("section.thermal_bridges")));
+        html += &table(
+            &[
+                "table.zone",
+                "field.name",
+                "report.psi",
+                "report.length",
+                "field.loss",
+            ],
+            bridges,
+        );
+    }
+    let envelope = Envelope::of(project, &project.zones);
+    html += &table(
+        &[],
+        [
+            vec![
+                tr("report.envelope_area").to_string(),
+                format!("{} m²", number(envelope.area_m2, 1)),
+            ],
+            vec![
+                tr("report.envelope_loss").to_string(),
+                format!("{} W/K", number(envelope.loss_w_k, 2)),
+            ],
+        ],
+    );
+    html
+}
+
+fn comfort(project: &Project, calculation: &Calculation) -> String {
+    let simulation = &calculation.results.simulation;
+    let rows = project
+        .zones
+        .iter()
+        .zip(&simulation.zones)
+        .zip(&simulation.unmet_hours)
+        .map(|((zone, hours), unmet)| {
+            let min_c = hours
+                .iter()
+                .map(|h| h.indoor_c)
+                .fold(f64::INFINITY, f64::min);
+            let max_c = hours
+                .iter()
+                .map(|h| h.indoor_c)
+                .fold(f64::NEG_INFINITY, f64::max);
+            let peak_c = hours
+                .iter()
+                .map(|h| h.operative_c)
+                .fold(f64::NEG_INFINITY, f64::max);
+            vec![
+                zone.name.clone(),
+                format!("{} °C", number(min_c, 1)),
+                format!("{} °C", number(max_c, 1)),
+                format!("{} °C", number(peak_c, 1)),
+                format!("{} h", number(unmet.heating as f64, 0)),
+                format!("{} h", number(unmet.cooling as f64, 0)),
+            ]
+        });
+    let table = table(
+        &[
+            "table.zone",
+            "report.min_air",
+            "report.max_air",
+            "report.max_operative",
+            "report.unmet_heating",
+            "report.unmet_cooling",
+        ],
+        rows,
+    );
+    format!("<p>{}</p>{table}", escape(&tr("report.unmet_hint")))
 }
 
 /// A page that any browser shows and prints. It holds everything it needs, in one file.
-pub fn report(project: &Project, calculation: &Calculation, level: Level, date: &str) -> String {
+pub fn report(calculation: &Calculation, date: &str) -> String {
+    let project = &calculation.project;
     let results = &calculation.results;
     let info = &project.info;
     let facts = table(
@@ -250,7 +355,14 @@ pub fn report(project: &Project, calculation: &Calculation, level: Level, date: 
                 "rule.floor_area",
                 format!("{} m²", number(results.floor_area_m2, 1)),
             ),
-            ("rule.level", text::level(level).to_string()),
+            (
+                "rule.level",
+                project
+                    .level
+                    .map(text::level)
+                    .unwrap_or_default()
+                    .to_string(),
+            ),
             ("field.notes", info.notes.clone()),
         ]
         .into_iter()
@@ -286,16 +398,18 @@ pub fn report(project: &Project, calculation: &Calculation, level: Level, date: 
         ),
         heading("nav.rules") + &rules(calculation),
         heading("chart.bought") + &format!("<p>{}</p>", escape(&tr("chart.bought_hint"))) + &bought,
+        heading("report.comfort") + &comfort(project, calculation),
         heading("chart.months")
             + &months_chart(&results.months)
             + &format!(
                 "<div class=\"legends\"><div><h3>{}</h3>{}</div><div><h3>{}</h3>{}</div></div>",
                 escape(&tr("chart.supplied")),
-                legend(SUPPLIED, &results.year),
+                legend(SUPPLIED, &results.months),
                 escape(&tr("chart.emitted")),
-                legend(EMITTED, &results.year)
+                legend(EMITTED, &results.months)
             ),
         heading("report.flows")
+            + &format!("<p>{}</p>", escape(&tr("table.flows_hint")))
             + &format!("<h3>{}</h3>", escape(&tr("table.supplied")))
             + &flow_table(SUPPLIED, calculation, true)
             + &format!("<h3>{}</h3>", escape(&tr("table.emitted")))
@@ -323,7 +437,8 @@ pub fn report(project: &Project, calculation: &Calculation, level: Level, date: 
 }
 
 /// Every hour of the year, for Excel: semicolons and decimal commas.
-pub fn hours(project: &Project, calculation: &Calculation) -> String {
+pub fn hours(calculation: &Calculation) -> String {
+    let project = &calculation.project;
     const KEYS: [&str; 10] = [
         "indoor",
         "operative",
@@ -397,8 +512,9 @@ mod tests {
     fn calculated(project: &Project) -> Calculation {
         let climate = Climate::from_library("malmo").unwrap();
         Calculation {
+            project: project.clone(),
             results: calculate(project, &climate).unwrap(),
-            rules: check(project, &climate, Level::NewNearlyZeroEnergy),
+            rules: check(project, &climate, project.level),
             climate,
         }
     }
@@ -408,12 +524,7 @@ mod tests {
         let mut project = example_house();
         project.info.name = "Rör & Luft <Söder>".to_owned();
         project.zones[0].name = "<script>".to_owned();
-        let page = report(
-            &project,
-            &calculated(&project),
-            Level::NewNearlyZeroEnergy,
-            "2026-12-28",
-        );
+        let page = report(&calculated(&project), "2026-12-28");
         assert!(page.contains("<h1>Rör &amp; Luft &lt;Söder&gt;</h1>"));
         assert!(!page.contains("<script>"));
         assert!(!page.contains("NaN"));
@@ -442,12 +553,62 @@ mod tests {
     fn the_hours_have_the_same_columns_on_every_row() {
         let mut project = example_house();
         project.zones[0].name = "A;B".to_owned();
-        let text = hours(&project, &calculated(&project));
+        let text = hours(&calculated(&project));
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 8761);
         let columns = lines[0].split(';').count();
         assert!(lines.iter().all(|line| line.split(';').count() == columns));
         assert!(lines[1].starts_with("01-01 00:00;"));
         assert!(lines[8760].starts_with("12-31 23:00;"));
+    }
+
+    #[test]
+    fn report_uses_the_slab_and_internal_boundaries_of_the_actual_envelope() {
+        let project = example_house();
+        let html = envelope(&project);
+        // Ground coupling at 80 m² and 36 m perimeter, not the resistance of a vertical wall.
+        let (parts, bridges) = html.split_once("</table>").unwrap();
+        assert!(parts.contains("<td>0,106</td>"));
+        assert!(!parts.contains("<td>0,120</td>"));
+        assert!(!parts.contains("<td>0,541</td>"), "internal wall");
+        assert!(bridges.contains(&project.zones[0].thermal_bridges[0].name));
+        assert!(bridges.contains("<td>0,120</td>"), "perimeter bridge Ψ");
+    }
+
+    #[test]
+    fn report_discloses_the_hours_when_the_room_heater_cannot_keep_up() {
+        let mut project = example_house();
+        project.zones[0].max_heating_w = Some(500.0);
+        let calculation = calculated(&project);
+        let hours = calculation.results.simulation.zones[0]
+            .iter()
+            .filter(|h| h.indoor_c < 21.0 - 1e-6)
+            .count();
+        assert!(hours > 0);
+        let html = report(&calculation, "2026-12-28");
+        assert!(html.contains(&format!("{} h", number(hours as f64, 0))));
+    }
+
+    #[test]
+    fn a_small_excess_is_visible_instead_of_two_equal_rounded_numbers() {
+        let mut calculation = calculated(&example_house());
+        let limits = calculation.rules.as_mut().unwrap();
+        limits.energy_performance = Requirement {
+            value: 82.81,
+            limit: 82.8,
+        };
+        limits.mean_u = Requirement {
+            value: 0.4004,
+            limit: 0.4,
+        };
+        limits.electric_power = Requirement {
+            value: 27.21,
+            limit: 27.2,
+        };
+        let html = rules(&calculation);
+        assert!(html.contains("82,81 kWh/m²"));
+        assert!(html.contains("0,4004 W/m²K"));
+        assert!(html.contains("27,21 W/m²"));
+        assert_eq!(html.matches(tr("rule.not_met").as_ref()).count(), 3);
     }
 }

@@ -8,8 +8,19 @@ use crate::solar::Orientation;
 /// Refers to something else in the same project.
 pub type Id = u32;
 
+/// Which limit for the energy performance figure applies (annex 2, tables 1-3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Level {
+    NewNearlyZeroEnergy,
+    NewZeroEmission,
+    Existing,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Project {
+    /// Older projects did not record the level. Never inherit it from another building.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<Level>,
     pub info: Info,
     pub site: Site,
     pub constructions: Vec<Construction>,
@@ -324,6 +335,11 @@ impl Construction {
 }
 
 impl ScheduleRule {
+    /// January 1 is Monday in the model year, including when a period spans New Year.
+    pub(crate) fn applies_in_typical_year(&self, day: u16, hour: u8) -> bool {
+        self.applies(day, usize::from(day % 7), hour)
+    }
+
     /// `day` counts from 0 for 1 January, `weekday` from 0 for Monday.
     pub fn applies(&self, day: u16, weekday: usize, hour: u8) -> bool {
         let day = day + 1;
@@ -339,6 +355,22 @@ impl ScheduleRule {
 }
 
 impl Zone {
+    /// Count the hours of each actual case, including overrides, before weighting the loads.
+    pub(crate) fn mean_building_electricity_w_m2(&self, project: &Project) -> f64 {
+        let mut hours = std::collections::BTreeMap::new();
+        for hour in 0..crate::HOURS_PER_YEAR {
+            *hours.entry(self.case_at(hour)).or_insert(0_u32) += 1;
+        }
+        hours
+            .into_iter()
+            .filter_map(|(id, count)| {
+                let case = project.operating_case(id)?;
+                Some(case.building_electricity_w_m2 * f64::from(count))
+            })
+            .sum::<f64>()
+            / crate::HOURS_PER_YEAR as f64
+    }
+
     /// The operating case for an hour of the year. The typical year starts on a Monday.
     pub fn case_at(&self, hour_of_year: usize) -> Id {
         let day = hour_of_year / 24;
@@ -346,7 +378,7 @@ impl Zone {
         self.schedule
             .iter()
             .rev()
-            .find(|rule| rule.applies(day as u16, day % 7, hour))
+            .find(|rule| rule.applies_in_typical_year(day as u16, hour))
             .map_or(self.operating_case, |rule| rule.operating_case)
     }
 }

@@ -3,6 +3,12 @@
 use thiserror::Error;
 
 use crate::HOURS_PER_YEAR;
+use crate::validate;
+
+/// Boverket and SMHI's open DVUT data, matched by town name, independent of the typical year.
+/// https://www.boverket.se/sv/om-boverket/oppna-data/dvut-1991-2020/
+const DVUT: &str = include_str!("../data/dvut.csv");
+const DESIGN_DAYS: usize = 30;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Weather {
@@ -21,8 +27,8 @@ pub struct Climate {
     pub latitude_deg: f64,
     pub longitude_deg: f64,
     pub utc_offset_h: f64,
-    /// Design winter temperature for a mean over 1-12 days. Weather files from elsewhere lack it.
-    pub design_temperatures_c: Option<[f64; 12]>,
+    /// Design winter temperature for a mean over 1-30 days. Weather files from elsewhere lack it.
+    pub design_temperatures_c: Option<[f64; DESIGN_DAYS]>,
     pub hours: Vec<Weather>,
 }
 
@@ -97,6 +103,28 @@ fn numbers<const N: usize>(line: usize, cells: &[&str]) -> Result<[f64; N], Clim
     Ok(values)
 }
 
+fn design_temperatures(name: &str) -> Result<(&'static str, [f64; DESIGN_DAYS]), ClimateError> {
+    let mut lines = DVUT.lines().enumerate();
+    let source = lines
+        .next()
+        .and_then(|(_, s)| s.strip_prefix("source;"))
+        .ok_or_else(|| malformed(0, "missing DVUT source"))?;
+    let mut rows = lines.skip(1).filter_map(|(line, row)| {
+        let (place, values) = row.split_once(';')?;
+        (place == name).then_some((line, values))
+    });
+    let (line, values) = rows
+        .next()
+        .ok_or_else(|| malformed(0, format!("no DVUT for {name}")))?;
+    if let Some((duplicate, _)) = rows.next() {
+        return Err(malformed(duplicate, format!("duplicate DVUT for {name}")));
+    }
+    Ok((
+        source,
+        numbers(line, &values.split(';').collect::<Vec<_>>())?,
+    ))
+}
+
 impl Climate {
     pub fn from_library(id: &str) -> Result<Self, ClimateError> {
         let place = LIBRARY
@@ -125,8 +153,7 @@ impl Climate {
         let [longitude_deg] = numbers(line, &cells)?;
         let source = header("source")?.1.concat();
         header("chosen_years")?;
-        let (line, cells) = header("design_temperatures_c")?;
-        let design_temperatures_c = Some(numbers(line, &cells)?);
+        let (design_source, design) = design_temperatures(&name)?;
         header("temperature_c")?;
 
         let mut hours = Vec::with_capacity(HOURS_PER_YEAR);
@@ -139,21 +166,23 @@ impl Climate {
                 global_horizontal_w_m2,
                 direct_normal_w_m2,
             ] = numbers(line, &cells)?;
-            hours.push(Weather {
+            let hour = Weather {
                 temperature_c,
                 wind_speed_m_s,
                 wind_direction_deg,
                 global_horizontal_w_m2,
                 direct_normal_w_m2,
-            });
+            };
+            validate::weather(&hour).map_err(|why| malformed(line, why))?;
+            hours.push(hour);
         }
         Self {
             name,
-            source,
+            source: format!("{source}. {design_source}"),
             latitude_deg,
             longitude_deg,
             utc_offset_h: 1.0,
-            design_temperatures_c,
+            design_temperatures_c: Some(design),
             hours,
         }
         .checked()
@@ -174,22 +203,30 @@ impl Climate {
         if cells[0] != "LOCATION" {
             return Err(malformed(line, "expected LOCATION"));
         }
+        let rows = lines.skip(HEADER_LINES - 1);
+        let count = rows.clone().count();
+        let calendar = validate::epw_calendar(count).ok_or(ClimateError::WrongLength(count))?;
         let mut ending = Vec::with_capacity(HOURS_PER_YEAR);
-        for (line, row) in lines.skip(HEADER_LINES - 1) {
+        let mut minute = None;
+        for ((line, row), date) in rows.zip(calendar) {
             let cells: Vec<&str> = row.split(',').collect();
             if cells.len() < 22 {
                 return Err(malformed(line, "the row is too short"));
             }
-            if (cells[1].trim(), cells[2].trim()) == ("2", "29") {
+            validate::epw_timestamp(numbers(line, &cells[1..5])?, date, &mut minute)
+                .map_err(|why| malformed(line, why))?;
+            if matches!(date, (2, 29, _)) {
                 continue;
             }
-            ending.push(Weather {
+            let weather = Weather {
                 temperature_c: number(line, cells[6])?,
                 global_horizontal_w_m2: number(line, cells[13])?,
                 direct_normal_w_m2: number(line, cells[14])?,
                 wind_direction_deg: number(line, cells[20])?,
                 wind_speed_m_s: number(line, cells[21])?,
-            });
+            };
+            validate::weather(&weather).map_err(|why| malformed(line, why))?;
+            ending.push(weather);
         }
         let hours = (0..ending.len())
             .map(|h| {
@@ -217,6 +254,7 @@ impl Climate {
     }
 
     fn checked(self) -> Result<Self, ClimateError> {
+        validate::climate_site(&self).map_err(|why| malformed(0, why))?;
         if self.hours.len() == HOURS_PER_YEAR {
             Ok(self)
         } else {
@@ -270,12 +308,21 @@ mod tests {
     fn epw(rows: usize) -> String {
         let mut text = String::from("LOCATION,Test,-,SWE,Src,1,57.7,12.0,1.0,5\n");
         text.push_str(&"HEADER\n".repeat(7));
-        for h in 0..rows {
-            let global = if h == 12 { 100 } else { 0 };
-            text.push_str(&format!(
-                "2020,1,1,{},60,x,{h}.0,0,80,0,0,0,0,{global},0,0,0,0,0,0,180,3.0\n",
-                h % 24 + 1
-            ));
+        let mut h = 0;
+        for (month, days) in crate::MONTH_DAYS.into_iter().enumerate() {
+            for day in 1..=days {
+                for hour in 1..=24 {
+                    if h == rows {
+                        return text;
+                    }
+                    let global = if h == 12 { 100 } else { 0 };
+                    text.push_str(&format!(
+                        "2020,{},{day},{hour},60,x,{}.0,0,80,0,0,0,0,{global},0,0,0,0,0,0,180,3.0\n",
+                        month + 1, h % 24
+                    ));
+                    h += 1;
+                }
+            }
         }
         text
     }
@@ -309,5 +356,115 @@ mod tests {
                 problem: "\"warm\" is not a number".to_owned()
             })
         );
+    }
+
+    #[test]
+    fn missing_weather_codes_are_rejected_before_shifting_or_averaging() {
+        let text = epw(HOURS_PER_YEAR);
+        let first = text.lines().nth(8).unwrap();
+        for (index, missing) in [
+            (6, "99.9"),
+            (13, "9999"),
+            (14, "9999"),
+            (20, "999"),
+            (21, "999"),
+        ] {
+            let mut cells: Vec<_> = first.split(',').collect();
+            cells[index] = missing;
+            let file = text.replacen(first, &cells.join(","), 1);
+            assert!(
+                matches!(
+                    Climate::from_epw(&file),
+                    Err(ClimateError::Malformed { line: 9, .. })
+                ),
+                "column {index}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_right_row_count_does_not_make_a_duplicate_hour_valid() {
+        let text = epw(HOURS_PER_YEAR).replacen("2020,1,1,2,60", "2020,1,1,1,60", 1);
+        assert!(matches!(
+            Climate::from_epw(&text),
+            Err(ClimateError::Malformed { line: 10, .. })
+        ));
+    }
+
+    #[test]
+    fn hourly_end_minutes_must_be_consistent() {
+        let text = epw(HOURS_PER_YEAR);
+        for minute in [0, 30] {
+            let changed = text.replacen("2020,1,1,2,60", &format!("2020,1,1,2,{minute}"), 1);
+            assert!(matches!(
+                Climate::from_epw(&changed),
+                Err(ClimateError::Malformed { line: 10, .. })
+            ));
+        }
+        let zero = text.replace(",60,x,", ",0,x,");
+        assert_eq!(
+            Climate::from_epw(&text).unwrap(),
+            Climate::from_epw(&zero).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_complete_zero_padded_leap_day_is_removed_without_moving_march() {
+        let text = epw(HOURS_PER_YEAR);
+        let leap: String = text
+            .lines()
+            .filter(|line| line.starts_with("2020,2,28,"))
+            .map(|line| line.replace("2020,2,28,", "2020,02,29,") + "\n")
+            .collect();
+        let march = "2020,3,1,1,60,";
+        let extended = text.replacen(march, &(leap + march), 1);
+        assert_eq!(
+            Climate::from_epw(&extended).unwrap(),
+            Climate::from_epw(&text).unwrap()
+        );
+    }
+
+    #[test]
+    fn invalid_site_coordinates_are_not_solar_geometry() {
+        let text = epw(HOURS_PER_YEAR).replacen(",57.7,", ",91,", 1);
+        assert!(matches!(
+            Climate::from_epw(&text),
+            Err(ClimateError::Malformed { line: 1, .. })
+        ));
+    }
+
+    #[test]
+    fn the_design_temperatures_match_the_published_boverket_and_smhi_series() {
+        let temperatures = |place| {
+            Climate::from_library(place)
+                .unwrap()
+                .design_temperatures_c
+                .unwrap()
+        };
+        assert_eq!(temperatures("goteborg")[3], -8.5);
+        assert_eq!(temperatures("kiruna")[3], -26.8);
+        assert_eq!(temperatures("stockholm").last(), Some(&-7.0));
+    }
+
+    #[test]
+    fn design_days_match_the_library_exactly() {
+        let mut lines = DVUT.lines().skip(1);
+        let header = lines.next().unwrap();
+        let days = header
+            .split(';')
+            .skip(1)
+            .map(|d| d.parse::<usize>().unwrap());
+        assert!(days.eq(1..=DESIGN_DAYS));
+        assert_eq!(lines.count(), LIBRARY.len());
+        for place in LIBRARY {
+            let (_, values) = design_temperatures(place.name).unwrap();
+            assert!(values.is_sorted());
+        }
+    }
+
+    #[test]
+    fn a_similar_name_cannot_silently_supply_another_towns_design_weather() {
+        assert!(design_temperatures("Stockholm-Bromma").is_err());
+        assert!(design_temperatures("Göte").is_err());
     }
 }

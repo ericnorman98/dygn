@@ -1,5 +1,6 @@
 //! Numbers as they are written in Swedish: a decimal comma, and a space between thousands.
 
+use dygn_core::compliance::Requirement;
 use dygn_core::results::MONTH_DAYS;
 
 const THOUSANDS_SPACE: char = '\u{a0}';
@@ -24,6 +25,22 @@ pub fn number(value: f64, decimals: usize) -> String {
         result.push_str(fraction);
     }
     result
+}
+
+/// Avoid displaying a failed comparison as two equal numbers. Preserve the verdict
+/// from the original values and flag differences smaller than the available precision.
+pub fn comparison(r: &Requirement, decimals: usize) -> (String, String) {
+    for digits in decimals..=decimals + 2 {
+        let value = number(r.value, digits);
+        let limit = number(r.limit, digits);
+        if r.is_met() || value != limit {
+            return (value, limit);
+        }
+    }
+    (
+        format!("≈{}", number(r.value, decimals + 2)),
+        format!("≈{}", number(r.limit, decimals + 2)),
+    )
 }
 
 /// For an input field: no more decimals than the value has, and no spaces.

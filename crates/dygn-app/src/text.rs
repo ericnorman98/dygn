@@ -75,6 +75,12 @@ pub fn finding(finding: &Finding) -> SharedString {
         Problem::OutOfRange(name) => t!("problem.out_of_range", field = field(name)),
         Problem::Missing(name) => t!("problem.missing", field = field(name)),
         Problem::NoZones => t!("problem.no_zones"),
+        Problem::NoEnvelope => t!("problem.no_envelope"),
+        Problem::NonPositiveLoss => t!("problem.non_positive_loss"),
+        Problem::NoCoolingSource => t!("problem.no_cooling_source"),
+        Problem::InvalidSchedule => t!("problem.invalid_schedule"),
+        Problem::InvalidRating => t!("problem.invalid_rating"),
+        Problem::ImpossibleCop => t!("problem.impossible_cop"),
         Problem::NoLayers => t!("problem.no_layers"),
         Problem::DuplicateId => t!("problem.duplicate_id"),
         Problem::HeatsAboveAiring => t!("problem.heats_above_airing"),
@@ -137,10 +143,32 @@ pub fn climate_error(error: &ClimateError) -> SharedString {
 
 pub fn compliance_error(error: &ComplianceError) -> SharedString {
     match error {
+        ComplianceError::NoLevel => tr("error.no_level"),
         ComplianceError::UnknownMunicipality(name) => t!("error.unknown_municipality", name = name)
             .into_owned()
             .into(),
         ComplianceError::NoDesignTemperature => tr("error.no_design_temperature"),
+        ComplianceError::BelowMinimumArea => tr("error.below_minimum_area"),
+        ComplianceError::NoAirFlow(zone) => {
+            t!("error.no_air_flow", zone = zone).into_owned().into()
+        }
+        ComplianceError::ExcessBuildingGains(zone) => {
+            t!("error.excess_building_gains", zone = zone)
+                .into_owned()
+                .into()
+        }
+        ComplianceError::CoolingEstimate {
+            zone,
+            limit_c,
+            hours,
+        } => t!(
+            "error.cooling_estimate",
+            zone = zone,
+            limit = crate::format::number(*limit_c, 0),
+            hours = crate::format::number(*hours as f64, 0)
+        )
+        .into_owned()
+        .into(),
         ComplianceError::Simulation(_) => tr("error.rule_simulation"),
     }
 }
@@ -148,9 +176,11 @@ pub fn compliance_error(error: &ComplianceError) -> SharedString {
 pub fn compliance_help(error: &ComplianceError) -> SharedString {
     let message = compliance_error(error);
     let action = match error {
+        ComplianceError::NoLevel => tr("error.select_level"),
         ComplianceError::UnknownMunicipality(_) => tr("error.select_municipality"),
         ComplianceError::NoDesignTemperature => tr("error.select_place"),
-        ComplianceError::Simulation(_) => return message,
+        ComplianceError::CoolingEstimate { .. } => tr("error.select_cooling"),
+        _ => return message,
     };
     format!("{message} {action}").into()
 }

@@ -151,6 +151,8 @@ fn room(heavy: bool, windows_deg: [f64; 2]) -> Project {
     zone.supply_air_l_s = 0.0;
     zone.exhaust_air_l_s = AIR_CHANGES_PER_H * VOLUME_M3 / 3.6;
     project.plant.circulation_loss_w = 0.0;
+    // An unlimited cooling service. Only the room loads enter the comparison.
+    project.plant.cooling = Some(dygn_core::model::CoolingSource::DistrictCooling);
     let case = &mut project.operating_cases[0];
     case.heat_to_c = 20.0;
     case.cool_to_c = Some(27.0);

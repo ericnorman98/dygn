@@ -19,7 +19,7 @@ use crate::charts::{Curve, curves, legend_entry, months};
 use crate::fields::label;
 use crate::flows::{ELECTRICITY, EMITTED, Flow, SUPPLIED, total};
 use crate::form::heading;
-use crate::format::number;
+use crate::format::{comparison, number};
 use crate::nav::Page;
 use crate::session::{Calculation, Session};
 use crate::text::{self, tr};
@@ -230,14 +230,19 @@ fn flows_page(calculation: &Calculation, cx: &App) -> AnyElement {
             .child(heading(tr(title), None, cx))
             .child(div().h_2())
             .child(table_header(&names, cx))
-            .children(flows.iter().map(|flow| {
-                table_row(
-                    flow.name(),
-                    periods().map(|b| number((flow.value)(b), 0)),
-                    false,
-                    cx,
-                )
-            }))
+            .children(
+                flows
+                    .iter()
+                    .filter(|flow| periods().any(|b| (flow.value)(b) > 0.0))
+                    .map(|flow| {
+                        table_row(
+                            flow.name(),
+                            periods().map(|b| number((flow.value)(b), 0)),
+                            false,
+                            cx,
+                        )
+                    }),
+            )
             .when(has_total, |table| {
                 table.child(table_row(
                     tr("chart.total"),
@@ -274,7 +279,7 @@ fn duration(values: impl Iterator<Item = f64>) -> Vec<f64> {
 
 impl ResultView {
     fn hours_page(&self, calculation: &Calculation, cx: &mut Context<Self>) -> AnyElement {
-        let project = self.session.read(cx).project().clone();
+        let project = &calculation.project;
         let zones = &calculation.results.simulation.zones;
         let zone = self.zone.min(zones.len() - 1);
         let hours = &zones[zone];
@@ -412,12 +417,13 @@ impl ResultView {
     }
 
     fn rules_page(&self, calculation: &Calculation, cx: &mut Context<Self>) -> AnyElement {
-        let level = self.session.read(cx).level;
+        let level = self.session.read(cx).project().level;
+        let selected = text::LEVELS.iter().position(|l| Some(*l) == level);
         let session = self.session.clone();
         let levels = TabBar::new("levels")
             .segmented()
             .small()
-            .selected_index(text::LEVELS.iter().position(|l| *l == level).unwrap_or(0))
+            .when_some(selected, |tabs, index| tabs.selected_index(index))
             .on_click(move |index: &usize, _, cx| {
                 if let Some(level) = text::LEVELS.get(*index) {
                     session.update(cx, |session, cx| session.set_level(*level, cx));
@@ -425,6 +431,11 @@ impl ResultView {
             })
             .children(text::LEVELS.map(|level| Tab::new().label(text::level(level))));
         let page = v_flex().gap_8().child(h_flex().child(levels));
+        if level != calculation.project.level {
+            return page
+                .child(label(tr("status.calculating"), cx))
+                .into_any_element();
+        }
         match &calculation.rules {
             Ok(rules) => page.child(self.rules(calculation, rules, cx)),
             Err(error) => page.child(
@@ -438,8 +449,9 @@ impl ResultView {
 
     fn rules(&self, calculation: &Calculation, rules: &Compliance, cx: &App) -> impl IntoElement {
         let p = palette(cx);
-        let project = self.session.read(cx).project();
+        let project = &calculation.project;
         let requirement = |key: &str, requirement: &Requirement, unit: &str, decimals: usize| {
+            let (actual, limit) = comparison(requirement, decimals);
             v_flex()
                 .flex_1()
                 .min_w(px(0.0))
@@ -462,7 +474,7 @@ impl ResultView {
                                 .text_size(px(26.0))
                                 .line_height(px(28.0))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child(number(requirement.value, decimals)),
+                                .child(actual),
                         )
                         .child(label(unit.to_owned().into(), cx)),
                 )
@@ -475,7 +487,7 @@ impl ResultView {
                         .child(div().text_color(p.quiet).child(format!(
                             "{} {}",
                             tr("rule.at_most"),
-                            number(requirement.limit, decimals)
+                            limit
                         ))),
                 )
         };
@@ -507,13 +519,25 @@ impl ResultView {
         });
         let uses = project.zones.iter().map(|zone| {
             let typical = typical_use(zone.category);
+            let cooling = if let Some(target) = typical.cool_to_c {
+                format!("{} °C", number(target, 0))
+            } else if std::iter::once(zone.operating_case)
+                .chain(zone.schedule.iter().map(|rule| rule.operating_case))
+                .any(|id| {
+                    project
+                        .operating_case(id)
+                        .is_some_and(|c| c.cool_to_c.is_some())
+                })
+            {
+                tr("rule.scheduled_cooling").to_string()
+            } else {
+                "–".to_owned()
+            };
             table_row(
                 zone.name.clone().into(),
                 [
                     format!("{} °C", number(typical.heat_to_c, 0)),
-                    typical
-                        .cool_to_c
-                        .map_or_else(|| "–".to_owned(), |c| format!("{} °C", number(c, 0))),
+                    cooling,
                     format!("{} l/s m²", number(typical.outdoor_air_l_sm2, 2)),
                     format!("{} W/m²", number(typical.internal_load_w_m2, 1)),
                     format!("{} kWh/m²", number(typical.hot_water_kwh_m2, 0)),
@@ -537,7 +561,7 @@ impl ResultView {
                         "energy_performance",
                         &rules.energy_performance,
                         "kWh/m²",
-                        0,
+                        1,
                     ))
                     .child(requirement("mean_u", &rules.mean_u, "W/m²K", 2))
                     .child(requirement(
