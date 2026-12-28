@@ -551,7 +551,7 @@ report:
   hot_water_c: Varmvattentemperatur
   site: Vind, markreflektans och markens ledningsförmåga
   site_values: "%{wind} %, %{ground} %, %{conductivity} W/mK"
-  scope: Rapporten är en beräkning och inget godkännande. Den omfattar E-tal, Um, Pel och förbränning av fossila bränslen på plats enligt BFS 2026:9. Övriga krav, till exempel på installationer, mätning, solenergi och laddning i 2 kap., och undantag och anpassningar behöver kontrolleras för sig. Reglerförluster i värmesystemet ingår inte.
+  scope: Rapporten är en beräkning och inget godkännande. Den omfattar E-tal, Um, Pel och förbränning av fossila bränslen på plats enligt BFS 2026:9. Kraven i 2 kap. 6–9 §§ på installationssystem, styrning och solenergiteknik samt undantag och anpassningar behöver kontrolleras för sig. Reglerförluster i värmesystemet ingår inte.
   too_warm: Operativt över 26 °C
   comfort: Temperaturer vid projektets driftfall
   min_air: Lägsta lufttemperatur
@@ -594,8 +594,8 @@ film:
   insulation: Öka det yttre isolerskiktet från 50 till 200 mm.
   u_value: Väggens U-värde sjunker från 0,144 till 0,090 W/m²K.
   zone: Alla fyra ytterväggar har samma konstruktion.
-  balance: Köpt energi minskar från 17,8 till 17,1 kWh/m².
+  balance: Köpt energi minskar från 17,7 till 16,9 kWh/m².
   year: Årsvyn visar dygnsmedelvärden.
   month: Välj en månad för att se timvärden.
-  rules: Villans E-tal är nu 30,7 kWh/m². Gränsvärdet är 82,8 kWh/m².
+  rules: Villans E-tal är nu 30,4 kWh/m². Gränsvärdet är 82,8 kWh/m².
   theme: Byt mellan ljust och mörkt läge med månikonen.
