@@ -333,3 +333,42 @@ fn unmet_hours_follow_the_schedule_and_exclude_warmup_and_passive_hours() {
     assert_eq!(limited.simulation.unmet_hours[0].cooling, 12 * 365);
     assert_eq!(limited.simulation.unmet_hours[0].heating, 0);
 }
+
+#[test]
+fn cooling_that_holds_23_c_keeps_the_24_c_windows_closed() {
+    let mut project = example_house();
+    project.zones[0].category = Category::Office;
+    project.operating_cases[0].cool_to_c = Some(23.0);
+    project.plant.cooling = Some(CoolingSource::Chiller { cop: 3.0 });
+    let climate = climate();
+    let active = calculate(&project, &climate).unwrap();
+    let typical = check(&project, &climate, LEVEL).unwrap().typical;
+    for run in [&active, &typical] {
+        assert!(run.year.cooling > 0.0);
+        assert!(
+            run.simulation.zones[0].iter().all(|h| h.airing_w >= -1e-6),
+            "airing must not bring heat into a cooled room"
+        );
+        assert_eq!(run.year.airing, 0.0);
+    }
+    project.operating_cases[0].air_out_above_c = None;
+    let closed = calculate(&project, &climate).unwrap();
+    assert_eq!(active.year.cooling, closed.year.cooling);
+}
+
+#[test]
+fn windows_help_limited_cooling_only_when_the_room_reaches_the_opening_temperature() {
+    let mut project = example_house();
+    project.operating_cases[0].cool_to_c = Some(23.0);
+    project.plant.cooling = Some(CoolingSource::DistrictCooling);
+    project.zones[0].max_cooling_w = Some(500.0);
+    let limited = calculate(&project, &climate()).unwrap();
+    assert!(limited.year.airing > 0.0);
+    for hour in &limited.simulation.zones[0] {
+        if hour.airing_w.abs() > 1e-6 {
+            assert!(hour.indoor_c >= 24.0 - 1e-6, "{}", hour.indoor_c);
+            assert!((hour.cooling_w - 500.0).abs() < 1e-6);
+            assert!(hour.airing_w > 0.0);
+        }
+    }
+}
