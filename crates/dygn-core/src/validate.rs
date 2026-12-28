@@ -1,8 +1,9 @@
 //! Checks a project before it is calculated. Past this point the engine relies on its values.
 
 use crate::climate::{Climate, Weather};
-use crate::compliance::Envelope;
+use crate::compliance::{ComplianceError, Envelope, typical_use};
 use crate::model::{CoolingSource, EnergyCarrier, Exposure, HeatSource, Id, Project, Zone};
+use crate::simulate::SimulationError;
 use crate::solar::Orientation;
 use crate::{HOURS_PER_YEAR, MONTH_DAYS};
 
@@ -442,6 +443,29 @@ pub fn validate(project: &Project) -> Vec<Finding> {
         }
     }
     findings.0
+}
+
+/// Check the original references and schedules before a typical-use run can replace them.
+/// These conditions do not prevent an operational energy calculation.
+pub(crate) fn for_compliance(project: &Project) -> Result<(), ComplianceError> {
+    let findings = validate(project);
+    if !findings.is_empty() {
+        return Err(SimulationError::InvalidProject(findings).into());
+    }
+    // BFS 2026:9, chapter 1, section 3.
+    if project.floor_area_m2() < 50.0 {
+        return Err(ComplianceError::BelowMinimumArea);
+    }
+    for zone in &project.zones {
+        if zone.supply_air_l_s == 0.0 && zone.exhaust_air_l_s == 0.0 {
+            return Err(ComplianceError::NoAirFlow(zone.name.clone()));
+        }
+        let gains = typical_use(zone.category).internal_load_w_m2;
+        if zone.mean_building_electricity_w_m2(project) > gains + 1e-9 {
+            return Err(ComplianceError::ExcessBuildingGains(zone.name.clone()));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

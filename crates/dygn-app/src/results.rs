@@ -507,13 +507,25 @@ impl ResultView {
         });
         let uses = project.zones.iter().map(|zone| {
             let typical = typical_use(zone.category);
+            let cooling = if let Some(target) = typical.cool_to_c {
+                format!("{} °C", number(target, 0))
+            } else if std::iter::once(zone.operating_case)
+                .chain(zone.schedule.iter().map(|rule| rule.operating_case))
+                .any(|id| {
+                    project
+                        .operating_case(id)
+                        .is_some_and(|c| c.cool_to_c.is_some())
+                })
+            {
+                tr("rule.scheduled_cooling").to_string()
+            } else {
+                "–".to_owned()
+            };
             table_row(
                 zone.name.clone().into(),
                 [
                     format!("{} °C", number(typical.heat_to_c, 0)),
-                    typical
-                        .cool_to_c
-                        .map_or_else(|| "–".to_owned(), |c| format!("{} °C", number(c, 0))),
+                    cooling,
                     format!("{} l/s m²", number(typical.outdoor_air_l_sm2, 2)),
                     format!("{} W/m²", number(typical.internal_load_w_m2, 1)),
                     format!("{} kWh/m²", number(typical.hot_water_kwh_m2, 0)),

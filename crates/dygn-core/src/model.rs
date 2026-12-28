@@ -339,6 +339,22 @@ impl ScheduleRule {
 }
 
 impl Zone {
+    /// Count the hours of each actual case, including overrides, before weighting the loads.
+    pub(crate) fn mean_building_electricity_w_m2(&self, project: &Project) -> f64 {
+        let mut hours = std::collections::BTreeMap::new();
+        for hour in 0..crate::HOURS_PER_YEAR {
+            *hours.entry(self.case_at(hour)).or_insert(0_u32) += 1;
+        }
+        hours
+            .into_iter()
+            .filter_map(|(id, count)| {
+                let case = project.operating_case(id)?;
+                Some(case.building_electricity_w_m2 * f64::from(count))
+            })
+            .sum::<f64>()
+            / crate::HOURS_PER_YEAR as f64
+    }
+
     /// The operating case for an hour of the year. The typical year starts on a Monday.
     pub fn case_at(&self, hour_of_year: usize) -> Id {
         let day = hour_of_year / 24;

@@ -146,6 +146,27 @@ pub fn compliance_error(error: &ComplianceError) -> SharedString {
             .into_owned()
             .into(),
         ComplianceError::NoDesignTemperature => tr("error.no_design_temperature"),
+        ComplianceError::BelowMinimumArea => tr("error.below_minimum_area"),
+        ComplianceError::NoAirFlow(zone) => {
+            t!("error.no_air_flow", zone = zone).into_owned().into()
+        }
+        ComplianceError::ExcessBuildingGains(zone) => {
+            t!("error.excess_building_gains", zone = zone)
+                .into_owned()
+                .into()
+        }
+        ComplianceError::CoolingEstimate {
+            zone,
+            limit_c,
+            hours,
+        } => t!(
+            "error.cooling_estimate",
+            zone = zone,
+            limit = crate::format::number(*limit_c, 0),
+            hours = crate::format::number(*hours as f64, 0)
+        )
+        .into_owned()
+        .into(),
         ComplianceError::Simulation(_) => tr("error.rule_simulation"),
     }
 }
@@ -155,7 +176,8 @@ pub fn compliance_help(error: &ComplianceError) -> SharedString {
     let action = match error {
         ComplianceError::UnknownMunicipality(_) => tr("error.select_municipality"),
         ComplianceError::NoDesignTemperature => tr("error.select_place"),
-        ComplianceError::Simulation(_) => return message,
+        ComplianceError::CoolingEstimate { .. } => tr("error.select_cooling"),
+        _ => return message,
     };
     format!("{message} {action}").into()
 }

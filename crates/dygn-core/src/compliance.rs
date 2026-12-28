@@ -3,6 +3,8 @@
 //! The rules judge the building with typical use for its category, not with the project's own
 //! operating cases, so the year is calculated once more with the values of annex 1.
 
+use std::collections::BTreeMap;
+
 use crate::climate::Climate;
 use crate::conduction::u_value;
 use crate::ground::GroundFloor;
@@ -69,6 +71,18 @@ pub enum ComplianceError {
     UnknownMunicipality(String),
     #[error("the climate file has no design temperature")]
     NoDesignTemperature,
+    #[error("the conditioned area is below 50 m²")]
+    BelowMinimumArea,
+    #[error("no design air flow for zone {0}")]
+    NoAirFlow(String),
+    #[error("building electricity exceeds the typical internal load in zone {0}")]
+    ExcessBuildingGains(String),
+    #[error("zone {zone} exceeds {limit_c} °C for {hours} hours and has no cooling estimate")]
+    CoolingEstimate {
+        zone: String,
+        limit_c: f64,
+        hours: usize,
+    },
     #[error(transparent)]
     Simulation(#[from] SimulationError),
 }
@@ -217,57 +231,61 @@ fn weighted(project: &Project, limit: impl Fn(&Zone) -> f64) -> f64 {
         / project.floor_area_m2()
 }
 
-fn mean_ventilation_share(project: &Project, zone: &Zone) -> f64 {
-    let total: f64 = (0..HOURS_PER_YEAR as usize)
-        .filter_map(|hour| project.operating_case(zone.case_at(hour)))
-        .map(|case| case.ventilation_share)
-        .sum();
-    total / HOURS_PER_YEAR
-}
-
-/// The same building with the typical use of each zone's category.
+/// The same building at typical use. Retain the timing of installed equipment, including
+/// lighting, and the project's comfort cooling where Annex 1 gives no cooling temperature.
 pub fn with_typical_use(project: &Project) -> Project {
     let mut typical = project.clone();
     typical.operating_cases.clear();
-    for (id, zone) in (1..).zip(&mut typical.zones) {
-        let own = project.operating_case(zone.operating_case);
-        let building_electricity_w_m2 = own.map_or(0.0, |c| c.building_electricity_w_m2);
+    for zone in &mut typical.zones {
         let use_ = typical_use(zone.category);
-        typical.operating_cases.push(OperatingCase {
-            id,
-            name: zone.name.clone(),
-            heat_to_c: use_.heat_to_c,
-            // A building without cooling isn't given any: it would then have to buy it.
-            cool_to_c: use_.cool_to_c.filter(|_| project.plant.cooling.is_some()),
-            // The regulation says nothing about opening windows, so the building's own is kept.
-            air_out_above_c: own.and_then(|c| c.air_out_above_c),
-            // The load includes everything that gives off heat in the zone.
-            activity_electricity_w_m2: (use_.internal_load_w_m2 - building_electricity_w_m2)
-                .max(0.0),
-            building_electricity_w_m2,
-            people_w_m2: 0.0,
-            hot_water_w_m2: use_.hot_water_kwh_m2 * 1000.0 / HOURS_PER_YEAR,
-            ventilation_share: 1.0,
-        });
-        zone.operating_case = id;
-        zone.schedule.clear();
-        // The balance between supply and exhaust is the building's own; the amount is typical.
-        let mean_share =
-            mean_ventilation_share(project, project_zone(project, zone.id).unwrap_or(zone));
-        let flow = zone.supply_air_l_s.max(zone.exhaust_air_l_s) * mean_share;
-        let wanted = use_.outdoor_air_l_sm2 * zone.floor_area_m2;
+        // Power limits affect delivered heat and comfort in the project run. Using that
+        // shortfall as an energy saving here would reward an undersized installation.
+        zone.max_heating_w = None;
+        zone.max_cooling_w = None;
+        // The flow ratio belongs to the installation, even when the schedule stops the fans.
+        let flow = zone.supply_air_l_s.max(zone.exhaust_air_l_s);
         if flow > 0.0 {
-            zone.supply_air_l_s *= mean_share * wanted / flow;
-            zone.exhaust_air_l_s *= mean_share * wanted / flow;
-        } else {
-            zone.exhaust_air_l_s = wanted;
+            let scale = use_.outdoor_air_l_sm2 * zone.floor_area_m2 / flow;
+            zone.supply_air_l_s *= scale;
+            zone.exhaust_air_l_s *= scale;
+        }
+
+        let lighting = zone.mean_building_electricity_w_m2(project);
+        let other_gains = (use_.internal_load_w_m2 - lighting).max(0.0);
+        // An operating case can serve several categories. Remap references per zone and
+        // preserve the schedule order, including exceptions that override earlier rules.
+        let mut mapped = BTreeMap::new();
+        let ids = std::iter::once(&mut zone.operating_case).chain(
+            zone.schedule
+                .iter_mut()
+                .map(|rule| &mut rule.operating_case),
+        );
+        for id in ids {
+            let Some(own) = project.operating_case(*id) else {
+                continue;
+            };
+            *id = *mapped.entry(*id).or_insert_with(|| {
+                let id = typical.operating_cases.len() as u32 + 1;
+                typical.operating_cases.push(OperatingCase {
+                    id,
+                    name: own.name.clone(),
+                    heat_to_c: use_.heat_to_c,
+                    cool_to_c: use_
+                        .cool_to_c
+                        .or(own.cool_to_c)
+                        .filter(|_| project.plant.cooling.is_some()),
+                    air_out_above_c: own.air_out_above_c,
+                    activity_electricity_w_m2: other_gains,
+                    building_electricity_w_m2: own.building_electricity_w_m2,
+                    people_w_m2: 0.0,
+                    hot_water_w_m2: use_.hot_water_kwh_m2 * 1000.0 / HOURS_PER_YEAR,
+                    ventilation_share: 1.0,
+                });
+                id
+            });
         }
     }
     typical
-}
-
-fn project_zone(project: &Project, id: u32) -> Option<&Zone> {
-    project.zones.iter().find(|z| z.id == id)
 }
 
 /// Heat losses per degree through the envelope, and its inner area.
@@ -446,6 +464,7 @@ pub fn check(
     climate: &Climate,
     level: Level,
 ) -> Result<Compliance, ComplianceError> {
+    crate::validate::for_compliance(project)?;
     let factor = geographic_factor(&project.site.municipality)
         .ok_or_else(|| ComplianceError::UnknownMunicipality(project.site.municipality.clone()))?;
     let design = climate
@@ -454,6 +473,22 @@ pub fn check(
 
     let typical_project = with_typical_use(project);
     let typical = calculate(&typical_project, climate)?;
+    // A passively cooled building may already meet the target. Otherwise an engineer
+    // must supply an estimate of the cooling service, not an arbitrary carrier or COP.
+    if project.plant.cooling.is_none() {
+        for (zone, year) in project.zones.iter().zip(&typical.simulation.zones) {
+            if let Some(limit_c) = typical_use(zone.category).cool_to_c {
+                let hours = year.iter().filter(|h| h.indoor_c > limit_c + 1e-6).count();
+                if hours > 0 {
+                    return Err(ComplianceError::CoolingEstimate {
+                        zone: zone.name.clone(),
+                        limit_c,
+                        hours,
+                    });
+                }
+            }
+        }
+    }
     let area_m2 = project.floor_area_m2();
     let weighted_energy: f64 = typical
         .bought
@@ -545,7 +580,7 @@ mod tests {
     #[test]
     fn typical_use_replaces_the_projects_own() {
         let mut project = example_house();
-        project.operating_cases[0].heat_to_c = 25.0;
+        project.operating_cases[0].heat_to_c = 23.0;
         project.operating_cases[0].hot_water_w_m2 = 50.0;
         let typical = with_typical_use(&project);
         let case = typical
@@ -563,7 +598,8 @@ mod tests {
     fn own_use_does_not_change_the_result() {
         let project = example_house();
         let mut wasteful = project.clone();
-        wasteful.operating_cases[0].heat_to_c = 25.0;
+        // Different from typical use but still below the 24 °C airing threshold.
+        wasteful.operating_cases[0].heat_to_c = 23.0;
         wasteful.operating_cases[0].hot_water_w_m2 = 9.0;
         let value = |p: &Project| {
             check(p, &climate(), Level::NewNearlyZeroEnergy)

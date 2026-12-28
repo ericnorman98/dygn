@@ -214,3 +214,64 @@ fn a_bad_hour_cannot_poison_a_whole_year_passed_directly_to_the_engine() {
     climate.hours[123].temperature_c = f64::NAN;
     assert!(calculate(&example_house(), &climate).is_err());
 }
+
+#[test]
+fn a_passive_office_that_stays_cool_needs_no_invented_chiller() {
+    let mut project = example_house();
+    project.zones[0].category = Category::Office;
+    let mut climate = climate();
+    climate.hours.fill(Weather {
+        temperature_c: -5.0,
+        wind_speed_m_s: 0.0,
+        wind_direction_deg: 0.0,
+        global_horizontal_w_m2: 0.0,
+        direct_normal_w_m2: 0.0,
+    });
+    let typical = check(&project, &climate, LEVEL).unwrap().typical;
+    assert_eq!(typical.year.cooling, 0.0);
+    assert!(
+        typical.simulation.zones[0]
+            .iter()
+            .all(|h| h.indoor_c <= 23.0)
+    );
+}
+
+#[test]
+fn missing_air_distribution_and_excess_internal_gains_need_an_engineers_input() {
+    use dygn_core::compliance::ComplianceError;
+
+    let mut project = example_house();
+    let climate = climate();
+    project.zones[0].supply_air_l_s = 0.0;
+    project.zones[0].exhaust_air_l_s = 0.0;
+    assert!(matches!(
+        check(&project, &climate, LEVEL),
+        Err(ComplianceError::NoAirFlow(_))
+    ));
+    project.zones[0].exhaust_air_l_s = 56.0;
+    project.operating_cases[0].building_electricity_w_m2 = 4.0;
+    assert!(matches!(
+        check(&project, &climate, LEVEL),
+        Err(ComplianceError::ExcessBuildingGains(_))
+    ));
+    assert!(calculate(&project, &climate).is_ok());
+}
+
+#[test]
+fn an_operating_case_shared_by_two_categories_gets_independent_typical_values() {
+    let mut project = example_house();
+    let mut office = project.zones[0].clone();
+    office.id = 2;
+    office.category = Category::Office;
+    project.zones.push(office);
+    project.plant.cooling = Some(CoolingSource::DistrictCooling);
+    let typical = with_typical_use(&project);
+    let uses: Vec<_> = typical
+        .zones
+        .iter()
+        .map(|z| typical.operating_case(z.case_at(0)).unwrap())
+        .collect();
+    assert_eq!(uses[0].cool_to_c, None);
+    assert_eq!(uses[1].cool_to_c, Some(23.0));
+    assert_ne!(uses[0].hot_water_w_m2, uses[1].hot_water_w_m2);
+}

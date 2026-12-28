@@ -367,7 +367,8 @@ rule:
   floor_area: Atemp
   weighting: E-tal per energibärare
   typical_use: Normalt brukande
-  typical_use_hint: E-tal och Pel beräknas för normalt brukande. Energibalansen följer projektets driftfall.
+  typical_use_hint: E-tal och Pel avser normalt brukande. Då räknar Dygn med att rummen når börvärdena utan effektbegränsning. Energibalansen följer projektets driftfall och effektgränser.
+  scheduled_cooling: Enligt driftfall
 figure:
   title: Nyckeltal
   bought: Köpt energi
@@ -413,6 +414,11 @@ error:
   climate_length: Klimatfilen innehåller %{hours} timmar. Beräkningen kräver 8 760 timmar utan skottdagen.
   unknown_municipality: Geografisk justeringsfaktor saknas för ”%{name}”.
   no_design_temperature: Klimatfilen saknar dimensionerande vinterutetemperatur.
+  below_minimum_area: BFS 2026:9 gäller inte för byggnader med Atemp under 50 m².
+  no_air_flow: "Zonen ”%{zone}” saknar angivna luftflöden. Dygn behöver fördelningen mellan till- och frånluft för att beräkna normalt brukande."
+  excess_building_gains: "I zonen ”%{zone}” överstiger fastighetselens årsmedeleffekt den totala internlasten vid normalt brukande. Kontrollera driftfallen."
+  cooling_estimate: "I zonen ”%{zone}” överstiger lufttemperaturen %{limit} °C under %{hours} timmar vid normalt brukande. Energin för komfortkyla behöver uppskattas för att kraven ska kunna bedömas."
+  select_cooling: Välj kylkälla under Installationer för att uppskatta energin.
   rule_simulation: Beräkningen för normalt brukande misslyckades.
   select_municipality: Välj kommun under Projekt och plats.
   select_place: Välj en inbyggd klimatort för att kontrollera kraven.
