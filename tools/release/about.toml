@@ -20,3 +20,78 @@ targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"]
 ignore-build-dependencies = true
 ignore-dev-dependencies = true
 private = { ignore = true }
+
+# Libraries whose own licence text isn't found without help: the package has it under another form,
+# or only the source repository has it. When a text has changed, the log warns and the list falls
+# back to the general text without a name. seahash has no licence text anywhere.
+[exr.clarify]
+license = "BSD-3-Clause"
+[[exr.clarify.files]]
+path = "LICENSE.md"
+checksum = "97e4d3aa7a9e8ac31979c16ca8bb2b628a9cb72c3362185ad2bf4ad77f43551f"
+
+[sha1_smol.clarify]
+license = "BSD-3-Clause"
+[[sha1_smol.clarify.files]]
+path = "LICENSE"
+checksum = "282a21b0710441c364025461a447362daf18f5798a7b72ae2f801a2aa536da51"
+
+[libm.clarify]
+license = "MIT"
+[[libm.clarify.files]]
+path = "LICENSE.txt"
+checksum = "3823dda7cf046602f4b4e77ec8e227863dc4736037cc85bb33d9f19febe16bb7"
+
+[wayland-protocols-plasma.clarify]
+license = "MIT"
+[[wayland-protocols-plasma.clarify.files]]
+path = "LICENSE.txt"
+checksum = "1cb6f4dee8c649f175736380495f0af0c753c87f22d50931692968bb24bf2161"
+
+[harfrust.clarify]
+license = "MIT"
+[[harfrust.clarify.git]]
+path = "LICENSE"
+checksum = "3a7c3f0b887abb7c638faf022d29257418458614c6724b120ceeffb279f9c7d2"
+
+[rust-i18n-macro.clarify]
+license = "MIT"
+[[rust-i18n-macro.clarify.git]]
+path = "LICENSE"
+checksum = "d6fde6c28ecbccfc7f6d97c0badbb14bbea2cc8f5e81a8c1537204bdfed9a6d5"
+
+[rust-i18n-support.clarify]
+license = "MIT"
+[[rust-i18n-support.clarify.git]]
+path = "LICENSE"
+checksum = "d6fde6c28ecbccfc7f6d97c0badbb14bbea2cc8f5e81a8c1537204bdfed9a6d5"
+
+[taffy.clarify]
+license = "MIT"
+[[taffy.clarify.git]]
+path = "LICENSE"
+checksum = "f97daf1a0124413dccf399a4e6626b4b74acd05282f80b6d64ac82225650b77a"
+
+[zed-xim-ctext.clarify]
+license = "MIT"
+[[zed-xim-ctext.clarify.git]]
+path = "LICENSE"
+checksum = "efa1224931b98468f5005f77285457f8d2eab0a77a15941aa10abbab1ae9a74e"
+
+[zed-xim-parser.clarify]
+license = "MIT"
+[[zed-xim-parser.clarify.git]]
+path = "LICENSE"
+checksum = "efa1224931b98468f5005f77285457f8d2eab0a77a15941aa10abbab1ae9a74e"
+
+# The icons inside have a licence of their own.
+[gpui-kit-assets.clarify]
+license = "Apache-2.0 AND ISC"
+[[gpui-kit-assets.clarify.files]]
+path = "LICENSE-LUCIDE"
+license = "ISC"
+checksum = "b495047bd93a9b06913511076f504daba17d5bbeb3e0650f3bb53a4220329c57"
+[[gpui-kit-assets.clarify.git]]
+path = "LICENSE-APACHE"
+license = "Apache-2.0"
+checksum = "d1b0449e5478c574ba4f686c2656df7fe77d66821a61f8b6ed3378a58ed9a811"

@@ -1602,6 +1602,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "dygn-core",
+ "embed-resource",
  "gpui-kit",
  "jiff 0.2.46",
  "rust-i18n",

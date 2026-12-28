@@ -8,16 +8,22 @@ värmebehov, kylbehov och köpt energi samt jämför E-tal, Um och Pel med krave
 
 ## Starta Dygn
 
-Packa upp filen och starta `dygn.exe` på Windows eller `dygn` på Linux. Windows kan visa en varning
-vid första start eftersom programmet är osignerat. Linux kräver en grafikdrivrutin med stöd för Vulkan.
+Packa upp filen och starta `dygn.exe` på Windows eller `dygn` på Linux.
+
+- **Windows 10 eller senare, 64 bitar.** Programmet är osignerat, så Windows kan visa rutan
+  *Windows skyddade datorn* vid första start. Välj **Mer info** och sedan **Kör ändå**. På en dator
+  som företaget sköter kan IT-avdelningen behöva godkänna programmet först.
+- **Linux, 64 bitar.** Grafikdrivrutinen behöver stöd för Vulkan.
 
 Dygn öppnar en exempelvilla på 160 m² i Göteborg när du startar programmet eller väljer
-**Arkiv → Nytt projekt**. Spara ditt projekt med **Arkiv → Spara som**.
+**Arkiv → Nytt projekt**. Spara ditt projekt med **Arkiv → Spara som**. Om Dygn eller datorn stängs
+av innan du har sparat får du frågan om du vill öppna en kopia av arbetet nästa gång.
 
 ## Projekt och resultat
 
-1. Välj klimatort och kommun under **Projekt och plats**. Klimatorten styr väderdata och kommunen
-   bestämmer den geografiska justeringsfaktorn.
+1. Välj kommun under **Projekt och plats**. Kommunen bestämmer den geografiska justeringsfaktorn
+   och dimensionerande vinterutetemperatur. Dygn väljer närmaste klimatort för väderdata, och du
+   kan byta den.
 2. Ange material och skikttjocklekar under **Byggdelar**. Under **Fönstertyper** anger du
    U-värde, g-värde, glasandel och eventuella solskydd.
 3. Ange börvärden, andel av fullt luftflöde och internlaster under **Driftfall**. Under
@@ -29,12 +35,13 @@ Dygn öppnar en exempelvilla på 160 m² i Göteborg när du startar programmet 
 5. Välj system för värme, tappvarmvatten, kyla och solel under **Installationer**.
 
 Nyckeltalen uppdateras när du ändrar indata. **Energibalans** visar tillförd och avgiven värme
-samt köpt energi. **Energiflöden** visar månads- och årsvärden i kWh. Under **Temperatur och effekt**
-visar årsvyn dygnsmedelvärden. Välj en månad för att se timvärden för en zon.
+samt köpt energi. **Energiflöden** visar månads- och årsvärden i kWh eller MWh. Under **Temperatur och effekt**
+visar årsvyn dygnsmedelvärden. Välj en månad för att se timvärden för en zon. Under **Kontrollera
+gärna** pekar Dygn ut indata som är tillåtna men ovanliga, till exempel en byggnad utan tak.
 
-- **Arkiv → Skapa rapport** sparar en HTML-fil. Skriv ut rapporten eller spara den som PDF i webbläsaren.
+- **Arkiv → Skapa rapport** sparar en HTML-fil med resultat, indata och antaganden. Skriv ut rapporten eller spara den som PDF i webbläsaren.
 - **Arkiv → Exportera timvärden** sparar en CSV-fil med en rad per timme och kolumner för varje zon.
-  Tiden anges i normaltid. Filen kan öppnas i Excel med semikolon som fältavgränsare och komma
+  Månad, dag och timme har var sin kolumn. Tiden anges i normaltid. Filen kan öppnas i Excel med semikolon som fältavgränsare och komma
   som decimaltecken.
 
 ## Beräkningsmodell
@@ -47,35 +54,46 @@ visar årsvyn dygnsmedelvärden. Välj en månad för att se timvärden för en 
 
 ### Begränsningar
 
-- Zonerna utbyter ingen värme med varandra.
+- Ingen värme leds genom väggar och bjälklag mellan zonerna. Luft som en zon saknar tas i första hand
+  från zoner med överskott, utan hänsyn till var i byggnaden de ligger.
 - Fukt och kylbehov för avfuktning ingår inte.
 - Golvvärme behandlas som annan rumsvärme, utan extra värmeförlust till marken.
 - Rumsvärmen tillförs luften. Termostaten styr efter lufttemperaturen.
 - Solvärmen som träffar rummets ytor fördelas jämnt över dem.
+- Mark räknas som platta på mark. En källarvägg mot jord räknas därför inte rätt.
+- En luftvärmepump har ingen lägsta arbetstemperatur, och solfångarens tank har inga värmeförluster.
+- Reglerförluster i värmesystemet ingår inte.
 
 ### Krav enligt BFS 2026:9
 
 Dygn jämför energiprestandatal (E-tal), genomsnittligt U-värde (Um) och specifik eleffekt (Pel)
-med gränsvärdena för vald kravnivå. Nivån sparas med projektet. Äldre projektfiler kan öppnas.
-Välj kravnivå under **Krav enligt BFS 2026:9** om filen saknar den. Dygn visar vad som behöver rättas
-om filen har drifttider över midnatt, kyla utan kylkälla, en zon utan ytor eller en elpanna eller
-fjärrvärme med verkningsgrad över 100 %.
+med gränsvärdena för vald kravnivå och visar om fossila bränslen förbränns på plats. Nivån sparas med
+projektet. Projektfiler från äldre versioner kan öppnas, men en fil som har sparats i en ny version
+kan inte öppnas i en äldre. Välj kravnivå under **Krav enligt BFS 2026:9** om filen saknar den.
+Dygn visar vad som behöver rättas om filen har värden som inte går att räkna med.
 
 - Energibalansen och timvärdena följer projektets driftfall och effektgränser. Rapporten visar
   hur många timmar lufttemperaturen underskrider värmebörvärdet eller överskrider kylbörvärdet
   i varje zon. Räkna med värme- och kylbatterier utöver rummets effektgränser.
 - Vid normalt brukande beräknas behovet för att hålla börvärdena utan rummens effektgränser.
   Uteluftsflödet är konstant med bibehållen fördelning mellan till- och frånluft.
-  Fastighetselen i zonen följer driftfallen. Övrig internlast fördelas jämnt över året så att
+  Den fasta belysningen i allmänna utrymmen följer driftfallen. Övrig internlast fördelas jämnt över året så att
   medelvärdet av den totala internlasten motsvarar byggnadskategorins värde.
-- Driftfallen styr vädringen, som begränsas till 4 luftomsättningar per timme. Om kylbörvärdet
+- Vid normalt brukande öppnas fönster över 24 °C. I energibalansen styr driftfallen vädringen.
+  Den begränsas till 4 luftomsättningar per timme. Om kylbörvärdet
   ligger under vädringsgränsen öppnas fönstren först när kyleffekten inte räcker till. Vid samma
   temperatur används vädring först.
 - Vid normalt brukande höjs gränser för kyla och vädring som ligger under kategorins värmebörvärde
   till värmebörvärdet, till exempel vid nattkyla.
 - När kategorin saknar ett kylbörvärde används projektets egna kylbörvärden. Om en zon utan
   kylkälla överskrider kategorins kylbörvärde vid normalt brukande visar Dygn antalet timmar och
-  avvaktar med kravjämförelsen tills det finns underlag för att uppskatta komfortkylan.
+  avvaktar med E-talet tills det finns underlag för att uppskatta komfortkylan. Um och Pel visas ändå.
+- Uteluft och varmvatten vid normalt brukande kan minskas för energieffektiva installationer
+  (1 kap. 10 och 17 §§). Avdragen och motiveringen skrivs ut i rapporten.
+- Industri, lantbruk och andakt räknas med i Um men inte i E-tal och Pel. Zoner som värms till högst
+  10 °C ingår inte i Atemp och behöver räknas i ett eget projekt.
+- För en befintlig byggnad finns gränsvärde bara för E-talet. Den del som ändras ska klara kraven i
+  3 kap., och det kontrollerar inte Dygn.
 - Pel beräknas zonvis vid DVUT med medeleffekt för tappvarmvatten och internlast, en tjugondel
   av läckningen vid 50 Pa samt hänsyn till värmeväxlarens lägsta avluftstemperatur.
   En frånluftsvärmepump får endast tillgodoräkna sig värme som återstår efter växlaren.
@@ -92,35 +110,44 @@ Referensintervallen går från lägsta till högsta resultat för standardens se
 
 | Fall och fönsterplacering | Värme | Referensintervall | Kyla | Referensintervall |
 | --- | ---: | ---: | ---: | ---: |
-| 600, lätt stomme, söder | 4,13 | 3,99–4,50 | 5,63 | 5,43–6,16 |
-| 620, lätt stomme, öster och väster | 4,37 | 4,09–4,72 | 3,92 | 3,84–4,40 |
-| 900, tung stomme, söder | **1,84** | 1,38–1,81 | **2,79** | 2,27–2,71 |
-| 920, tung stomme, öster och väster | 3,46 | 2,96–3,61 | 2,92 | 2,55–3,13 |
+| 600, lätt stomme, söder | 4,04 | 3,99–4,50 | 5,65 | 5,43–6,16 |
+| 620, lätt stomme, öster och väster | 4,27 | 4,09–4,72 | 3,93 | 3,84–4,40 |
+| 900, tung stomme, söder | 1,75 | 1,38–1,81 | **2,81** | 2,27–2,71 |
+| 920, tung stomme, öster och väster | 3,36 | 2,96–3,61 | 2,93 | 2,55–3,13 |
 
-I fall 900 ligger värmebehovet cirka 1 % över referensintervallet och kylbehovet cirka 3 % över.
+I fall 900 ligger kylbehovet cirka 3 % över referensintervallet. Övriga värden ligger inom sina intervall.
 Övriga fall i standarden har inte testats. Jämför resultaten med ett känt projekt innan du använder
 dem i projekteringen.
 
 ## Klimatdata
 
-Dygn innehåller typår för 16 svenska orter. Under **Redigera → Välj klimatfil (EPW)** kan du
-läsa in egna väderdata för energibalansen. Filen ska innehålla ett helt år i timordning.
-Vid skottår tar Dygn bort den 29 februari. Saknade mätvärden för temperatur, vind eller den
-solstrålning som används måste åtgärdas före beräkningen. Kravkontrollen kräver en inbyggd
-klimatort eftersom Dygn hämtar dimensionerande vinterutetemperatur därifrån.
+Dygn innehåller typår för 26 svenska orter, varav tio i Västmanland. Dygn väljer den ort som ligger
+närmast kommunen. Under **Redigera → Välj klimatfil (EPW)** kan du läsa in egna väderdata. Filen ska
+innehålla ett helt år i timordning. Vid skottår tar Dygn bort den 29 februari. Saknade mätvärden för
+temperatur, vind eller den solstrålning som används måste åtgärdas före beräkningen. Kravkontrollen
+godtar en klimatfil för en plats i Sverige.
 
-Dimensionerande vinterutetemperatur (DVUT) hämtas ur [Boverkets och SMHI:s öppna data för
-1991–2020](https://www.boverket.se/sv/om-boverket/oppna-data/dvut-1991-2020/).
-I `crates/dygn-core/data/dvut.csv` finns värdena för 1–30 dygn för de 16 orterna med samma namn
-som i klimatbiblioteket. Pel använder tidskonstanten avrundad till närmaste dygn inom intervallet.
-Värmekurvan använder ett dygn. Kontrollera att orten är representativ för byggnadens läge.
+### Typår
 
 Typåren bygger på SMHI:s stationsobservationer och solstrålning från modellen STRÅNG för perioden
-2006–2025. För varje kalendermånad väljs en representativ månad utifrån temperatur, solstrålning
-och vind. SMHI:s öppna data har licensen [Creative Commons Erkännande 4.0](https://creativecommons.org/licenses/by/4.0/).
+2006–2025, i Västmanland utom Sala 2010–2025. För varje kalendermånad väljs en representativ månad
+utifrån temperatur, solstrålning och vind. SMHI:s öppna data har licensen
+[Creative Commons Erkännande 4.0](https://creativecommons.org/licenses/by/4.0/).
 
-Jämfört med uppmätt solstrålning ligger STRÅNG 8 % lägre i Kiruna och 7 % högre i Lund.
-På sju andra platser är avvikelsen högst 3 %.
+I Västmanland mäter SMHI temperaturen varje timme bara i Sala. I Västerås mäts den morgon och kväll.
+För de timmar och orter som saknar mätning beräknas temperaturen från stationerna runt om med hänsyn
+till höjden över havet. När en station i taget döljs och beräknas på samma sätt avviker årets
+gradtimmar för uppvärmning med högst 2,4 % och medeltemperaturen med högst 0,35 °C.
+
+Jämfört med uppmätt solstrålning under perioden ligger STRÅNG 8,5 % lägre i Kiruna, 4,2 % lägre i Umeå,
+3,8 % lägre i Östersund och 2,2 % lägre i Borlänge. I Växjö och Lund är avvikelsen under 1 %.
+
+### Dimensionerande vinterutetemperatur
+
+Dimensionerande vinterutetemperatur (DVUT) hämtas för kommunen ur [Boverkets och SMHI:s öppna data för
+1991–2020](https://www.boverket.se/sv/om-boverket/oppna-data/dvut-1991-2020/). Värdena för 1–30 dygn i
+varje kommuns centralort finns i `crates/dygn-core/data/dvut.csv`. Pel använder tidskonstanten avrundad
+till närmaste dygn inom intervallet. Värmekurvan använder ett dygn.
 
 ## Bygg från källkod
 

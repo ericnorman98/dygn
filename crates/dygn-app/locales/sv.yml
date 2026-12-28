@@ -468,7 +468,7 @@ error:
   nothing_counted: BFS 2026:9 har inget E-tal eller Pel för industri, lantbruk och andakt. Um kontrolleras inte heller här, eftersom alla zoner är sådana.
   too_cold_to_count: "Zonen ”%{zone}” värms till högst 10 °C och räknas därför inte in i Atemp. Ta bort zonen ur projektet och ange ytorna mot den som ”Ouppvärmt utrymme”. Räkna den i ett eget projekt."
   no_air_flow: "Zonen ”%{zone}” saknar angivna luftflöden. Dygn behöver fördelningen mellan till- och frånluft för att beräkna normalt brukande."
-  excess_building_gains: "I zonen ”%{zone}” överstiger fastighetselens årsmedeleffekt den totala internlasten vid normalt brukande. Kontrollera driftfallen."
+  excess_building_gains: "I zonen ”%{zone}” överstiger den fasta belysningens årsmedeleffekt den totala internlasten vid normalt brukande. Kontrollera driftfallen."
   cooling_estimate: "I zonen ”%{zone}” överstiger lufttemperaturen %{limit} °C under %{hours} timmar vid normalt brukande. Energin för komfortkyla behöver uppskattas för att E-talet ska kunna bedömas. Välj kylkälla under Installationer."
   enter_air_flow: Ange tilluft eller frånluft under Zoner.
   rule_simulation: Beräkningen för normalt brukande misslyckades.
