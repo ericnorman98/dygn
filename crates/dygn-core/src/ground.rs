@@ -67,7 +67,9 @@ impl GroundFloor {
             * (PENETRATION_DEPTH_M / equivalent + 1.0).ln();
         Self {
             u_w_m2k,
-            swing_share: periodic_w_k / (u_w_m2k * area_m2),
+            // The standard's edge term has no limit for a narrow floor, but the ground never swings
+            // more than the air above it.
+            swing_share: (periodic_w_k / (u_w_m2k * area_m2)).min(1.0),
         }
     }
 
@@ -116,5 +118,22 @@ mod tests {
         let coldest = floor.temperature_c(&swing, 1130);
         assert!(coldest < floor.temperature_c(&swing, 400));
         assert!(coldest > 7.0 - 9.0);
+    }
+
+    #[test]
+    fn the_ground_never_swings_more_than_the_air() {
+        let swing = YearlySwing {
+            mean_c: 7.0,
+            amplitude_k: 9.0,
+            coldest_hour: 400.0,
+        };
+        // A strip along a facade, and an edge typed with two zeros too many.
+        for (area_m2, perimeter_m) in [(20.0, 22.0), (80.0, 3600.0)] {
+            let floor = GroundFloor::new(area_m2, perimeter_m, 8.0, 0.21, 2.0);
+            for hour in 0..8760 {
+                let ground = floor.temperature_c(&swing, hour);
+                assert!((-2.001..=16.001).contains(&ground), "{ground}");
+            }
+        }
     }
 }
