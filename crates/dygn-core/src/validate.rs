@@ -564,6 +564,36 @@ mod tests {
     }
 
     #[test]
+    fn a_short_schedule_needs_a_weekday_that_occurs_between_its_dates() {
+        let mut project = example_house();
+        // The typical year starts and ends on Monday. Neither day is a Tuesday.
+        for first_day in [1, 365] {
+            project.zones[0].schedule = vec![ScheduleRule {
+                operating_case: 3,
+                first_day,
+                last_day: 1,
+                weekdays: [false, true, false, false, false, false, false],
+                from_hour: 8,
+                to_hour: 18,
+            }];
+            assert!(validate(&project).contains(&Finding {
+                place: Place::Zone(1),
+                problem: Problem::InvalidSchedule,
+            }));
+            // Including 2 January gives the rule ten hours in either period.
+            project.zones[0].schedule[0].last_day = 2;
+            assert!(validate(&project).is_empty());
+            let zone = &project.zones[0];
+            assert_eq!(
+                (0..HOURS_PER_YEAR)
+                    .filter(|&h| zone.case_at(h) == 3)
+                    .count(),
+                10
+            );
+        }
+    }
+
+    #[test]
     fn each_invalid_orientation_and_control_is_located() {
         let mut project = example_house();
         project.zones[0].windows[0].orientation.tilt_deg = 181.0;
