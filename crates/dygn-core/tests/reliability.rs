@@ -1,0 +1,216 @@
+//! Regression cases for projects that used to give plausible figures for the wrong service.
+
+#![allow(
+    clippy::unwrap_used,
+    reason = "a failing test should show which calculation failed"
+)]
+
+use dygn_core::climate::{Climate, Weather};
+use dygn_core::compliance::{Envelope, Level, check, with_typical_use};
+use dygn_core::library::example_house;
+use dygn_core::model::{
+    Category, CoolingSource, Exposure, HeatSource, Project, ScheduleRule, SolarCollector,
+};
+use dygn_core::results::calculate;
+use dygn_core::solar::Orientation;
+
+const LEVEL: Level = Level::NewNearlyZeroEnergy;
+
+fn climate() -> Climate {
+    Climate::from_library("goteborg").unwrap()
+}
+
+fn daytime(operating_case: u32) -> ScheduleRule {
+    ScheduleRule {
+        operating_case,
+        first_day: 1,
+        last_day: 365,
+        weekdays: [true; 7],
+        from_hour: 8,
+        to_hour: 20,
+    }
+}
+
+#[test]
+fn undersizing_the_radiators_cannot_turn_a_failure_into_a_pass() {
+    let mut project = example_house();
+    project.plant.heat_pump = None;
+    let climate = climate();
+    let full = check(&project, &climate, LEVEL).unwrap();
+    assert!(!full.energy_performance.is_met());
+    project.zones[0].max_heating_w = Some(500.0);
+    let actual = calculate(&project, &climate).unwrap();
+    assert!(actual.simulation.zones[0].iter().any(|h| h.indoor_c < 15.0));
+    let limited = check(&project, &climate, LEVEL).unwrap();
+    assert_eq!(limited.energy_performance, full.energy_performance);
+    assert!(
+        limited.typical.simulation.zones[0]
+            .iter()
+            .all(|h| h.indoor_c >= 21.0 - 1e-6)
+    );
+}
+
+#[test]
+fn a_hot_office_with_no_cooling_estimate_cannot_pass_as_if_it_were_at_23_c() {
+    let mut project = example_house();
+    project.zones[0].category = Category::Office;
+    project.operating_cases[0].air_out_above_c = None;
+    let climate = climate();
+    assert!(calculate(&project, &climate).is_ok());
+    assert!(check(&project, &climate, LEVEL).is_err());
+    project.plant.cooling = Some(CoolingSource::Chiller { cop: 3.0 });
+    project.zones[0].max_cooling_w = Some(0.0);
+    let rules = check(&project, &climate, LEVEL).unwrap();
+    assert!(rules.typical.year.cooling > 0.0);
+    assert!(
+        rules.typical.simulation.zones[0]
+            .iter()
+            .all(|h| h.indoor_c <= 23.0 + 1e-6)
+    );
+}
+
+#[test]
+fn scheduled_cooling_and_building_electricity_are_counted_in_a_house() {
+    let mut project = example_house();
+    project.plant.cooling = Some(CoolingSource::Chiller { cop: 3.0 });
+    project.zones[0].schedule.push(daytime(2));
+    project.operating_cases[0].air_out_above_c = None;
+    let typical = check(&project, &climate(), LEVEL).unwrap().typical;
+    assert!(typical.year.cooling > 0.0);
+    // 12 h/day at the second case's 1.5 W/m². The other 12 h have neither lighting nor cooling.
+    let lighting_kwh = 12.0 * 365.0 * 1.5 * 160.0 / 1000.0;
+    assert!((typical.year.building_electricity - lighting_kwh).abs() < 1e-6);
+    let gains = typical.year.building_electricity + typical.year.activity_electricity;
+    assert!((gains - 3.7 * 160.0 * 8.76).abs() < 1e-6);
+    for (i, hour) in typical.simulation.zones[0].iter().enumerate() {
+        if !(8..20).contains(&(i % 24)) {
+            assert_eq!(hour.cooling_w, 0.0);
+            assert_eq!(hour.building_electricity_w, 0.0);
+        }
+    }
+}
+
+#[test]
+fn a_stopped_fan_does_not_change_the_supply_exhaust_ratio_at_typical_use() {
+    let mut project = example_house();
+    project.zones[0].supply_air_l_s = 120.0;
+    project.zones[0].exhaust_air_l_s = 100.0;
+    project.operating_cases[0].ventilation_share = 0.0;
+    let typical = with_typical_use(&project);
+    let zone = &typical.zones[0];
+    assert!((zone.supply_air_l_s - 0.35 * 160.0).abs() < 1e-6);
+    assert!((zone.exhaust_air_l_s / zone.supply_air_l_s - 100.0 / 120.0).abs() < 1e-6);
+}
+
+#[test]
+fn the_rules_must_not_erase_bad_input_before_validating_it() {
+    let mut project = example_house();
+    project.zones[0].operating_case = 999;
+    assert!(check(&project, &climate(), LEVEL).is_err());
+}
+
+#[test]
+fn a_small_building_can_be_simulated_without_issuing_an_inapplicable_verdict() {
+    let mut project = example_house();
+    project.zones[0].floor_area_m2 = 49.9;
+    let climate = climate();
+    assert!(calculate(&project, &climate).is_ok());
+    assert!(check(&project, &climate, LEVEL).is_err());
+    project.zones[0].floor_area_m2 = 50.0;
+    assert!(check(&project, &climate, LEVEL).is_ok());
+}
+
+fn balanced_house() -> Project {
+    let mut project = example_house();
+    project.zones[0].supply_air_l_s = project.zones[0].exhaust_air_l_s;
+    project
+}
+
+#[test]
+fn design_power_respects_the_frost_limit_on_recovery() {
+    let mut climate = climate();
+    climate.design_temperatures_c.as_mut().unwrap().fill(-25.0);
+    let mut project = balanced_house();
+    project.plant.heat_pump = None;
+    let power = |p: &Project| check(p, &climate, LEVEL).unwrap().electric_power.value;
+    let limited = power(&project);
+    project.air_handling_units[0].heat_recovery = None;
+    let no_recovery = power(&project);
+    // 56 l/s from 21 to 1 °C. 82 % of the 46 K difference is unavailable in this frost.
+    let recovered_w = 56.0 * 3.6 * 0.335 * 20.0;
+    assert!(((no_recovery - limited) * 160.0 - recovered_w).abs() < 1e-6);
+}
+
+#[test]
+fn an_exhaust_pump_cannot_take_the_same_heat_twice_at_design_conditions() {
+    let mut climate = climate();
+    climate.design_temperatures_c.as_mut().unwrap().fill(-25.0);
+    let mut project = balanced_house();
+    project.plant.heat_pump.as_mut().unwrap().source = HeatSource::ExhaustAir { coldest_c: 1.0 };
+    let with_pump = check(&project, &climate, LEVEL).unwrap();
+    project.plant.heat_pump = None;
+    let direct = check(&project, &climate, LEVEL).unwrap();
+    // The heat recovery already leaves the exhaust at the pump's lower temperature limit.
+    assert!((with_pump.electric_power.value - direct.electric_power.value).abs() < 1e-6);
+}
+
+#[test]
+fn an_internal_partition_has_the_same_heat_capacity_when_reversed() {
+    let mut project = example_house();
+    let before = check(&project, &climate(), LEVEL).unwrap();
+    // The two finishes of this internal timber floor are different. Both see the same room.
+    let floor = project
+        .constructions
+        .iter_mut()
+        .find(|c| c.id == 6)
+        .unwrap();
+    floor.layers.reverse();
+    let after = check(&project, &climate(), LEVEL).unwrap();
+    assert!((before.time_constant_h - after.time_constant_h).abs() < 1e-6);
+}
+
+#[test]
+fn the_unheated_space_reduction_applies_to_the_u_value_addition_too() {
+    let mut project = example_house();
+    let wall = &mut project.zones[0].parts[0];
+    wall.exposure = Exposure::Unheated { reduction: 0.0 };
+    let mut single = project.zones[0].clone();
+    single.parts.truncate(1);
+    single.windows.clear();
+    single.thermal_bridges.clear();
+    assert_eq!(Envelope::of(&project, &[single]).loss_w_k, 0.0);
+}
+
+#[test]
+fn a_collector_cannot_credit_solar_energy_from_warm_air_in_the_dark() {
+    let mut climate = climate();
+    climate.hours.fill(Weather {
+        temperature_c: 20.0,
+        wind_speed_m_s: 0.0,
+        wind_direction_deg: 0.0,
+        global_horizontal_w_m2: 0.0,
+        direct_normal_w_m2: 0.0,
+    });
+    let mut project = example_house();
+    let without = calculate(&project, &climate).unwrap();
+    project.plant.solar_collector = Some(SolarCollector {
+        area_m2: 6.0,
+        orientation: Orientation {
+            azimuth_deg: 180.0,
+            tilt_deg: 45.0,
+        },
+        zero_loss_efficiency: 0.75,
+        loss_w_m2k: 4.0,
+        tank_l: 300.0,
+    });
+    let with = calculate(&project, &climate).unwrap();
+    assert_eq!(with.year.solar_heat, 0.0);
+    assert_eq!(with.bought.total(), without.bought.total());
+}
+
+#[test]
+fn a_bad_hour_cannot_poison_a_whole_year_passed_directly_to_the_engine() {
+    let mut climate = climate();
+    climate.hours[123].temperature_c = f64::NAN;
+    assert!(calculate(&example_house(), &climate).is_err());
+}

@@ -186,4 +186,24 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn a_hot_month_shows_net_heat_gains_and_cold_recovery_on_the_correct_sides() {
+        let month = Balance {
+            transmission: -3.0,
+            ventilation: -9.0,
+            recovered: -7.0,
+            cooling: 5.0,
+            ..Balance::default()
+        };
+        assert_eq!(month.supplied(), month.emitted());
+        assert_eq!(total(SUPPLIED, &month), 12.0);
+        assert_eq!(total(EMITTED, &month), 12.0);
+        assert!(
+            SUPPLIED
+                .iter()
+                .chain(EMITTED)
+                .all(|f| (f.value)(&month) >= 0.0)
+        );
+    }
 }

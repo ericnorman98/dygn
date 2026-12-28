@@ -302,3 +302,129 @@ pub fn validate(project: &Project) -> Vec<Finding> {
     check_plant(project, &mut findings);
     findings.0
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::library::example_house;
+    use crate::model::{CoolingSource, EnergyCarrier, ScheduleRule};
+
+    #[test]
+    fn cooling_needs_a_source_only_when_used() {
+        let mut project = example_house();
+        // The unused office case has cooling. The house itself does not.
+        assert!(validate(&project).is_empty());
+        project.zones[0].schedule.push(ScheduleRule {
+            operating_case: 2,
+            first_day: 1,
+            last_day: 365,
+            weekdays: [true; 7],
+            from_hour: 8,
+            to_hour: 17,
+        });
+        assert!(!validate(&project).is_empty());
+        project.plant.cooling = Some(CoolingSource::DistrictCooling);
+        assert!(validate(&project).is_empty());
+    }
+
+    #[test]
+    fn a_supply_cooling_coil_also_needs_a_source() {
+        let mut project = example_house();
+        project.air_handling_units[0].cool_supply_to_c = Some(18.0);
+        assert!(!validate(&project).is_empty());
+        project.zones[0].air_handling_unit = None;
+        assert!(validate(&project).is_empty());
+    }
+
+    #[test]
+    fn only_a_finite_positive_chiller_cop_can_be_used_as_a_divisor() {
+        let mut project = example_house();
+        for cop in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            project.plant.cooling = Some(CoolingSource::Chiller { cop });
+            assert!(
+                validate(&project).contains(&Finding {
+                    place: Place::Plant,
+                    problem: Problem::OutOfRange("chiller_cop"),
+                }),
+                "{cop}"
+            );
+        }
+    }
+
+    #[test]
+    fn district_cooling_is_not_a_boiler_fuel() {
+        let mut project = example_house();
+        project.plant.boiler.carrier = EnergyCarrier::DistrictCooling;
+        assert!(!validate(&project).is_empty());
+    }
+
+    #[test]
+    fn inactive_and_backwards_schedule_intervals_are_reported() {
+        let mut project = example_house();
+        for (from_hour, to_hour, enabled) in
+            [(22, 6, true), (9, 9, true), (24, 24, true), (0, 24, false)]
+        {
+            project.zones[0].schedule = vec![ScheduleRule {
+                operating_case: 3,
+                first_day: 355,
+                last_day: 10,
+                weekdays: [enabled; 7],
+                from_hour,
+                to_hour,
+            }];
+            assert!(!validate(&project).is_empty(), "{from_hour}..{to_hour}");
+        }
+        let rule = &mut project.zones[0].schedule[0];
+        rule.weekdays = [true; 7];
+        assert!(validate(&project).is_empty());
+    }
+
+    #[test]
+    fn each_invalid_orientation_and_control_is_located() {
+        let mut project = example_house();
+        project.zones[0].windows[0].orientation.tilt_deg = 181.0;
+        project.window_types[1]
+            .shading
+            .as_mut()
+            .unwrap()
+            .above_irradiance_w_m2 = -1.0;
+        project.plant.heat_pump.as_mut().unwrap().rated_source_c = f64::NAN;
+        project.air_handling_units[0].heat_supply_to_c = Some(f64::INFINITY);
+        let problems = validate(&project);
+        for (place, field) in [
+            (Place::Zone(1), "tilt"),
+            (Place::WindowType(2), "above_irradiance"),
+            (Place::Plant, "rated_source"),
+            (Place::AirHandlingUnit(1), "heat_supply_to"),
+        ] {
+            assert!(
+                problems.contains(&Finding {
+                    place,
+                    problem: Problem::OutOfRange(field)
+                }),
+                "{field}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_missing_envelope_cannot_give_a_perfect_mean_u() {
+        let mut project = example_house();
+        let zone = &mut project.zones[0];
+        zone.parts.retain(|p| p.exposure == Exposure::Internal);
+        zone.windows.clear();
+        zone.thermal_bridges.clear();
+        assert!(!validate(&project).is_empty());
+    }
+
+    #[test]
+    fn negative_bridges_are_possible_but_cannot_reverse_the_total_heat_loss() {
+        let mut project = example_house();
+        project.zones[0].thermal_bridges[0].psi_w_mk = -0.02;
+        assert!(validate(&project).is_empty());
+        let bridge = &mut project.zones[0].thermal_bridges[0];
+        bridge.psi_w_mk = -1.0;
+        bridge.length_m = 120.0;
+        assert!(!validate(&project).is_empty());
+    }
+}

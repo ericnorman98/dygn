@@ -450,4 +450,34 @@ mod tests {
         assert!(lines[1].starts_with("01-01 00:00;"));
         assert!(lines[8760].starts_with("12-31 23:00;"));
     }
+
+    #[test]
+    fn report_uses_the_slab_and_internal_boundaries_of_the_actual_envelope() {
+        let project = example_house();
+        let html = envelope(&project);
+        // Ground coupling at 80 m² and 36 m perimeter, not the resistance of a vertical wall.
+        assert!(html.contains("<td>0,106</td>"));
+        assert!(!html.contains("<td>0,120</td>"));
+        assert!(!html.contains("<td>0,541</td>"), "internal wall");
+        assert!(html.contains(&project.zones[0].thermal_bridges[0].name));
+    }
+
+    #[test]
+    fn report_discloses_the_hours_when_the_room_heater_cannot_keep_up() {
+        let mut project = example_house();
+        project.zones[0].max_heating_w = Some(500.0);
+        let calculation = calculated(&project);
+        let hours = calculation.results.simulation.zones[0]
+            .iter()
+            .filter(|h| h.indoor_c < 21.0 - 1e-6)
+            .count();
+        assert!(hours > 0);
+        let html = report(
+            &project,
+            &calculation,
+            Level::NewNearlyZeroEnergy,
+            "2026-12-28",
+        );
+        assert!(html.contains(&format!("{} h", number(hours as f64, 0))));
+    }
 }

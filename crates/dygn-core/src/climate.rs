@@ -270,12 +270,21 @@ mod tests {
     fn epw(rows: usize) -> String {
         let mut text = String::from("LOCATION,Test,-,SWE,Src,1,57.7,12.0,1.0,5\n");
         text.push_str(&"HEADER\n".repeat(7));
-        for h in 0..rows {
-            let global = if h == 12 { 100 } else { 0 };
-            text.push_str(&format!(
-                "2020,1,1,{},60,x,{h}.0,0,80,0,0,0,0,{global},0,0,0,0,0,0,180,3.0\n",
-                h % 24 + 1
-            ));
+        let mut h = 0;
+        for (month, days) in crate::results::MONTH_DAYS.into_iter().enumerate() {
+            for day in 1..=days {
+                for hour in 1..=24 {
+                    if h == rows {
+                        return text;
+                    }
+                    let global = if h == 12 { 100 } else { 0 };
+                    text.push_str(&format!(
+                        "2020,{},{day},{hour},60,x,{}.0,0,80,0,0,0,0,{global},0,0,0,0,0,0,180,3.0\n",
+                        month + 1,h%24
+                    ));
+                    h += 1;
+                }
+            }
         }
         text
     }
@@ -309,5 +318,76 @@ mod tests {
                 problem: "\"warm\" is not a number".to_owned()
             })
         );
+    }
+
+    #[test]
+    fn missing_weather_codes_are_rejected_before_shifting_or_averaging() {
+        let text = epw(HOURS_PER_YEAR);
+        let first = text.lines().nth(8).unwrap();
+        for (index, missing) in [
+            (6, "99.9"),
+            (13, "9999"),
+            (14, "9999"),
+            (20, "999"),
+            (21, "999"),
+        ] {
+            let mut cells: Vec<_> = first.split(',').collect();
+            cells[index] = missing;
+            let file = text.replacen(first, &cells.join(","), 1);
+            assert!(
+                matches!(
+                    Climate::from_epw(&file),
+                    Err(ClimateError::Malformed { line: 9, .. })
+                ),
+                "column {index}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_right_row_count_does_not_make_a_duplicate_hour_valid() {
+        let text = epw(HOURS_PER_YEAR).replacen("2020,1,1,2,60", "2020,1,1,1,60", 1);
+        assert!(matches!(
+            Climate::from_epw(&text),
+            Err(ClimateError::Malformed { line: 10, .. })
+        ));
+    }
+
+    #[test]
+    fn a_complete_zero_padded_leap_day_is_removed_without_moving_march() {
+        let text = epw(HOURS_PER_YEAR);
+        let leap: String = text
+            .lines()
+            .filter(|line| line.starts_with("2020,2,28,"))
+            .map(|line| line.replace("2020,2,28,", "2020,02,29,") + "\n")
+            .collect();
+        let march = "2020,3,1,1,60,";
+        let extended = text.replacen(march, &(leap + march), 1);
+        assert_eq!(
+            Climate::from_epw(&extended).unwrap(),
+            Climate::from_epw(&text).unwrap()
+        );
+    }
+
+    #[test]
+    fn invalid_site_coordinates_are_not_solar_geometry() {
+        let text = epw(HOURS_PER_YEAR).replacen(",57.7,", ",91,", 1);
+        assert!(matches!(
+            Climate::from_epw(&text),
+            Err(ClimateError::Malformed { line: 1, .. })
+        ));
+    }
+
+    #[test]
+    fn the_design_temperatures_match_the_published_boverket_and_smhi_series() {
+        let temperatures = |place| {
+            Climate::from_library(place)
+                .unwrap()
+                .design_temperatures_c
+                .unwrap()
+        };
+        assert_eq!(temperatures("goteborg")[3], -8.5);
+        assert_eq!(temperatures("kiruna")[3], -26.8);
+        assert_eq!(temperatures("stockholm").last(), Some(&-7.0));
     }
 }
