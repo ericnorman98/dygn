@@ -473,23 +473,26 @@ pub fn validate(project: &Project) -> Vec<Finding> {
         check_zone(project, zone, &mut findings);
     }
     check_plant(project, &mut findings);
-    // Only form U-values after validating layers, areas and references. An internal zone
-    // can have no external surfaces, but the building as a whole must have an envelope.
+    // Only form U-values after validating layers, areas and references. An internal zone can
+    // have no external surfaces, or only border on space as warm as itself. The building as a
+    // whole must have an envelope that loses heat.
     if findings.0.is_empty() {
-        let mut has_envelope = false;
         for zone in &project.zones {
             let envelope = Envelope::of(project, std::slice::from_ref(zone));
-            has_envelope |= envelope.area_m2 > 0.0;
             if zone.parts.is_empty() && zone.windows.is_empty() {
                 findings.add(Place::Zone(zone.id), Problem::NoEnvelope);
-            } else if envelope.loss_w_k < 0.0
-                || (envelope.area_m2 > 0.0 && envelope.loss_w_k == 0.0)
-            {
+            } else if envelope.loss_w_k < 0.0 {
                 findings.add(Place::Zone(zone.id), Problem::NonPositiveLoss);
             }
         }
-        if !has_envelope && findings.0.is_empty() {
-            findings.add(Place::Zone(project.zones[0].id), Problem::NoEnvelope);
+        let building = Envelope::of(project, &project.zones);
+        if findings.0.is_empty() && building.loss_w_k <= 0.0 {
+            let problem = if building.area_m2 > 0.0 {
+                Problem::NonPositiveLoss
+            } else {
+                Problem::NoEnvelope
+            };
+            findings.add(Place::Zone(project.zones[0].id), problem);
         }
     }
     findings.0
@@ -675,6 +678,25 @@ mod tests {
         bridge.psi_w_mk = -1.0;
         bridge.length_m = 120.0;
         assert!(!validate(&project).is_empty());
+    }
+
+    #[test]
+    fn an_inner_zone_may_border_only_on_space_as_warm_as_itself() {
+        let mut project = example_house();
+        let mut inner = project.zones[0].clone();
+        inner.id = 2;
+        inner.windows.clear();
+        inner.thermal_bridges.clear();
+        inner.parts.truncate(1);
+        inner.parts[0].exposure = Exposure::Unheated { reduction: 0.0 };
+        project.zones.push(inner);
+        assert!(validate(&project).is_empty());
+        // The building as a whole must still lose heat to somewhere.
+        project.zones.remove(0);
+        assert!(validate(&project).contains(&Finding {
+            place: Place::Zone(2),
+            problem: Problem::NonPositiveLoss,
+        }));
     }
 
     #[test]

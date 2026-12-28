@@ -180,6 +180,7 @@ pub fn compliance_help(error: &ComplianceError) -> SharedString {
         ComplianceError::UnknownMunicipality(_) => tr("error.select_municipality"),
         ComplianceError::NoDesignTemperature => tr("error.select_place"),
         ComplianceError::CoolingEstimate { .. } => tr("error.select_cooling"),
+        ComplianceError::NoAirFlow(_) => tr("error.enter_air_flow"),
         _ => return message,
     };
     format!("{message} {action}").into()

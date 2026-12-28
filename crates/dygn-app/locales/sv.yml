@@ -372,6 +372,7 @@ rule:
   typical_use: Normalt brukande
   typical_use_hint: E-tal och Pel avser normalt brukande. Då räknar Dygn med att rummen når börvärdena utan effektbegränsning. Energibalansen följer projektets driftfall och effektgränser.
   scheduled_cooling: Enligt driftfall
+  fix_input: Rätta felen i indata för att jämföra med vald kravnivå.
 figure:
   title: Nyckeltal
   bought: Köpt energi
@@ -416,7 +417,7 @@ error:
   not_a_project: Filen är skadad eller har fel format. Välj en projektfil från Dygn (.dygn).
   too_new: Projektet har sparats i en nyare version av Dygn. Uppdatera Dygn för att öppna det.
   unknown_place: Klimatorten ”%{id}” saknas. Välj en annan klimatort under Projekt och plats.
-  malformed_climate: Fel på rad %{line} i klimatfilen.
+  malformed_climate: Rad %{line} i klimatfilen har ett värde som saknas, är ogiltigt eller står i fel ordning. Rätta raden eller välj en annan klimatfil.
   climate_length: Klimatfilen innehåller %{hours} timmar. Beräkningen kräver 8 760 timmar utan skottdagen.
   no_level: Projektfilen saknar kravnivå.
   select_level: Välj kravnivå under Krav enligt BFS 2026:9.
@@ -426,6 +427,7 @@ error:
   no_air_flow: "Zonen ”%{zone}” saknar angivna luftflöden. Dygn behöver fördelningen mellan till- och frånluft för att beräkna normalt brukande."
   excess_building_gains: "I zonen ”%{zone}” överstiger fastighetselens årsmedeleffekt den totala internlasten vid normalt brukande. Kontrollera driftfallen."
   cooling_estimate: "I zonen ”%{zone}” överstiger lufttemperaturen %{limit} °C under %{hours} timmar vid normalt brukande. Energin för komfortkyla behöver uppskattas för att kraven ska kunna bedömas."
+  enter_air_flow: Ange tilluft eller frånluft under Zoner.
   select_cooling: Välj kylkälla under Installationer för att uppskatta energin.
   rule_simulation: Beräkningen för normalt brukande misslyckades.
   select_municipality: Välj kommun under Projekt och plats.
@@ -487,5 +489,5 @@ film:
   balance: Köpt energi minskar från 17,8 till 17,1 kWh/m².
   year: Årsvyn visar dygnsmedelvärden.
   month: Välj en månad för att se timvärden.
-  rules: Villans E-tal är nu 31 kWh/m². Gränsvärdet är 83 kWh/m².
+  rules: Villans E-tal är nu 30,7 kWh/m². Gränsvärdet är 82,8 kWh/m².
   theme: Byt mellan ljust och mörkt läge med månikonen.

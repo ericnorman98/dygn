@@ -21,7 +21,7 @@ use crate::flows::{ELECTRICITY, EMITTED, Flow, SUPPLIED, total};
 use crate::form::heading;
 use crate::format::{comparison, number};
 use crate::nav::Page;
-use crate::session::{Calculation, Session};
+use crate::session::{Calculation, Session, Status};
 use crate::text::{self, tr};
 use crate::theme::palette;
 
@@ -277,6 +277,16 @@ fn duration(values: impl Iterator<Item = f64>) -> Vec<f64> {
     sorted.into_iter().step_by(24).chain(lowest).collect()
 }
 
+/// Why there is no comparison with the chosen level yet. With mistakes in the input nothing is
+/// running, so there is nothing to wait for.
+fn not_compared(status: &Status) -> SharedString {
+    match status {
+        Status::Calculating | Status::Ready => tr("status.calculating"),
+        Status::Invalid(_) => tr("rule.fix_input"),
+        Status::Failed(message) => message.clone(),
+    }
+}
+
 impl ResultView {
     fn hours_page(&self, calculation: &Calculation, cx: &mut Context<Self>) -> AnyElement {
         let project = &calculation.project;
@@ -432,9 +442,8 @@ impl ResultView {
             .children(text::LEVELS.map(|level| Tab::new().label(text::level(level))));
         let page = v_flex().gap_8().child(h_flex().child(levels));
         if level != calculation.project.level {
-            return page
-                .child(label(tr("status.calculating"), cx))
-                .into_any_element();
+            let message = not_compared(&self.session.read(cx).status);
+            return page.child(label(message, cx)).into_any_element();
         }
         match &calculation.rules {
             Ok(rules) => page.child(self.rules(calculation, rules, cx)),
@@ -702,5 +711,13 @@ mod tests {
     #[test]
     fn means_keep_a_shorter_last_group() {
         assert_eq!(means(&[1.0, 3.0, 5.0], 2), [2.0, 5.0]);
+    }
+
+    #[test]
+    fn a_level_chosen_with_mistakes_in_the_input_does_not_wait_forever() {
+        assert_eq!(not_compared(&Status::Calculating), "Beräknar…");
+        let invalid = not_compared(&Status::Invalid(Vec::new()));
+        assert!(invalid.starts_with("Rätta felen"), "{invalid}");
+        assert_eq!(not_compared(&Status::Failed("Fel".into())), "Fel");
     }
 }

@@ -265,11 +265,14 @@ pub fn with_typical_use(project: &Project) -> Project {
                     id,
                     name: own.name.clone(),
                     heat_to_c: use_.heat_to_c,
+                    // The project's own limits can lie below the temperature the category is
+                    // heated to, for example at night. The room is never cooled below it.
                     cool_to_c: use_
                         .cool_to_c
                         .or(own.cool_to_c)
+                        .map(|limit| limit.max(use_.heat_to_c))
                         .filter(|_| project.plant.cooling.is_some()),
-                    air_out_above_c: own.air_out_above_c,
+                    air_out_above_c: own.air_out_above_c.map(|limit| limit.max(use_.heat_to_c)),
                     activity_electricity_w_m2: other_gains,
                     building_electricity_w_m2: own.building_electricity_w_m2,
                     people_w_m2: 0.0,

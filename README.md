@@ -56,8 +56,10 @@ visar årsvyn dygnsmedelvärden. Välj en månad för att se timvärden för en 
 ### Krav enligt BFS 2026:9
 
 Dygn jämför energiprestandatal (E-tal), genomsnittligt U-värde (Um) och specifik eleffekt (Pel)
-med gränsvärdena för vald kravnivå. Nivån sparas med projektet. Äldre projektfiler kan öppnas
-och beräknas som tidigare. Välj kravnivå under **Krav enligt BFS 2026:9** om filen saknar den.
+med gränsvärdena för vald kravnivå. Nivån sparas med projektet. Äldre projektfiler kan öppnas.
+Välj kravnivå under **Krav enligt BFS 2026:9** om filen saknar den. Dygn visar vad som behöver rättas
+om filen har drifttider över midnatt, kyla utan kylkälla, en zon utan ytor eller en elpanna eller
+fjärrvärme med verkningsgrad över 100 %.
 
 - Energibalansen och timvärdena följer projektets driftfall och effektgränser. Rapporten visar
   hur många timmar lufttemperaturen underskrider värmebörvärdet eller överskrider kylbörvärdet
@@ -69,6 +71,8 @@ och beräknas som tidigare. Välj kravnivå under **Krav enligt BFS 2026:9** om 
 - Driftfallen styr vädringen, som begränsas till 4 luftomsättningar per timme. Om kylbörvärdet
   ligger under vädringsgränsen öppnas fönstren först när kyleffekten inte räcker till. Vid samma
   temperatur används vädring först.
+- Vid normalt brukande höjs gränser för kyla och vädring som ligger under kategorins värmebörvärde
+  till värmebörvärdet, till exempel vid nattkyla.
 - När kategorin saknar ett kylbörvärde används projektets egna kylbörvärden. Om en zon utan
   kylkälla överskrider kategorins kylbörvärde vid normalt brukande visar Dygn antalet timmar och
   avvaktar med kravjämförelsen tills det finns underlag för att uppskatta komfortkylan.

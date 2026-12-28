@@ -386,3 +386,43 @@ fn at_the_same_temperature_free_cooling_still_gets_priority() {
     assert!(open.year.cooling < closed.year.cooling);
     assert!(open.simulation.zones[0].iter().all(|h| h.airing_w >= -1e-6));
 }
+
+#[test]
+fn night_cooling_below_the_typical_heating_temperature_still_gets_a_verdict() {
+    let mut project = example_house();
+    project.zones[0].category = Category::Office;
+    project.plant.cooling = Some(CoolingSource::Chiller { cop: 3.0 });
+    let night = &mut project.operating_cases[2];
+    night.heat_to_c = 18.0;
+    night.air_out_above_c = Some(20.0);
+    let id = night.id;
+    project.zones[0].schedule.push(ScheduleRule {
+        from_hour: 0,
+        to_hour: 6,
+        ..daytime(id)
+    });
+    let climate = climate();
+    assert!(calculate(&project, &climate).is_ok());
+    let typical = check(&project, &climate, LEVEL).unwrap().typical;
+    // The windows must not cool the room below what the radiators then have to restore.
+    assert!(
+        typical.simulation.zones[0]
+            .iter()
+            .all(|h| h.airing_w.abs() < 1e-6 || h.indoor_c >= 21.0 - 1e-6)
+    );
+}
+
+#[test]
+fn comfort_cooling_below_the_typical_heating_temperature_still_gets_a_verdict() {
+    let mut project = example_house();
+    project.plant.cooling = Some(CoolingSource::DistrictCooling);
+    project.operating_cases[0].heat_to_c = 19.0;
+    project.operating_cases[0].cool_to_c = Some(20.5);
+    let typical = check(&project, &climate(), LEVEL).unwrap().typical;
+    assert!(typical.year.cooling > 0.0);
+    assert!(
+        typical.simulation.zones[0]
+            .iter()
+            .all(|h| h.indoor_c >= 21.0 - 1e-6)
+    );
+}
