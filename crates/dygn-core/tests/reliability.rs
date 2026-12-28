@@ -275,3 +275,40 @@ fn an_operating_case_shared_by_two_categories_gets_independent_typical_values() 
     assert_eq!(uses[1].cool_to_c, Some(23.0));
     assert_ne!(uses[0].hot_water_w_m2, uses[1].hot_water_w_m2);
 }
+
+#[test]
+fn independent_zones_use_their_own_design_temperature_differences() {
+    let mut climate = climate();
+    climate.design_temperatures_c.as_mut().unwrap().fill(-25.0);
+    let mut house = balanced_house();
+    house.plant.heat_pump = None;
+    let mut store = house.clone();
+    store.zones[0].category = Category::Other;
+    store.zones[0].windows.clear();
+    store.zones[0].id = 2;
+    let mut mixed = house.clone();
+    mixed.zones.extend(store.zones.clone());
+    // Each separate building has a circulation loop. Keep both in the combined calculation.
+    mixed.plant.circulation_loss_w += store.plant.circulation_loss_w;
+    let watts =
+        |p: &Project| check(p, &climate, LEVEL).unwrap().electric_power.value * p.floor_area_m2();
+    assert!((watts(&mixed) - watts(&house) - watts(&store)).abs() < 1e-6);
+}
+
+#[test]
+fn an_exhaust_air_pump_without_a_source_must_leave_the_load_to_the_boiler() {
+    use dygn_core::systems::{ExhaustAir, run_heat_pump};
+
+    let mut pump = example_house().plant.heat_pump.unwrap();
+    pump.source = HeatSource::ExhaustAir { coldest_c: 1.0 };
+    // A very low part-load COP can hit the model's lower bound of 1.
+    pump.rated_cop = 1.1;
+    let loads = run_heat_pump(
+        &pump,
+        -25.0,
+        ExhaustAir::default(),
+        (500.0, 60.0),
+        (1000.0, 55.0),
+    );
+    assert_eq!(loads, (0.0, 0.0, 0.0));
+}
