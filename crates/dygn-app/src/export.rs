@@ -8,7 +8,7 @@ use dygn_core::results::{Balance, MONTH_DAYS};
 
 use crate::charts::axis;
 use crate::flows::{ELECTRICITY, EMITTED, Flow, SUPPLIED, total};
-use crate::format::number;
+use crate::format::{comparison, number};
 use crate::results::SMALLEST_SHOWN_KWH;
 use crate::session::Calculation;
 use crate::text::{self, tr};
@@ -150,10 +150,11 @@ fn rules(calculation: &Calculation) -> String {
         Err(error) => return format!("<p>{}</p>", escape(&text::compliance_error(error))),
     };
     let line = |key: &str, r: &Requirement, unit: &str, decimals: usize| {
+        let (actual, limit) = comparison(r, decimals);
         vec![
             tr(&format!("rule.{key}")).to_string(),
-            format!("{} {unit}", number(r.value, decimals)),
-            format!("{} {unit}", number(r.limit, decimals)),
+            format!("{actual} {unit}"),
+            format!("{limit} {unit}"),
             tr(if r.is_met() {
                 "rule.met"
             } else {
@@ -170,9 +171,9 @@ fn rules(calculation: &Calculation) -> String {
             "table.verdict",
         ],
         [
-            line("energy_performance", &rules.energy_performance, "kWh/m²", 0),
-            line("mean_u", &rules.mean_u, "W/m²K", 2),
-            line("electric_power", &rules.electric_power, "W/m²", 1),
+            line("energy_performance", &rules.energy_performance, "kWh/m²", 2),
+            line("mean_u", &rules.mean_u, "W/m²K", 3),
+            line("electric_power", &rules.electric_power, "W/m²", 2),
         ],
     );
     let fact = |key: &str, value: String| vec![tr(&format!("rule.{key}")).to_string(), value];

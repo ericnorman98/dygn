@@ -9,7 +9,7 @@ use gpui_kit::{
 };
 
 use crate::fields::label;
-use crate::format::number;
+use crate::format::{comparison, number};
 use crate::lists::Open;
 use crate::nav::Page;
 use crate::results::{gauge, verdict};
@@ -35,6 +35,7 @@ fn requirement(
     decimals: usize,
     cx: &App,
 ) -> impl IntoElement {
+    let (actual, limit) = comparison(value, decimals);
     v_flex()
         .gap_2()
         .child(label(tr(&format!("rule.{key}")), cx))
@@ -51,12 +52,9 @@ fn requirement(
                                 .text_size(px(22.0))
                                 .line_height(px(24.0))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child(number(value.value, decimals)),
+                                .child(actual),
                         )
-                        .child(label(
-                            format!("/ {} {unit}", number(value.limit, decimals)).into(),
-                            cx,
-                        )),
+                        .child(label(format!("/ {limit} {unit}").into(), cx)),
                 )
                 .child(div().text_size(px(12.0)).child(verdict(value.is_met(), cx))),
         )
@@ -118,7 +116,7 @@ fn figures(calculation: &Calculation, cx: &App) -> AnyElement {
                 "energy_performance",
                 &rules.energy_performance,
                 "kWh/m²",
-                0,
+                1,
                 cx,
             ))
             .child(requirement("mean_u", &rules.mean_u, "W/m²K", 2, cx))

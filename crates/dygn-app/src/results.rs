@@ -19,7 +19,7 @@ use crate::charts::{Curve, curves, legend_entry, months};
 use crate::fields::label;
 use crate::flows::{ELECTRICITY, EMITTED, Flow, SUPPLIED, total};
 use crate::form::heading;
-use crate::format::number;
+use crate::format::{comparison, number};
 use crate::nav::Page;
 use crate::session::{Calculation, Session};
 use crate::text::{self, tr};
@@ -451,6 +451,7 @@ impl ResultView {
         let p = palette(cx);
         let project = &calculation.project;
         let requirement = |key: &str, requirement: &Requirement, unit: &str, decimals: usize| {
+            let (actual, limit) = comparison(requirement, decimals);
             v_flex()
                 .flex_1()
                 .min_w(px(0.0))
@@ -473,7 +474,7 @@ impl ResultView {
                                 .text_size(px(26.0))
                                 .line_height(px(28.0))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child(number(requirement.value, decimals)),
+                                .child(actual),
                         )
                         .child(label(unit.to_owned().into(), cx)),
                 )
@@ -486,7 +487,7 @@ impl ResultView {
                         .child(div().text_color(p.quiet).child(format!(
                             "{} {}",
                             tr("rule.at_most"),
-                            number(requirement.limit, decimals)
+                            limit
                         ))),
                 )
         };
@@ -560,7 +561,7 @@ impl ResultView {
                         "energy_performance",
                         &rules.energy_performance,
                         "kWh/m²",
-                        0,
+                        1,
                     ))
                     .child(requirement("mean_u", &rules.mean_u, "W/m²K", 2))
                     .child(requirement(
