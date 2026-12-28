@@ -3,6 +3,7 @@
 use thiserror::Error;
 
 use crate::HOURS_PER_YEAR;
+use crate::validate;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Weather {
@@ -139,13 +140,15 @@ impl Climate {
                 global_horizontal_w_m2,
                 direct_normal_w_m2,
             ] = numbers(line, &cells)?;
-            hours.push(Weather {
+            let hour = Weather {
                 temperature_c,
                 wind_speed_m_s,
                 wind_direction_deg,
                 global_horizontal_w_m2,
                 direct_normal_w_m2,
-            });
+            };
+            validate::weather(&hour).map_err(|why| malformed(line, why))?;
+            hours.push(hour);
         }
         Self {
             name,
@@ -174,22 +177,39 @@ impl Climate {
         if cells[0] != "LOCATION" {
             return Err(malformed(line, "expected LOCATION"));
         }
+        let rows = lines.skip(HEADER_LINES - 1);
+        let count = rows.clone().count();
+        let calendar = validate::epw_calendar(count).ok_or(ClimateError::WrongLength(count))?;
         let mut ending = Vec::with_capacity(HOURS_PER_YEAR);
-        for (line, row) in lines.skip(HEADER_LINES - 1) {
+        let mut minute = None;
+        for ((line, row), (month, day, hour)) in rows.zip(calendar) {
             let cells: Vec<&str> = row.split(',').collect();
             if cells.len() < 22 {
                 return Err(malformed(line, "the row is too short"));
             }
-            if (cells[1].trim(), cells[2].trim()) == ("2", "29") {
+            let [m, d, h, min] = numbers(line, &cells[1..5])?;
+            // Hourly files use either 0 or 60 for the end of the hour.
+            if [m, d, h] != [month as f64, day as f64, hour as f64]
+                || !matches!(min, 0.0 | 60.0)
+                || min != *minute.get_or_insert(min)
+            {
+                return Err(malformed(
+                    line,
+                    format!("expected month {month}, day {day}, hour {hour} in hourly data"),
+                ));
+            }
+            if (month, day) == (2, 29) {
                 continue;
             }
-            ending.push(Weather {
+            let weather = Weather {
                 temperature_c: number(line, cells[6])?,
                 global_horizontal_w_m2: number(line, cells[13])?,
                 direct_normal_w_m2: number(line, cells[14])?,
                 wind_direction_deg: number(line, cells[20])?,
                 wind_speed_m_s: number(line, cells[21])?,
-            });
+            };
+            validate::weather(&weather).map_err(|why| malformed(line, why))?;
+            ending.push(weather);
         }
         let hours = (0..ending.len())
             .map(|h| {
@@ -217,6 +237,7 @@ impl Climate {
     }
 
     fn checked(self) -> Result<Self, ClimateError> {
+        validate::climate_site(&self).map_err(|why| malformed(0, why))?;
         if self.hours.len() == HOURS_PER_YEAR {
             Ok(self)
         } else {
@@ -271,7 +292,7 @@ mod tests {
         let mut text = String::from("LOCATION,Test,-,SWE,Src,1,57.7,12.0,1.0,5\n");
         text.push_str(&"HEADER\n".repeat(7));
         let mut h = 0;
-        for (month, days) in crate::results::MONTH_DAYS.into_iter().enumerate() {
+        for (month, days) in crate::MONTH_DAYS.into_iter().enumerate() {
             for day in 1..=days {
                 for hour in 1..=24 {
                     if h == rows {
@@ -280,7 +301,7 @@ mod tests {
                     let global = if h == 12 { 100 } else { 0 };
                     text.push_str(&format!(
                         "2020,{},{day},{hour},60,x,{}.0,0,80,0,0,0,0,{global},0,0,0,0,0,0,180,3.0\n",
-                        month + 1,h%24
+                        month + 1, h % 24
                     ));
                     h += 1;
                 }

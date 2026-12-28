@@ -48,6 +48,10 @@ pub enum SimulationError {
     InvalidProject(Vec<Finding>),
     #[error("the climate has {0} hours, a year has {HOURS_PER_YEAR}")]
     IncompleteClimate(usize),
+    #[error("invalid climate: {0}")]
+    InvalidClimate(&'static str),
+    #[error("weather at hour {hour}: {problem}")]
+    InvalidWeather { hour: usize, problem: &'static str },
 }
 
 /// One zone during one hour. Every power is a mean over the hour, in watts.
@@ -664,6 +668,11 @@ pub fn simulate(project: &Project, climate: &Climate) -> Result<Simulation, Simu
     }
     if climate.hours.len() != HOURS_PER_YEAR {
         return Err(SimulationError::IncompleteClimate(climate.hours.len()));
+    }
+    crate::validate::climate_site(climate).map_err(SimulationError::InvalidClimate)?;
+    for (hour, weather) in climate.hours.iter().enumerate() {
+        crate::validate::weather(weather)
+            .map_err(|problem| SimulationError::InvalidWeather { hour, problem })?;
     }
     let swing = YearlySwing::fit(climate.hours.iter().map(|h| h.temperature_c));
     let useful_circulation_w =

@@ -19,4 +19,5 @@ pub mod validate;
 
 /// Hours in the typical year, which never has a leap day.
 pub const HOURS_PER_YEAR: usize = 8760;
+pub const MONTH_DAYS: [usize; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 pub const SECONDS_PER_HOUR: f64 = 3600.0;

@@ -5,7 +5,7 @@ use crate::model::{CoolingSource, EnergyCarrier, Project};
 use crate::simulate::{Simulation, SimulationError, ZoneHour, simulate};
 use crate::systems::{PlantHour, run_plant};
 
-pub const MONTH_DAYS: [usize; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+pub use crate::MONTH_DAYS;
 
 /// Energy during a month or a year, in kWh.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

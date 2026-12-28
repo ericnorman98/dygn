@@ -1,8 +1,70 @@
 //! Checks a project before it is calculated. Past this point the engine relies on its values.
 
+use crate::climate::{Climate, Weather};
 use crate::compliance::Envelope;
 use crate::model::{CoolingSource, EnergyCarrier, Exposure, HeatSource, Id, Project, Zone};
 use crate::solar::Orientation;
+use crate::{HOURS_PER_YEAR, MONTH_DAYS};
+
+/// EPW dates can come from different reference years, but they must form one local calendar.
+pub(crate) fn epw_calendar(rows: usize) -> Option<impl Iterator<Item = (usize, usize, usize)>> {
+    let mut months = MONTH_DAYS;
+    if rows == HOURS_PER_YEAR + 24 {
+        months[1] = 29;
+    } else if rows != HOURS_PER_YEAR {
+        return None;
+    }
+    Some(months.into_iter().enumerate().flat_map(|(month, days)| {
+        (1..=days).flat_map(move |day| (1..=24).map(move |hour| (month + 1, day, hour)))
+    }))
+}
+
+/// EPW data dictionary. Numeric missing codes (99.9, 999, 9999) are not observations.
+/// Check the raw row before averaging radiation, and also cover direct callers of simulate.
+pub(crate) fn weather(hour: &Weather) -> Result<(), &'static str> {
+    for (valid, problem) in [
+        (
+            (-70.0..=70.0).contains(&hour.temperature_c),
+            "invalid dry bulb temperature",
+        ),
+        (
+            (0.0..=40.0).contains(&hour.wind_speed_m_s),
+            "invalid wind speed",
+        ),
+        (
+            (0.0..=360.0).contains(&hour.wind_direction_deg),
+            "invalid wind direction",
+        ),
+        (
+            (0.0..9999.0).contains(&hour.global_horizontal_w_m2),
+            "invalid global radiation",
+        ),
+        (
+            (0.0..9999.0).contains(&hour.direct_normal_w_m2),
+            "invalid direct radiation",
+        ),
+    ] {
+        if !valid {
+            return Err(problem);
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn climate_site(climate: &Climate) -> Result<(), &'static str> {
+    if !(-90.0..=90.0).contains(&climate.latitude_deg)
+        || !(-180.0..=180.0).contains(&climate.longitude_deg)
+        || !(-12.0..=14.0).contains(&climate.utc_offset_h)
+    {
+        return Err("invalid location or UTC offset");
+    }
+    if let Some(design) = &climate.design_temperatures_c
+        && (!design.is_sorted() || design.iter().any(|t| !(-70.0..20.0).contains(t)))
+    {
+        return Err("invalid winter design temperatures");
+    }
+    Ok(())
+}
 
 /// Where a problem is, so that the interface can take the user there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
