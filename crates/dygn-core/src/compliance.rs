@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::climate::Climate;
+use crate::climate::{Climate, DesignWinter};
 use crate::conduction::u_value;
 use crate::ground::GroundFloor;
 pub use crate::model::Level;
@@ -54,6 +54,8 @@ pub struct Compliance {
     pub geographic_factor: f64,
     pub time_constant_h: f64,
     pub design_temperature_c: f64,
+    /// Where Boverket gives that temperature for.
+    pub design_place: &'static str,
     /// The year with typical use, for the report.
     pub typical: Results,
 }
@@ -64,8 +66,8 @@ pub enum ComplianceError {
     NoLevel,
     #[error("no geographic factor for the municipality \"{0}\"")]
     UnknownMunicipality(String),
-    #[error("the climate file has no design temperature")]
-    NoDesignTemperature,
+    #[error("the weather is not from Sweden")]
+    ForeignClimate,
     #[error("the conditioned area is below 50 m²")]
     BelowMinimumArea,
     #[error("no design air flow for zone {0}")]
@@ -490,18 +492,31 @@ fn electric_power_w(typical: &Project, design_c: f64) -> f64 {
     electricity_w
 }
 
-/// Compares the building with the rules. Needs a design temperature and a known municipality.
+/// Compares the building with the rules, at the design winter of its municipality.
 pub fn check(
     project: &Project,
     climate: &Climate,
     level: impl Into<Option<Level>>,
 ) -> Result<Compliance, ComplianceError> {
+    let municipality = &project.site.municipality;
+    let winter = DesignWinter::of(municipality)
+        .ok_or_else(|| ComplianceError::UnknownMunicipality(municipality.clone()))?;
+    check_in_winter(project, climate, &winter, level)
+}
+
+/// As `check`, in another winter than that of the municipality.
+pub fn check_in_winter(
+    project: &Project,
+    climate: &Climate,
+    winter: &DesignWinter,
+    level: impl Into<Option<Level>>,
+) -> Result<Compliance, ComplianceError> {
     let level = crate::validate::for_compliance(project, level.into())?;
     let factor = geographic_factor(&project.site.municipality)
         .ok_or_else(|| ComplianceError::UnknownMunicipality(project.site.municipality.clone()))?;
-    let design = climate
-        .design_temperatures_c
-        .ok_or(ComplianceError::NoDesignTemperature)?;
+    if !climate.is_in_sweden() {
+        return Err(ComplianceError::ForeignClimate);
+    }
 
     let typical_project = with_typical_use(project);
     let typical = calculate(&typical_project, climate)?;
@@ -535,10 +550,7 @@ pub fn check(
     let envelope = Envelope::of(project, &project.zones);
     let loss_w_k = envelope.loss_w_k + air_loss_w_k(&typical_project);
     let time_constant_h = effective_capacity_wh_k(project) / loss_w_k;
-    let days = (time_constant_h / 24.0)
-        .round()
-        .clamp(1.0, design.len() as f64) as usize;
-    let design_temperature_c = design[days - 1];
+    let design_temperature_c = winter.temperature_c(time_constant_h);
 
     Ok(Compliance {
         energy_performance: Requirement {
@@ -559,6 +571,7 @@ pub fn check(
         geographic_factor: factor,
         time_constant_h,
         design_temperature_c,
+        design_place: winter.place,
         typical,
     })
 }
@@ -660,12 +673,13 @@ mod tests {
     fn says_what_is_missing_instead_of_guessing() {
         let mut project = example_house();
         let foreign = Climate {
-            design_temperatures_c: None,
+            latitude_deg: 39.8,
+            longitude_deg: -104.7,
             ..climate()
         };
         assert!(matches!(
             check(&project, &foreign, Level::Existing),
-            Err(ComplianceError::NoDesignTemperature)
+            Err(ComplianceError::ForeignClimate)
         ));
         project.site.municipality = "Atlantis".to_owned();
         assert!(matches!(

@@ -46,7 +46,7 @@ impl Client {
         }
     }
 
-    fn get(&self, url: &str) -> Result<String> {
+    pub fn get(&self, url: &str) -> Result<String> {
         self.agent
             .get(url)
             .call()
@@ -58,10 +58,10 @@ impl Client {
             .with_context(|| format!("read {url}"))
     }
 
-    pub fn observations(&self, place: &Place, kind: Observation) -> Result<Series> {
+    pub fn observations(&self, station: u32, kind: Observation) -> Result<Series> {
         let url = format!(
             "https://opendata-download-metobs.smhi.se/api/version/1.0/parameter/{}/station/{}/period/corrected-archive/data.csv",
-            kind as u32, place.station
+            kind as u32, station
         );
         parse_observations(&self.get(&url)?).with_context(|| format!("parse {url}"))
     }

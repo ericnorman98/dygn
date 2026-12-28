@@ -596,10 +596,7 @@ impl ResultView {
                             project.site.municipality
                         ),
                     ))
-                    .child(fact(
-                        "design_temperature",
-                        format!("{} °C", number(rules.design_temperature_c, 1)),
-                    ))
+                    .child(fact("design_temperature", text::design_temperature(rules)))
                     .child(fact(
                         "time_constant",
                         format!("{} h", number(rules.time_constant_h, 0)),

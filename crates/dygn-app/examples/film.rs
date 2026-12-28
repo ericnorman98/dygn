@@ -78,7 +78,7 @@ mod film {
     pub fn demo(film: &mut Film) -> Result<()> {
         film.say("film.house");
         film.wait(1.6)?;
-        film.click(&tr("field.climate"), Role::ComboBox)?;
+        film.click(&tr("field.municipality"), Role::ComboBox)?;
         film.say("film.climate");
         film.wait(2.2)?;
         film.press("escape")?;

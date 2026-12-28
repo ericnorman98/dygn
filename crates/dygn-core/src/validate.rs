@@ -77,11 +77,6 @@ pub(crate) fn climate_site(climate: &Climate) -> Result<(), &'static str> {
     {
         return Err("invalid location or UTC offset");
     }
-    if let Some(design) = &climate.design_temperatures_c
-        && (!design.is_sorted() || design.iter().any(|t| !(-70.0..20.0).contains(t)))
-    {
-        return Err("invalid winter design temperatures");
-    }
     Ok(())
 }
 

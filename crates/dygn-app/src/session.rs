@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use dygn_core::climate::Climate;
+use dygn_core::climate::{Climate, LibraryPlace};
 use dygn_core::compliance::{Compliance, ComplianceError, Level, check};
 use dygn_core::file::{self, FileError};
 use dygn_core::library::example_house;
@@ -139,6 +139,14 @@ impl Session {
     ) -> bool {
         let mut changed = self.project.clone();
         change(&mut changed);
+        // The weather follows the building to its municipality. A file of the engineer's own stays.
+        let site = &mut changed.site;
+        if site.municipality != self.project.site.municipality
+            && let ClimateChoice::Library(id) = &mut site.climate
+            && let Some(place) = LibraryPlace::nearest_to(&site.municipality)
+        {
+            place.id.clone_into(id);
+        }
         if changed == self.project {
             return false;
         }

@@ -1,7 +1,7 @@
 //! What the installations need to buy to deliver the heat, cooling and electricity of each hour.
 
 use crate::airflow::air_density_kg_m3;
-use crate::climate::Climate;
+use crate::climate::{Climate, DesignWinter};
 use crate::model::{
     CoolingSource, EnergyCarrier, HeatPump, HeatSource, Plant, Project, SolarCollector,
 };
@@ -203,8 +203,7 @@ impl Tank {
 
 pub fn run_plant(project: &Project, climate: &Climate, simulation: &Simulation) -> Vec<PlantHour> {
     let plant = &project.plant;
-    let coldest_c = climate
-        .design_temperatures_c
+    let coldest_c = DesignWinter::of(&project.site.municipality)
         .map_or_else(
             || {
                 climate
@@ -213,7 +212,7 @@ pub fn run_plant(project: &Project, climate: &Climate, simulation: &Simulation) 
                     .map(|h| h.temperature_c)
                     .fold(f64::INFINITY, f64::min)
             },
-            |d| d[0],
+            |winter| winter.temperatures_c[0],
         )
         .min(10.0);
     let mut tank = plant.solar_collector.map(|collector| Tank {

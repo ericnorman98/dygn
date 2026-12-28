@@ -7,7 +7,8 @@
 
 use std::time::Duration;
 
-use dygn_app::{List, MainWindow, Page, Status, init};
+use dygn_app::{List, MainWindow, Page, Session, Status, init};
+use dygn_core::model::ClimateChoice;
 use gpui_kit::base::Root;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
@@ -393,4 +394,38 @@ fn a_file_without_a_level_opens_without_borrowing_a_verdict(cx: &mut TestAppCont
     opened.settle(cx);
     assert!(!has_verdict(cx));
     assert!(!session.read_with(cx, |s, _| s.has_unsaved_changes()));
+}
+
+#[gpui_kit::test]
+fn the_weather_follows_the_building_to_its_municipality(cx: &mut TestAppContext) {
+    let opened = open(cx);
+    let session = opened.view.read_with(cx, |view, _| view.session().clone());
+    let site = |cx: &mut TestAppContext| {
+        let site = session.read_with(cx, |session, _| session.project().site.clone());
+        (site.municipality, site.climate)
+    };
+    let library = |id: &str| ClimateChoice::Library(id.to_owned());
+    let at_first = site(cx);
+    let move_to = |name: &str, cx: &mut TestAppContext| {
+        let name = name.to_owned();
+        session.update(cx, |session, cx| {
+            session.edit_layout(|project| project.site.municipality = name, cx);
+        });
+    };
+    move_to("Köping", cx);
+    assert_eq!(site(cx), ("Köping".to_owned(), library("koping")));
+    session.update(cx, Session::undo);
+    assert_eq!(site(cx), at_first);
+
+    // The engineer's own choices stay: another town, and a weather file.
+    session.update(cx, |session, cx| {
+        session.edit_field("climate", |p| p.site.climate = library("uppsala"), cx);
+    });
+    assert_eq!(site(cx).1, library("uppsala"));
+    let file = ClimateChoice::File("normalår.epw".to_owned());
+    session.update(cx, |session, cx| {
+        session.edit_field("climate", |p| p.site.climate = file.clone(), cx);
+    });
+    move_to("Sala", cx);
+    assert_eq!(site(cx), ("Sala".to_owned(), file));
 }

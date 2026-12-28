@@ -112,14 +112,18 @@ fn project(b: &mut Builder) {
             .unwrap_or(path.as_ref());
         climates.push((name.to_string_lossy().into_owned().into(), file.clone()));
     }
-    let places = municipalities()
-        .map(|(name, _)| (name.into(), name.to_owned()))
-        .collect();
+    let places = Options {
+        // The weather town follows, and its field has to show that.
+        rebuilds: true,
+        ..plain(
+            municipalities()
+                .map(|(name, _)| (name.into(), name.to_owned()))
+                .collect(),
+        )
+    };
     let cells = vec![
+        b.choice("municipality", places, |p| Some(&mut p.site.municipality)),
         b.choice("climate", plain(climates), |p| Some(&mut p.site.climate)),
-        b.choice("municipality", plain(places), |p| {
-            Some(&mut p.site.municipality)
-        }),
         b.number("wind_share", "%", PERCENT, |p| Some(&mut p.site.wind_share)),
         b.number("ground_reflectance", "%", PERCENT, |p| {
             Some(&mut p.site.ground_reflectance)

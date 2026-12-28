@@ -55,7 +55,7 @@ section:
   solar_collector: Solfångare
   solar_cells: Solceller
 hint:
-  site: 100 % motsvarar vindhastigheten vid väderstationen. Välj en egen klimatfil (EPW) under Redigera.
+  site: När du väljer kommun väljs närmaste klimatort. Du kan byta den, eller välja en egen klimatfil (EPW) under Redigera. Vindhastigheten 100 % motsvarar vinden vid väderstationen.
   operating_case: Fönstren öppnas när det är varmare än vädringsgränsen inne och kallare än gränsen ute. Högst 4 luftomsättningar per timme.
   layers: Ange skikten utifrån och in. Ersätt vid behov bibliotekets materialdata med värden från produktbladet.
   shading: Solskyddet fälls ned när båda gränsvärdena överskrids.
@@ -422,7 +422,7 @@ error:
   no_level: Projektfilen saknar kravnivå.
   select_level: Välj kravnivå under Krav enligt BFS 2026:9.
   unknown_municipality: Geografisk justeringsfaktor saknas för ”%{name}”.
-  no_design_temperature: Klimatfilen saknar dimensionerande vinterutetemperatur.
+  foreign_climate: Klimatfilen gäller en plats utanför Sverige.
   below_minimum_area: BFS 2026:9 gäller inte för byggnader med Atemp under 50 m².
   no_air_flow: "Zonen ”%{zone}” saknar angivna luftflöden. Dygn behöver fördelningen mellan till- och frånluft för att beräkna normalt brukande."
   excess_building_gains: "I zonen ”%{zone}” överstiger fastighetselens årsmedeleffekt den totala internlasten vid normalt brukande. Kontrollera driftfallen."
@@ -431,7 +431,7 @@ error:
   select_cooling: Välj kylkälla under Installationer för att uppskatta energin.
   rule_simulation: Beräkningen för normalt brukande misslyckades.
   select_municipality: Välj kommun under Projekt och plats.
-  select_place: Välj en inbyggd klimatort för att kontrollera kraven.
+  select_place: Välj en klimatort under Projekt och plats, eller en klimatfil för ett svenskt normalår, för att kontrollera kraven.
   simulation: Beräkningen misslyckades. Kontrollera projektets indata.
   dialog: "Kunde inte öppna fildialogen. %{cause}"
   window: Kunde inte öppna programfönstret.
@@ -481,7 +481,7 @@ export:
   hot_water: Varmvatten, W
 film:
   house: En villa på 160 m² i Göteborg.
-  climate: Välj bland 16 klimatorter eller läs in en EPW-fil.
+  climate: Välj kommun, så väljs närmaste klimatort.
   wall: Ytterväggen har fyra skikt.
   insulation: Öka det yttre isolerskiktet från 50 till 200 mm.
   u_value: Väggens U-värde sjunker från 0,144 till 0,090 W/m²K.

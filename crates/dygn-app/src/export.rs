@@ -2,6 +2,7 @@
 
 use std::fmt::Write as _;
 
+use dygn_core::climate::DesignWinter;
 use dygn_core::compliance::{Envelope, Requirement, weighting_factor};
 use dygn_core::model::Project;
 use dygn_core::results::{Balance, MONTH_DAYS};
@@ -182,10 +183,7 @@ fn rules(calculation: &Calculation) -> String {
         [
             fact("fossil_combustion", text::fossil_combustion(rules).into()),
             fact("geographic_factor", number(rules.geographic_factor, 1)),
-            fact(
-                "design_temperature",
-                format!("{} °C", number(rules.design_temperature_c, 1)),
-            ),
+            fact("design_temperature", text::design_temperature(rules)),
             fact(
                 "time_constant",
                 format!("{} h", number(rules.time_constant_h, 0)),
@@ -418,13 +416,14 @@ pub fn report(calculation: &Calculation, date: &str) -> String {
             + &flow_table(ELECTRICITY, calculation, false),
         heading("report.envelope") + &envelope(project),
         format!(
-            "<footer><p>{}</p><p><strong>{}</strong> {}</p></footer>",
+            "<footer><p>{}</p><p><strong>{}</strong> {}. {}</p></footer>",
             escape(&rust_i18n::t!(
                 "report.made_with",
                 version = env!("CARGO_PKG_VERSION"),
             )),
             escape(&tr("report.climate_source")),
-            escape(&calculation.climate.source)
+            escape(&calculation.climate.source),
+            DesignWinter::SOURCE,
         ),
     ];
     let body: String = sections
@@ -531,11 +530,11 @@ mod tests {
     }
 
     #[test]
-    fn the_report_explains_missing_climate_data_without_menu_instructions() {
+    fn the_report_explains_foreign_weather_without_menu_instructions() {
         let mut calculation = calculated(&example_house());
-        calculation.rules = Err(ComplianceError::NoDesignTemperature);
+        calculation.rules = Err(ComplianceError::ForeignClimate);
         let section = rules(&calculation);
-        assert!(section.contains(tr("error.no_design_temperature").as_ref()));
+        assert!(section.contains(tr("error.foreign_climate").as_ref()));
         assert!(!section.contains(tr("error.select_place").as_ref()));
     }
 

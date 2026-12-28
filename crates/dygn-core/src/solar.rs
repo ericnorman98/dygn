@@ -159,7 +159,6 @@ mod tests {
             latitude_deg,
             longitude_deg: 15.0,
             utc_offset_h: 1.0,
-            design_temperatures_c: None,
             hours: Vec::new(),
         }
     }

@@ -1,11 +1,12 @@
-//! Typical-year climate: the built-in Swedish library and EnergyPlus weather files (EPW).
+//! Typical-year climate, from the built-in Swedish library or EnergyPlus weather files (EPW), and the
+//! design winter temperatures of every municipality.
 
 use thiserror::Error;
 
 use crate::HOURS_PER_YEAR;
 use crate::validate;
 
-/// Boverket and SMHI's open DVUT data, matched by town name, independent of the typical year.
+/// Boverket and SMHI's open data, one place for each municipality: `climate-builder design`.
 /// https://www.boverket.se/sv/om-boverket/oppna-data/dvut-1991-2020/
 const DVUT: &str = include_str!("../data/dvut.csv");
 const DESIGN_DAYS: usize = 30;
@@ -27,8 +28,6 @@ pub struct Climate {
     pub latitude_deg: f64,
     pub longitude_deg: f64,
     pub utc_offset_h: f64,
-    /// Design winter temperature for a mean over 1-30 days. Weather files from elsewhere lack it.
-    pub design_temperatures_c: Option<[f64; DESIGN_DAYS]>,
     pub hours: Vec<Weather>,
 }
 
@@ -50,7 +49,7 @@ pub struct LibraryPlace {
 
 macro_rules! library {
     ($($id:literal => $name:literal),* $(,)?) => {
-        /// The built-in places, from south to north.
+        /// The built-in places in alphabetical order.
         pub const LIBRARY: &[LibraryPlace] = &[$(LibraryPlace {
             id: $id,
             name: $name,
@@ -60,22 +59,32 @@ macro_rules! library {
 }
 
 library! {
-    "malmo" => "Malmö",
-    "kalmar" => "Kalmar",
-    "vaxjo" => "Växjö",
-    "visby" => "Visby",
-    "goteborg" => "Göteborg",
-    "jonkoping" => "Jönköping",
-    "norrkoping" => "Norrköping",
-    "orebro" => "Örebro",
-    "stockholm" => "Stockholm",
-    "karlstad" => "Karlstad",
-    "uppsala" => "Uppsala",
+    "arboga" => "Arboga",
     "borlange" => "Borlänge",
-    "sundsvall" => "Sundsvall",
-    "ostersund" => "Östersund",
-    "umea" => "Umeå",
+    "fagersta" => "Fagersta",
+    "goteborg" => "Göteborg",
+    "hallstahammar" => "Hallstahammar",
+    "jonkoping" => "Jönköping",
+    "kalmar" => "Kalmar",
+    "karlstad" => "Karlstad",
     "kiruna" => "Kiruna",
+    "kungsor" => "Kungsör",
+    "koping" => "Köping",
+    "malmo" => "Malmö",
+    "norberg" => "Norberg",
+    "norrkoping" => "Norrköping",
+    "sala" => "Sala",
+    "skinnskatteberg" => "Skinnskatteberg",
+    "stockholm" => "Stockholm",
+    "sundsvall" => "Sundsvall",
+    "surahammar" => "Surahammar",
+    "umea" => "Umeå",
+    "uppsala" => "Uppsala",
+    "visby" => "Visby",
+    "vasteras" => "Västerås",
+    "vaxjo" => "Växjö",
+    "orebro" => "Örebro",
+    "ostersund" => "Östersund",
 }
 
 fn malformed(line: usize, problem: impl Into<String>) -> ClimateError {
@@ -103,26 +112,72 @@ fn numbers<const N: usize>(line: usize, cells: &[&str]) -> Result<[f64; N], Clim
     Ok(values)
 }
 
-fn design_temperatures(name: &str) -> Result<(&'static str, [f64; DESIGN_DAYS]), ClimateError> {
-    let mut lines = DVUT.lines().enumerate();
-    let source = lines
-        .next()
-        .and_then(|(_, s)| s.strip_prefix("source;"))
-        .ok_or_else(|| malformed(0, "missing DVUT source"))?;
-    let mut rows = lines.skip(1).filter_map(|(line, row)| {
-        let (place, values) = row.split_once(';')?;
-        (place == name).then_some((line, values))
-    });
-    let (line, values) = rows
-        .next()
-        .ok_or_else(|| malformed(0, format!("no DVUT for {name}")))?;
-    if let Some((duplicate, _)) = rows.next() {
-        return Err(malformed(duplicate, format!("duplicate DVUT for {name}")));
+/// The winter that heating is designed for in a municipality.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DesignWinter {
+    /// The place in the municipality that the temperatures belong to.
+    pub place: &'static str,
+    /// The lowest mean temperature expected over 1-30 days.
+    pub temperatures_c: [f64; DESIGN_DAYS],
+    pub latitude_deg: f64,
+    pub longitude_deg: f64,
+}
+
+impl DesignWinter {
+    pub const SOURCE: &str = "DVUT 1991–2020 från Boverket och SMHI";
+
+    pub fn of(municipality: &str) -> Option<Self> {
+        let (line, row) = DVUT.lines().enumerate().skip(2).find(|(_, row)| {
+            row.split_once(';')
+                .is_some_and(|(name, _)| name == municipality)
+        })?;
+        let mut cells = row.split(';').skip(1);
+        let place = cells.next()?;
+        let [latitude_deg] = numbers(line, &[cells.next()?]).ok()?;
+        let [longitude_deg] = numbers(line, &[cells.next()?]).ok()?;
+        Some(Self {
+            place,
+            temperatures_c: numbers(line, &cells.collect::<Vec<_>>()).ok()?,
+            latitude_deg,
+            longitude_deg,
+        })
     }
-    Ok((
-        source,
-        numbers(line, &values.split(';').collect::<Vec<_>>())?,
-    ))
+
+    /// The temperature for a building that keeps its heat for this long: the more days, the milder.
+    pub fn temperature_c(&self, time_constant_h: f64) -> f64 {
+        let days = (time_constant_h / 24.0)
+            .round()
+            .clamp(1.0, DESIGN_DAYS as f64) as usize;
+        self.temperatures_c[days - 1]
+    }
+}
+
+impl LibraryPlace {
+    /// The place whose weather lies nearest to a municipality.
+    pub fn nearest_to(municipality: &str) -> Option<&'static Self> {
+        let winter = DesignWinter::of(municipality)?;
+        let distance = |place: &Self| {
+            let [latitude_deg, longitude_deg] = place.position()?;
+            let north = latitude_deg - winter.latitude_deg;
+            let east =
+                (longitude_deg - winter.longitude_deg) * winter.latitude_deg.to_radians().cos();
+            Some(north.hypot(east))
+        };
+        LIBRARY
+            .iter()
+            .filter_map(|place| Some((place, distance(place)?)))
+            .min_by(|(_, a), (_, b)| a.total_cmp(b))
+            .map(|(place, _)| place)
+    }
+
+    fn position(&self) -> Option<[f64; 2]> {
+        let mut lines = self.csv.lines().skip(1);
+        let mut value = |key: &str| {
+            let text = lines.next()?.strip_prefix(key)?.strip_prefix(';')?;
+            text.parse().ok()
+        };
+        Some([value("latitude_deg")?, value("longitude_deg")?])
+    }
 }
 
 impl Climate {
@@ -153,7 +208,6 @@ impl Climate {
         let [longitude_deg] = numbers(line, &cells)?;
         let source = header("source")?.1.concat();
         header("chosen_years")?;
-        let (design_source, design) = design_temperatures(&name)?;
         header("temperature_c")?;
 
         let mut hours = Vec::with_capacity(HOURS_PER_YEAR);
@@ -178,11 +232,10 @@ impl Climate {
         }
         Self {
             name,
-            source: format!("{source}. {design_source}"),
+            source,
             latitude_deg,
             longitude_deg,
             utc_offset_h: 1.0,
-            design_temperatures_c: Some(design),
             hours,
         }
         .checked()
@@ -247,7 +300,6 @@ impl Climate {
             latitude_deg: number(line, latitude)?,
             longitude_deg: number(line, longitude)?,
             utc_offset_h: number(line, offset)?,
-            design_temperatures_c: None,
             hours,
         }
         .checked()
@@ -260,6 +312,10 @@ impl Climate {
         } else {
             Err(ClimateError::WrongLength(self.hours.len()))
         }
+    }
+
+    pub fn is_in_sweden(&self) -> bool {
+        (55.0..69.5).contains(&self.latitude_deg) && (10.5..24.5).contains(&self.longitude_deg)
     }
 
     pub fn mean_temperature_c(&self) -> f64 {
@@ -289,11 +345,7 @@ mod tests {
                 "{}: global {global}",
                 place.id
             );
-            assert!(
-                climate.design_temperatures_c.unwrap().is_sorted(),
-                "{}",
-                place.id
-            );
+            assert!(climate.is_in_sweden(), "{}", place.id);
         }
     }
 
@@ -435,36 +487,55 @@ mod tests {
 
     #[test]
     fn the_design_temperatures_match_the_published_boverket_and_smhi_series() {
-        let temperatures = |place| {
-            Climate::from_library(place)
-                .unwrap()
-                .design_temperatures_c
-                .unwrap()
-        };
-        assert_eq!(temperatures("goteborg")[3], -8.5);
-        assert_eq!(temperatures("kiruna")[3], -26.8);
-        assert_eq!(temperatures("stockholm").last(), Some(&-7.0));
+        let temperatures = |municipality| DesignWinter::of(municipality).unwrap().temperatures_c;
+        assert_eq!(temperatures("Göteborg")[3], -8.5);
+        assert_eq!(temperatures("Kiruna")[3], -26.8);
+        assert_eq!(temperatures("Stockholm").last(), Some(&-7.0));
+        assert_eq!(temperatures("Västerås")[..3], [-17.1, -16.0, -15.1]);
     }
 
     #[test]
-    fn design_days_match_the_library_exactly() {
-        let mut lines = DVUT.lines().skip(1);
-        let header = lines.next().unwrap();
-        let days = header
-            .split(';')
-            .skip(1)
-            .map(|d| d.parse::<usize>().unwrap());
-        assert!(days.eq(1..=DESIGN_DAYS));
-        assert_eq!(lines.count(), LIBRARY.len());
-        for place in LIBRARY {
-            let (_, values) = design_temperatures(place.name).unwrap();
-            assert!(values.is_sorted());
+    fn every_municipality_has_a_design_winter_and_weather() {
+        for (municipality, _) in crate::compliance::municipalities() {
+            let winter = DesignWinter::of(municipality).unwrap();
+            let is_plausible = |t: &f64| (-45.0..0.0).contains(t);
+            assert!(winter.temperatures_c.is_sorted(), "{municipality}");
+            assert!(winter.temperatures_c.iter().all(is_plausible));
+            assert!(LibraryPlace::nearest_to(municipality).is_some());
         }
+        assert_eq!(DesignWinter::of("Gotland").unwrap().place, "Visby");
     }
 
     #[test]
     fn a_similar_name_cannot_silently_supply_another_towns_design_weather() {
-        assert!(design_temperatures("Stockholm-Bromma").is_err());
-        assert!(design_temperatures("Göte").is_err());
+        assert_eq!(DesignWinter::of("Stockholm-Bromma"), None);
+        assert_eq!(DesignWinter::of("Göte"), None);
+    }
+
+    #[test]
+    fn a_heavier_building_is_designed_for_a_longer_and_milder_spell() {
+        let winter = DesignWinter::of("Västerås").unwrap();
+        assert_eq!(winter.temperature_c(5.0), winter.temperatures_c[0]);
+        assert_eq!(winter.temperature_c(72.0), winter.temperatures_c[2]);
+        assert_eq!(winter.temperature_c(5000.0), winter.temperatures_c[29]);
+    }
+
+    #[test]
+    fn every_municipality_in_vastmanland_has_weather_of_its_own() {
+        for name in [
+            "Arboga",
+            "Fagersta",
+            "Hallstahammar",
+            "Kungsör",
+            "Köping",
+            "Norberg",
+            "Sala",
+            "Skinnskatteberg",
+            "Surahammar",
+            "Västerås",
+        ] {
+            assert_eq!(LibraryPlace::nearest_to(name).unwrap().name, name);
+            assert_eq!(DesignWinter::of(name).unwrap().place, name);
+        }
     }
 }

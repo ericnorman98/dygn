@@ -26,6 +26,6 @@ mod theme;
 
 pub use app::{ExportReport, MainWindow, init, window_options};
 pub use nav::{List, Page};
-pub use session::Status;
+pub use session::{Session, Status};
 pub use text::tr;
 pub use theme::toggle as toggle_theme;

@@ -5,8 +5,8 @@
     reason = "a failing test should show which calculation failed"
 )]
 
-use dygn_core::climate::{Climate, Weather};
-use dygn_core::compliance::{Envelope, Level, check, with_typical_use};
+use dygn_core::climate::{Climate, DesignWinter, Weather};
+use dygn_core::compliance::{Envelope, Level, check, check_in_winter, with_typical_use};
 use dygn_core::library::example_house;
 use dygn_core::model::{
     Category, CoolingSource, Exposure, HeatSource, Project, ScheduleRule, SolarCollector,
@@ -18,6 +18,13 @@ const LEVEL: Level = Level::NewNearlyZeroEnergy;
 
 fn climate() -> Climate {
     Climate::from_library("goteborg").unwrap()
+}
+
+fn cold_winter() -> DesignWinter {
+    DesignWinter {
+        temperatures_c: [-25.0; 30],
+        ..DesignWinter::of("Göteborg").unwrap()
+    }
 }
 
 fn daytime(operating_case: u32) -> ScheduleRule {
@@ -128,11 +135,15 @@ fn balanced_house() -> Project {
 
 #[test]
 fn design_power_respects_the_frost_limit_on_recovery() {
-    let mut climate = climate();
-    climate.design_temperatures_c.as_mut().unwrap().fill(-25.0);
+    let (climate, winter) = (climate(), cold_winter());
     let mut project = balanced_house();
     project.plant.heat_pump = None;
-    let power = |p: &Project| check(p, &climate, LEVEL).unwrap().electric_power.value;
+    let power = |p: &Project| {
+        check_in_winter(p, &climate, &winter, LEVEL)
+            .unwrap()
+            .electric_power
+            .value
+    };
     let limited = power(&project);
     project.air_handling_units[0].heat_recovery = None;
     let no_recovery = power(&project);
@@ -143,13 +154,12 @@ fn design_power_respects_the_frost_limit_on_recovery() {
 
 #[test]
 fn an_exhaust_pump_cannot_take_the_same_heat_twice_at_design_conditions() {
-    let mut climate = climate();
-    climate.design_temperatures_c.as_mut().unwrap().fill(-25.0);
+    let (climate, winter) = (climate(), cold_winter());
     let mut project = balanced_house();
     project.plant.heat_pump.as_mut().unwrap().source = HeatSource::ExhaustAir { coldest_c: 1.0 };
-    let with_pump = check(&project, &climate, LEVEL).unwrap();
+    let with_pump = check_in_winter(&project, &climate, &winter, LEVEL).unwrap();
     project.plant.heat_pump = None;
-    let direct = check(&project, &climate, LEVEL).unwrap();
+    let direct = check_in_winter(&project, &climate, &winter, LEVEL).unwrap();
     // The heat recovery already leaves the exhaust at the pump's lower temperature limit.
     assert!((with_pump.electric_power.value - direct.electric_power.value).abs() < 1e-6);
 }
@@ -278,8 +288,7 @@ fn an_operating_case_shared_by_two_categories_gets_independent_typical_values() 
 
 #[test]
 fn independent_zones_use_their_own_design_temperature_differences() {
-    let mut climate = climate();
-    climate.design_temperatures_c.as_mut().unwrap().fill(-25.0);
+    let (climate, winter) = (climate(), cold_winter());
     let mut house = balanced_house();
     house.plant.heat_pump = None;
     let mut store = house.clone();
@@ -290,8 +299,13 @@ fn independent_zones_use_their_own_design_temperature_differences() {
     mixed.zones.extend(store.zones.clone());
     // Each separate building has a circulation loop. Keep both in the combined calculation.
     mixed.plant.circulation_loss_w += store.plant.circulation_loss_w;
-    let watts =
-        |p: &Project| check(p, &climate, LEVEL).unwrap().electric_power.value * p.floor_area_m2();
+    let watts = |p: &Project| {
+        check_in_winter(p, &climate, &winter, LEVEL)
+            .unwrap()
+            .electric_power
+            .value
+            * p.floor_area_m2()
+    };
     assert!((watts(&mixed) - watts(&house) - watts(&store)).abs() < 1e-6);
 }
 

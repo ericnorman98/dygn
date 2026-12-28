@@ -147,7 +147,7 @@ pub fn compliance_error(error: &ComplianceError) -> SharedString {
         ComplianceError::UnknownMunicipality(name) => t!("error.unknown_municipality", name = name)
             .into_owned()
             .into(),
-        ComplianceError::NoDesignTemperature => tr("error.no_design_temperature"),
+        ComplianceError::ForeignClimate => tr("error.foreign_climate"),
         ComplianceError::BelowMinimumArea => tr("error.below_minimum_area"),
         ComplianceError::NoAirFlow(zone) => {
             t!("error.no_air_flow", zone = zone).into_owned().into()
@@ -178,12 +178,21 @@ pub fn compliance_help(error: &ComplianceError) -> SharedString {
     let action = match error {
         ComplianceError::NoLevel => tr("error.select_level"),
         ComplianceError::UnknownMunicipality(_) => tr("error.select_municipality"),
-        ComplianceError::NoDesignTemperature => tr("error.select_place"),
+        ComplianceError::ForeignClimate => tr("error.select_place"),
         ComplianceError::CoolingEstimate { .. } => tr("error.select_cooling"),
         ComplianceError::NoAirFlow(_) => tr("error.enter_air_flow"),
         _ => return message,
     };
     format!("{message} {action}").into()
+}
+
+/// The temperature and the place that Boverket gives it for.
+pub fn design_temperature(rules: &Compliance) -> String {
+    format!(
+        "{} °C ({})",
+        crate::format::number(rules.design_temperature_c, 1),
+        rules.design_place
+    )
 }
 
 pub fn fossil_combustion(rules: &Compliance) -> SharedString {
