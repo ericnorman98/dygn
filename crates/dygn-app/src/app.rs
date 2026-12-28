@@ -372,7 +372,7 @@ impl MainWindow {
                 .update(cx, |session, cx| session.save(&path, cx))
         })
         .unwrap_or(Ok(()))
-        .map_err(|error| text::file_error(&error))?;
+        .map_err(|error| text::file_error(&error, "error.write_file"))?;
         Ok(true)
     }
 
@@ -457,7 +457,7 @@ impl MainWindow {
                     .update(cx, |session, cx| session.open(&path, cx))
             })
             .unwrap_or(Ok(()))
-            .map_err(|error| text::file_error(&error))
+            .map_err(|error| text::file_error(&error, "error.read_file"))
         });
     }
 
@@ -509,8 +509,13 @@ impl MainWindow {
             // An older calculation must never be handed over as the current one.
             match (&session.status, &session.calculation) {
                 (Status::Ready, Some(calculation)) => make(session, calculation),
-                _ => {
-                    Self::report_error(tr("error.nothing_to_export"), window, cx);
+                (status, _) => {
+                    let message = match status {
+                        Status::Calculating => "error.export_pending",
+                        Status::Invalid(_) => "error.export_invalid",
+                        Status::Failed(_) | Status::Ready => "error.nothing_to_export",
+                    };
+                    Self::report_error(tr(message), window, cx);
                     return;
                 }
             }
@@ -521,7 +526,7 @@ impl MainWindow {
             };
             std::fs::write(&path, content).map_err(|error| {
                 SharedString::from(
-                    t!("error.file_io", path = path.display(), cause = error).into_owned(),
+                    t!("error.write_file", path = path.display(), cause = error).into_owned(),
                 )
             })?;
             let _ = cx.update(|_, cx| cx.open_with_system(&path));
@@ -656,15 +661,7 @@ impl MainWindow {
         let session = self.session.read(cx);
         let state = match &session.status {
             Status::Calculating => tr("status.calculating"),
-            Status::Ready => session
-                .calculation
-                .as_ref()
-                .map_or_else(SharedString::default, |c| {
-                    let milliseconds = number(c.took.as_secs_f64() * 1000.0, 0);
-                    t!("status.ready", milliseconds = milliseconds)
-                        .into_owned()
-                        .into()
-                }),
+            Status::Ready => tr("status.ready"),
             Status::Invalid(_) => tr("status.invalid"),
             Status::Failed(_) => tr("status.failed"),
         };
@@ -693,8 +690,10 @@ impl Render for MainWindow {
             self.page,
             Page::Flows | Page::Item(List::Zones | List::Constructions, _)
         );
-        let is_stale =
-            self.page.is_result() && matches!(self.session.read(cx).status, Status::Invalid(_));
+        let session = self.session.read(cx);
+        let is_stale = self.page.is_result()
+            && session.calculation.is_some()
+            && matches!(session.status, Status::Invalid(_));
         let content = v_flex()
             .p_6()
             .gap_6()

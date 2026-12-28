@@ -9,7 +9,6 @@ use dygn_core::results::{Balance, MONTH_DAYS};
 use crate::charts::axis;
 use crate::flows::{ELECTRICITY, EMITTED, Flow, SUPPLIED, total};
 use crate::format::number;
-use crate::nav::List;
 use crate::pages::wall_u_value;
 use crate::results::SMALLEST_SHOWN_KWH;
 use crate::session::Calculation;
@@ -180,15 +179,7 @@ fn rules(calculation: &Calculation) -> String {
     let facts = table(
         &[],
         [
-            fact(
-                "fossil_free",
-                tr(if rules.fossil_free {
-                    "rule.yes"
-                } else {
-                    "rule.no"
-                })
-                .into(),
-            ),
+            fact("fossil_combustion", text::fossil_combustion(rules).into()),
             fact("geographic_factor", number(rules.geographic_factor, 1)),
             fact(
                 "design_temperature",
@@ -200,7 +191,8 @@ fn rules(calculation: &Calculation) -> String {
             ),
         ],
     );
-    format!("{requirements}{facts}")
+    let basis = escape(&tr("rule.typical_use_hint"));
+    format!("<p>{basis}</p>{requirements}{facts}")
 }
 
 fn envelope(project: &Project) -> String {
@@ -253,6 +245,7 @@ pub fn report(project: &Project, calculation: &Calculation, level: Level, date: 
             ("report.date", date.to_owned()),
             ("field.climate", calculation.climate.name.clone()),
             ("field.municipality", project.site.municipality.clone()),
+            ("report.zones", project.zones.len().to_string()),
             (
                 "rule.floor_area",
                 format!("{} m²", number(results.floor_area_m2, 1)),
@@ -284,7 +277,6 @@ pub fn report(project: &Project, calculation: &Calculation, level: Level, date: 
         &["table.carrier", "report.energy_kwh", "report.energy_kwh_m2"],
         bought,
     );
-    let zones = List::Zones.items(project).len();
     let title = escape(&info.name);
     let heading = |key: &str| format!("<h2>{}</h2>", escape(&tr(key)));
     let sections = [
@@ -293,7 +285,7 @@ pub fn report(project: &Project, calculation: &Calculation, level: Level, date: 
             escape(&tr("report.title"))
         ),
         heading("nav.rules") + &rules(calculation),
-        heading("chart.bought") + &bought,
+        heading("chart.bought") + &format!("<p>{}</p>", escape(&tr("chart.bought_hint"))) + &bought,
         heading("chart.months")
             + &months_chart(&results.months)
             + &format!(
@@ -312,14 +304,13 @@ pub fn report(project: &Project, calculation: &Calculation, level: Level, date: 
             + &flow_table(ELECTRICITY, calculation, false),
         heading("report.envelope") + &envelope(project),
         format!(
-            "<footer><p>{}</p><p>{}</p></footer>",
-            escape(&tr("rule.disclaimer")),
+            "<footer><p>{}</p><p><strong>{}</strong> {}</p></footer>",
             escape(&rust_i18n::t!(
                 "report.made_with",
                 version = env!("CARGO_PKG_VERSION"),
-                zones = zones,
-                source = calculation.climate.source
-            ))
+            )),
+            escape(&tr("report.climate_source")),
+            escape(&calculation.climate.source)
         ),
     ];
     let body: String = sections
@@ -396,10 +387,8 @@ pub fn hours(project: &Project, calculation: &Calculation) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use dygn_core::climate::Climate;
-    use dygn_core::compliance::check;
+    use dygn_core::compliance::{ComplianceError, check};
     use dygn_core::library::example_house;
     use dygn_core::results::calculate;
 
@@ -411,7 +400,6 @@ mod tests {
             results: calculate(project, &climate).unwrap(),
             rules: check(project, &climate, Level::NewNearlyZeroEnergy),
             climate,
-            took: Duration::ZERO,
         }
     }
 
@@ -429,6 +417,25 @@ mod tests {
         assert!(page.contains("<h1>Rör &amp; Luft &lt;Söder&gt;</h1>"));
         assert!(!page.contains("<script>"));
         assert!(!page.contains("NaN"));
+    }
+
+    #[test]
+    fn the_report_explains_missing_climate_data_without_menu_instructions() {
+        let mut calculation = calculated(&example_house());
+        calculation.rules = Err(ComplianceError::NoDesignTemperature);
+        let section = rules(&calculation);
+        assert!(section.contains(tr("error.no_design_temperature").as_ref()));
+        assert!(!section.contains(tr("error.select_place").as_ref()));
+    }
+
+    #[test]
+    fn the_report_says_yes_only_for_fossil_combustion() {
+        let mut project = example_house();
+        let label = tr("rule.fossil_combustion");
+        let answer = |key| row([label.to_string(), tr(key).to_string()], "td");
+        assert!(rules(&calculated(&project)).contains(&answer("rule.no")));
+        project.plant.boiler.carrier = dygn_core::model::EnergyCarrier::FossilFuel;
+        assert!(rules(&calculated(&project)).contains(&answer("rule.yes")));
     }
 
     #[test]

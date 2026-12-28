@@ -40,7 +40,7 @@ section:
   gains: Internlaster och tappvarmvatten
   air_handling_unit: Fläktar
   heat_recovery: Värmeåtervinning
-  coils: Batterier
+  coils: Tilluftsbatterier
   zone: Zon
   zone_systems: Ventilation och effekt
   parts: Ytor
@@ -55,19 +55,19 @@ section:
   solar_collector: Solfångare
   solar_cells: Solceller
 hint:
-  site: Ange vindhastigheten vid byggnaden i procent av väderstationens vindhastighet. Välj egen EPW-fil under Redigera.
-  operating_case: Vid vädring öppnas fönstren när det är varmare än gränsvärdet inne och kallare än gränsvärdet ute. Högst 4 luftomsättningar per timme.
-  layers: Ange skikten utifrån och in. Du kan ersätta bibliotekets materialdata med produktens deklarerade värden.
-  shading: Solskyddet fälls ned när både solinstrålningen och innetemperaturen överstiger sina gränsvärden.
-  gains: Ange medeleffekten per m² Atemp för de timmar som driftfallet gäller.
-  heat_recovery: Återvinningen minskar när avluften når den lägsta tillåtna temperaturen.
-  zone_systems: Lämna effektfältet tomt om värme- eller kyleffekten är obegränsad.
-  parts: Dra av fönster och dörrar från ytan. Riktningen mäts medurs från norr (0°). Ett plant tak lutar 0° och en lodrät vägg 90°.
-  windows: Ange höjden till fönstrets mitt och horisontvinkeln från horisontalplanet till hindrets överkant.
-  schedule: Driftfallet på raden ersätter ordinarie drift under angiven tid. Vid överlapp gäller den sista raden. Skriv datum som dag/månad.
-  heat_pump: Om värmepumpen även värmer tappvarmvatten har det företräde framför uppvärmning av rummen.
-  heating: Välj energibärare för tillskottsvärmen. Utan värmepump används den för hela värmebehovet.
-  cooling: Välj kylkälla för rumskyla och kylbatterier. Ställ in rumstemperaturen under Driftfall.
+  site: 100 % motsvarar vindhastigheten vid väderstationen. Välj en egen klimatfil (EPW) under Redigera.
+  operating_case: Fönstren öppnas när det är varmare än vädringsgränsen inne och kallare än gränsen ute. Högst 4 luftomsättningar per timme.
+  layers: Ange skikten utifrån och in. Ersätt vid behov bibliotekets materialdata med värden från produktbladet.
+  shading: Solskyddet fälls ned när båda gränsvärdena överskrids.
+  gains: Ange medeleffekten per m² Atemp under driftfallet.
+  heat_recovery: Lägsta avluftstemperatur begränsar värmeåtervinningen.
+  zone_systems: Ett tomt effektfält innebär att effekten är obegränsad.
+  parts: Dra av fönster och dörrar från ytan. Mät riktningen medurs från norr och lutningen från horisontalplanet. För mark och ouppvärmda utrymmen ersätts riktningen av omkrets (m) respektive reduktionsfaktor (%).
+  windows: Mät höjden från marken till fönstrets mitt. Horisontvinkeln mäts från horisontalplanet till hindrets överkant.
+  schedule: Raderna ersätter ordinarie drift under angivna tider. Om tiderna överlappar gäller den sista raden. Skriv datum som dag/månad.
+  heat_pump: Vid kombinerad drift prioriterar värmepumpen tappvarmvatten.
+  heating: Välj energibärare för uppvärmning och tappvarmvatten. Med värmepump gäller valet tillskottsvärmen.
+  cooling: Kylkällan försörjer både rum och kylbatterier. Ange börvärdet för rumskyla under Driftfall.
 field:
   name: Namn
   project_name: Projektnamn
@@ -83,7 +83,7 @@ field:
   ground_conductivity: Markens värmeledningsförmåga
   u_value: U-värde
   total_thickness: Total tjocklek
-  extra_u: U-värdestillägg
+  extra_u: Tillägg för fästdon och springor
   absorptance: Solabsorption på utsidan
   leakage: Luftläckning vid 50 Pa
   material: Material
@@ -95,7 +95,7 @@ field:
   solar_factor: g-värde vid vinkelrätt infall
   glazed_share: Glasandel
   shading: Använd solskydd
-  transmitted_share: Andel solvärme som släpps igenom
+  transmitted_share: Genomsläppt andel solvärme
   above_irradiance: Gräns för solinstrålning
   above_indoor: Gräns för innetemperatur
   heat_to: Börvärde för värme
@@ -132,14 +132,14 @@ field:
   construction: Byggdel
   window_type: Fönstertyp
   exposure: Gränsar mot
-  exposure_detail: Riktning m.m.
+  exposure_detail: Riktning
   area: Yta
   azimuth: Riktning
   tilt: Lutning
   perimeter: Omkrets
   reduction: Reduktionsfaktor
   height: Höjd
-  horizon: Horisontvinkel
+  horizon: Horisont
   psi: Ψ-värde
   length: Längd
   loss: Förlust, W/K
@@ -161,7 +161,7 @@ field:
   rated_supply: Framledning vid märkpunkt
   boiler_carrier: Energibärare
   boiler_efficiency: Verkningsgrad
-  supply_coldest: Framledning vid lägsta utetemperatur
+  supply_coldest: Framledning vid lägsta utetemp.
   supply_warmest: Framledning vid 20 °C ute
   auxiliary_electricity: Pumpar och styrutrustning
   hot_water_temperature: Varmvattentemperatur
@@ -196,6 +196,7 @@ action:
   copy: Kopiera
   remove: Ta bort
   remove_in_use: Används i projektet och kan inte tas bort
+  remove_last_zone: Projektet måste ha minst en zon
   move_up: Flytta utåt
   cut: Klipp ut
   copy_text: Kopiera
@@ -266,12 +267,12 @@ level:
 flow:
   solar: Sol genom fönster
   people: Personer
-  electricity_heat: El som blir värme
-  recovered: Återvunnet ur frånluft
+  electricity_heat: Spillvärme från el
+  recovered: Värmeåtervinning
   solar_heat: Solfångare
   heat_pump_heat: Värmepump
-  boiler_heat: Tillskott och panna
-  from_storage: Ur stommen
+  boiler_heat: Övrig uppvärmning
+  from_storage: Frigjord värme
   transmission: Ytor och köldbryggor
   window_transmission: Fönster och dörrar
   ground: Mark
@@ -281,14 +282,14 @@ flow:
   hot_water: Tappvarmvatten
   circulation_loss: VVC-förlust
   cooling: Kyla
-  to_storage: Till stommen
+  to_storage: Lagrad värme
   heat_pump_electricity: El till värmepump
   fan_electricity: El till fläktar
-  auxiliary_electricity: El till pumpar och styr
+  auxiliary_electricity: El till pumpar och styrutrustning
   building_electricity: Fastighetsel i zonerna
   activity_electricity: Hushålls- och verksamhetsel
   solar_cells: El från solceller
-  solar_cells_used: Solel som används i huset
+  solar_cells_used: Egenanvänd solel
 month:
   short_1: jan
   short_2: feb
@@ -303,8 +304,8 @@ month:
   short_11: nov
   short_12: dec
 chart:
-  months: Månad för månad
-  months_hint: Vänster stapel är tillförd värme och höger är avgiven, i kWh. Håll pekaren över en stapel för delarna.
+  months: Värme per månad, kWh
+  months_hint: Vänster stapel visar tillförd värme och höger stapel avgiven värme. Peka på en stapel för att se fördelningen.
   supplied: Tillförd värme
   emitted: Avgiven värme
   total: Summa
@@ -313,29 +314,29 @@ chart:
   temperatures: Temperatur, °C
   daily_means: Dygnsmedelvärden
   hourly_values: Timvärden
-  powers: Effekt till zonen, kW
-  powers_hint: Värme och kyla i rum och batterier, utan varmvatten
-  power_duration: Varaktighet, effekt i kW
-  warmth_duration: Varaktighet, operativ temperatur i °C
-  duration_hint: Årets timmar från högsta till lägsta värdet
+  powers: Värme- och kyleffekt, kW
+  powers_hint: Effekten omfattar rum och ventilationsbatterier. Tappvarmvatten ingår inte.
+  power_duration: Varaktighetskurva för effekt, kW
+  warmth_duration: Varaktighetskurva för operativ temperatur, °C
+  duration_hint: Årets timvärden i fallande ordning
 curve:
-  outdoor: Ute
-  operative: Operativ temperatur inne
+  outdoor: Utetemperatur
+  operative: Operativ temperatur
   heating: Värme
   cooling: Kyla
 table:
   carrier: Energibärare
   energy: Energi
-  per_area: Per Atemp
+  per_area: Per m² Atemp
   flow: Flöde
   year: År
-  flows_hint: Alla värden i kWh.
+  flows_hint: Energi per månad och år i kWh.
   supplied: Tillförd värme
   emitted: Avgiven värme
   electricity: El
-  bought_typical: Vid normalt brukande
+  bought_typical: Köpt energi vid normalt brukande
   weight: Viktningsfaktor
-  weighted: Viktat
+  weighted: Viktad energi
   zone: Zon
   heated_to: Värms till
   cooled_to: Kyls till
@@ -343,82 +344,90 @@ table:
   internal_load: Internlast
   hot_water: Varmvatten
   requirement: Krav
-  building: Byggnaden
-  limit: Högst
+  building: Beräknat värde
+  limit: Gränsvärde
   verdict: Bedömning
   area: Yta, m²
   u_value: U, W/m²K
 rule:
-  energy_performance: Energiprestandatal, E-tal
-  mean_u: Genomsnittlig U, Um
-  electric_power: Specifik eleffekt, Pel
+  energy_performance: Energiprestandatal (E-tal)
+  mean_u: Genomsnittligt U-värde (Um)
+  electric_power: Specifik eleffekt (Pel)
   at_most: högst
   met: Uppfyllt
   not_met: Ej uppfyllt
-  basis: Underlag
+  basis: Beräkningsunderlag
   level: Kravnivå
-  fossil_free: Ingen förbränning av fossilt bränsle
+  fossil_combustion: Förbränning av fossila bränslen på plats
   yes: Ja
   no: Nej
   geographic_factor: Geografisk justeringsfaktor
   design_temperature: Dimensionerande vinterutetemperatur
   time_constant: Tidskonstant
   floor_area: Atemp
-  weighting: E-talets delar
+  weighting: E-tal per energibärare
   typical_use: Normalt brukande
-  typical_use_hint: Kraven räknas med föreskriftens värden för verksamheten, inte med projektets driftfall.
-  disclaimer: Beräkningen är ett underlag. Handläggaren ansvarar för indata och för att resultatet prövas mot gällande föreskrifter.
+  typical_use_hint: E-tal och Pel beräknas för normalt brukande. Energibalansen följer projektets driftfall.
 figure:
   title: Nyckeltal
   bought: Köpt energi
-  space_heating: Värme
-  hot_water: Varmvatten
+  space_heating: Uppvärmning
+  hot_water: Tappvarmvatten
   cooling: Kyla
   peak_heating: Högsta värmeeffekt
-  too_warm: Över 26 °C inne
+  too_warm: Operativ temperatur över 26 °C
 status:
   calculating: Beräknar…
-  ready: Beräknat på %{milliseconds} ms
-  climate: "%{name}, årsmedel %{mean} °C"
-  invalid: Rätta till detta först
+  ready: Beräkning klar
+  climate: "%{name}, årsmedeltemperatur %{mean} °C"
+  invalid: Fel i indata
   failed: Beräkningen misslyckades
-  not_saved: Inte sparat än
-  no_results: Det finns inget resultat att visa än.
-  stale: Resultatet gäller projektet före de senaste ändringarna. Rätta felen till höger för att räkna om.
+  not_saved: Osparat projekt
+  no_results: Inga beräkningsresultat att visa.
+  stale: De senaste ändringarna ingår inte i resultatet.
 problem:
-  out_of_range: "%{field} har ett omöjligt värde."
+  out_of_range: "”%{field}” ligger utanför tillåtet intervall."
   missing: "%{field} saknas."
-  no_zones: Projektet har ingen zon.
-  no_layers: Byggdelen har inga skikt.
-  duplicate_id: Två poster har samma id i filen.
-  heats_above_airing: Fönstren öppnas vid en lägre temperatur än zonen värms till.
-  heats_above_cooling: Värms till en högre temperatur än den kyls till.
+  no_zones: Projektet måste innehålla minst en zon.
+  no_layers: Lägg till minst ett skikt i byggdelen.
+  duplicate_id: Två poster i projektfilen har samma id.
+  heats_above_airing: Gränsen för vädring får inte vara lägre än börvärdet för värme.
+  heats_above_cooling: Börvärdet för kyla får inte vara lägre än börvärdet för värme.
 error:
-  file_io: "Filen %{path} gick inte att läsa eller skriva: %{cause}"
-  not_a_project: Filen är inte ett Dygn-projekt, eller så är den skadad.
-  too_new: Projektet är sparat i en nyare version av Dygn. Uppdatera programmet för att öppna det.
-  unknown_place: Klimatorten %{id} finns inte i biblioteket. Välj en annan ort.
-  malformed_climate: Klimatfilen har ett fel på rad %{line}.
-  climate_length: Klimatfilen har %{hours} timmar, men ett år har 8760.
-  unknown_municipality: Kommunen %{name} finns inte i föreskriften. Välj kommun under Projekt och plats.
-  no_design_temperature: Klimatfilen saknar dimensionerande temperaturer, så kraven kan inte prövas. Välj en ort ur biblioteket.
-  simulation: Projektet gick inte att beräkna. Kontrollera indata.
-  dialog: "Fildialogen gick inte att öppna: %{cause}"
-  nothing_to_export: Det finns ingen färdig beräkning att exportera. Vänta, eller rätta felen till höger.
+  read_file: "Kunde inte läsa filen ”%{path}”. %{cause}"
+  write_file: "Kunde inte spara filen ”%{path}”. %{cause}"
+  not_a_project: Filen är skadad eller har fel format. Välj en projektfil från Dygn (.dygn).
+  too_new: Projektet har sparats i en nyare version av Dygn. Uppdatera Dygn för att öppna det.
+  unknown_place: Klimatorten ”%{id}” saknas. Välj en annan klimatort under Projekt och plats.
+  malformed_climate: Fel på rad %{line} i klimatfilen.
+  climate_length: Klimatfilen innehåller %{hours} timmar. Beräkningen kräver 8 760 timmar utan skottdagen.
+  unknown_municipality: Geografisk justeringsfaktor saknas för ”%{name}”.
+  no_design_temperature: Klimatfilen saknar dimensionerande vinterutetemperatur.
+  rule_simulation: Beräkningen för normalt brukande misslyckades.
+  select_municipality: Välj kommun under Projekt och plats.
+  select_place: Välj en inbyggd klimatort för att kontrollera kraven.
+  simulation: Beräkningen misslyckades. Kontrollera projektets indata.
+  dialog: "Kunde inte öppna fildialogen. %{cause}"
+  window: Kunde inte öppna programfönstret.
+  export_pending: Vänta tills beräkningen är klar innan du exporterar.
+  export_invalid: Rätta felen i indata före export.
+  nothing_to_export: Det finns inget aktuellt resultat att exportera.
 unsaved:
   question: Vill du spara ändringarna?
-  detail: Projektet har ändringar som annars går förlorade.
+  detail: Osparade ändringar går förlorade.
   save: Spara
   discard: Spara inte
   cancel: Avbryt
 report:
   title: Energiberäkning
   date: Datum
-  flows: Energiflöden månad för månad, kWh
-  envelope: Klimatskärm
+  flows: Energiflöden per månad och år, kWh
+  envelope: Byggdelar, fönster och dörrar
   energy_kwh: Energi, kWh
   energy_kwh_m2: kWh/m² Atemp
-  made_with: "Beräknat timme för timme med Dygn %{version}. Antal zoner: %{zones}. Klimatdata: %{source}."
+  zones: Antal zoner
+  made_with: "Beräknat med Dygn %{version}"
+  climate_source: Klimatdata
 export:
   time: Tid (normaltid)
   outdoor: Ute, °C
@@ -432,3 +441,15 @@ export:
   infiltration: Luftläckning, W
   airing: Vädring, W
   hot_water: Varmvatten, W
+film:
+  house: En villa på 160 m² i Göteborg.
+  climate: Välj bland 16 klimatorter eller läs in en EPW-fil.
+  wall: Ytterväggen har fyra skikt.
+  insulation: Öka det yttre isolerskiktet från 50 till 200 mm.
+  u_value: Väggens U-värde sjunker från 0,144 till 0,090 W/m²K.
+  zone: Alla fyra ytterväggar har samma konstruktion.
+  balance: Köpt energi minskar från 17,9 till 17,1 kWh/m².
+  year: Årsvyn visar dygnsmedelvärden.
+  month: Välj en månad för att se timvärden.
+  rules: Villans E-tal är nu 31 kWh/m². Gränsvärdet är 83 kWh/m².
+  theme: Byt mellan ljust och mörkt läge med månikonen.

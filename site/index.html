@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Dygn – energiberäkning för byggnader, timme för timme</title>
-<meta name="description" content="Dygn räknar fram en byggnads energibalans timme för timme och jämför den med kraven i BFS 2026:9. För Windows och Linux.">
+<title>Dygn – energiberäkning för byggnader</title>
+<meta name="description" content="Beräkna byggnadens energibalans för ett typår och jämför E-tal, Um och Pel med kraven i BFS 2026:9. Ladda ner Dygn för Windows eller Linux.">
 <meta property="og:title" content="Dygn – energiberäkning för byggnader">
-<meta property="og:description" content="Energibalans timme för timme, och kraven i BFS 2026:9. För Windows och Linux.">
+<meta property="og:description" content="Beräkna byggnadens energibalans för ett typår och jämför E-tal, Um och Pel med kraven i BFS 2026:9. För Windows och Linux.">
 <meta property="og:image" content="https://ericnorman98.github.io/dygn/film.jpg">
 <meta property="og:url" content="https://ericnorman98.github.io/dygn/">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
@@ -16,12 +16,12 @@
 <header>
   <div class="wrap">
     <h1>Dygn</h1>
-    <p class="lead">Energiberäkning för byggnader, timme för timme. Se energibalansen och kraven i BFS 2026:9 räknas om medan du skriver.</p>
+    <p class="lead">Dygn beräknar byggnadens energibalans för årets 8 760 timmar och jämför E-tal, Um och Pel med kraven i BFS 2026:9.</p>
     <p class="downloads" id="ladda-ner">
       <a class="button" href="https://github.com/ericnorman98/dygn/releases/latest/download/dygn-windows-x86_64.zip">Ladda ner för Windows</a>
       <a class="button second" href="https://github.com/ericnorman98/dygn/releases/latest/download/dygn-linux-x86_64.tar.gz">Ladda ner för Linux</a>
     </p>
-    <p class="quiet">Senaste versionen, 64 bitar. <a href="https://github.com/ericnorman98/dygn/releases/latest">Nyheter och kontrollsummor</a></p>
+    <p class="quiet">64 bitar · <a href="https://github.com/ericnorman98/dygn/releases/latest">Version och kontrollsummor</a></p>
   </div>
   <!-- A day: the outdoor temperature swings, the indoor temperature hardly moves. -->
   <svg class="curve" viewBox="0 0 1920 420" preserveAspectRatio="none" fill="none" aria-hidden="true">
@@ -31,65 +31,62 @@
 </header>
 
 <main>
-  <figure class="film wrap">
+  <figure class="film wrap" id="film">
     <video controls muted playsinline preload="metadata" poster="film.jpg" width="1920" height="1080" aria-describedby="film-text">
       <source src="dygn.mp4" type="video/mp4">
       <a href="dygn.mp4">Se filmen om Dygn</a>
     </video>
-    <figcaption id="film-text">Dygn på 53 sekunder, utan ljud: välj ort, isolera en vägg, och följ vad det gör med energin och kraven.</figcaption>
+    <figcaption id="film-text">Med 150 mm extra väggisolering minskar exempelvillans behov av köpt energi från 17,9 till 17,1 kWh/m². Film utan ljud, 53 sekunder.</figcaption>
   </figure>
 
   <section class="wrap pair">
     <div>
-      <h2>Från vägg till årsenergi</h2>
-      <p>Bygg upp väggar och bjälklag skikt för skikt, och beskriv zoner med fönster, köldbryggor, ventilation och driftfall. Värmepump, panna, fjärrvärme, kyla, solfångare och solceller finns med.</p>
-      <p>Klimatet för 16 svenska orter är inbyggt. Du kan också läsa in en egen EPW-fil.</p>
+      <h2>Byggdelar och drift</h2>
+      <p>Ange material och tjocklek för varje skikt i väggar och bjälklag. För varje zon anger du fönster, köldbryggor och hur temperatur, ventilation och internlaster varierar över dygnet.</p>
+      <p>Välj värmepump, panna eller fjärrvärme och lägg till kyla, solfångare eller solceller. Nyckeltalen uppdateras när du ändrar indata.</p>
     </div>
-    <img src="zone-light.webp" width="1600" height="1112" loading="lazy" alt="Sidan för en zon i Dygn, med ytor, fönster och ventilation. Till höger syns nyckeltalen.">
+    <img src="zone-light.webp" width="1600" height="1112" loading="lazy" alt="Bostadszonens ytor, fönster och luftflöden visas bredvid byggnadens nyckeltal.">
   </section>
 
   <section class="wrap pair turned">
     <div>
-      <h2>Kraven, hela vägen</h2>
-      <p>E-tal, Um och Pel räknas enligt BFS 2026:9 och visas mot gränsen för just din byggnad, för nya byggnader, nollutsläppsbyggnader och befintliga.</p>
-      <p>Underlaget syns bredvid, så att du kan kontrollera varje del.</p>
+      <h2>Krav enligt BFS 2026:9</h2>
+      <p>Välj kravnivå för en ny nära-nollenergibyggnad, en ny nollutsläppsbyggnad eller en befintlig byggnad. Dygn visar beräknat värde och gränsvärde för varje krav.</p>
+      <p>Kravkontrollen använder klimatdata för en av 16 svenska orter. För energibalansen kan du också läsa in en egen EPW-fil.</p>
     </div>
-    <img src="rules-dark.webp" width="1600" height="1112" loading="lazy" alt="Kravsidan i mörkt läge: E-tal, Um och Pel är uppfyllda, och under dem står underlaget.">
+    <img src="rules-dark.webp" width="1600" height="1112" loading="lazy" alt="Exempelvillans E-tal, Um och Pel med gränsvärden och beräkningsunderlag.">
   </section>
 
   <section class="wrap pair">
     <div>
-      <h2>En rapport att lämna vidare</h2>
-      <p>Rapporten har indata, energibalans och krav på några A4-sidor. Skriv ut den eller spara den som PDF. Timvärdena går att öppna i Excel.</p>
+      <h2>Rapport och timvärden</h2>
+      <p>Rapporten innehåller projektuppgifter, kravkontroll, köpt energi och månadsvisa energiflöden. Öppna HTML-filen i webbläsaren för att skriva ut den eller spara den som PDF.</p>
+      <p>Exportera timvärden per zon till en CSV-fil som kan öppnas i Excel.</p>
     </div>
-    <img class="page" src="report.webp" width="1000" height="1414" loading="lazy" alt="Första sidan av en rapport från Dygn.">
+    <img class="page" src="report.webp" width="1000" height="1414" loading="lazy" alt="Rapportens första sida visar kravkontroll, köpt energi och värmebalans för exempelvillan.">
   </section>
 
   <section class="wrap facts">
-    <h2>Innan du räknar skarpt</h2>
-    <p>Dygn är nytt. Räkna några kända projekt parallellt i det program du använder i dag innan du lämnar ifrån dig resultat.</p>
-    <ul>
-      <li><strong>Provat:</strong> fyra fall ur ASHRAE 140. Tre ligger inom de etablerade programmens spridning, och ett ligger 1–3 % över.</li>
-      <li><strong>Inte jämfört:</strong> resultaten är inte prövade mot något annat svenskt beräkningsprogram.</li>
-      <li><strong>Räknas inte:</strong> värme mellan zoner, fukt och golvvärmens extra förlust till marken.</li>
-    </ul>
-    <p><a href="https://github.com/ericnorman98/dygn#readme">Läs om noggrannhet, tolkningar och begränsningar</a></p>
+    <h2>Testresultat och begränsningar</h2>
+    <p>I tre av fyra testfall ur ASHRAE 140 ligger både värme- och kylbehovet inom referensintervallen. I fall 900 ligger värmebehovet cirka 1 % över den övre gränsen och kylbehovet cirka 3 % över.</p>
+    <p>Modellen tar inte hänsyn till värmeutbyte mellan zoner, fukt eller extra markförluster från golvvärme.</p>
+    <p><a href="https://github.com/ericnorman98/dygn#readme">Testfall, beräkningsantaganden och klimatdata</a></p>
   </section>
 
   <section class="wrap facts">
-    <h2>Kom igång</h2>
+    <h2>Starta Dygn</h2>
     <ol>
-      <li>Ladda ner och packa upp filen.</li>
-      <li>Starta <code>dygn.exe</code> på Windows eller <code>dygn</code> på Linux. Inget behöver installeras.</li>
-      <li>Ändra exempelvillan, eller välj Arkiv och Nytt projekt.</li>
+      <li><a href="#ladda-ner">Ladda ner Dygn</a> och packa upp filen.</li>
+      <li>Starta <code>dygn.exe</code> på Windows eller <code>dygn</code> på Linux.</li>
+      <li>Ändra exempelvillan och spara projektet med <b>Arkiv → Spara som</b>.</li>
     </ol>
-    <p>Programmet är inte signerat, så Windows kan varna första gången. På Linux behövs en drivrutin för Vulkan.</p>
+    <p>Windows kan visa en varning vid första start eftersom programmet är osignerat. Linux kräver en grafikdrivrutin med stöd för Vulkan.</p>
   </section>
 </main>
 
 <footer>
   <div class="wrap">
-    <p>Klimatdata: SMHI och STRÅNG 2006–2025, bearbetade till typår. Dygn är fristående och har ingen koppling till andra beräkningsprogram.</p>
+    <p>Typåren bygger på SMHI:s stationsdata och solstrålning från STRÅNG för perioden 2006–2025.</p>
     <p><a href="https://github.com/ericnorman98/dygn">Källkod på GitHub</a></p>
   </div>
 </footer>

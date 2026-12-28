@@ -167,7 +167,13 @@ fn balance_page(calculation: &Calculation, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-const NAME_WIDTH: f32 = 200.0;
+fn name_cell(name: SharedString) -> gpui_kit::Div {
+    div()
+        .w(relative(0.25))
+        .max_w(px(200.0))
+        .flex_shrink_0()
+        .child(name)
+}
 
 fn table_header(names: &[SharedString], cx: &App) -> impl IntoElement {
     let p = palette(cx);
@@ -179,9 +185,13 @@ fn table_header(names: &[SharedString], cx: &App) -> impl IntoElement {
         .text_color(p.quiet)
         .children(names.iter().enumerate().map(|(i, name)| {
             if i == 0 {
-                div().w(px(NAME_WIDTH)).child(name.clone())
+                name_cell(name.clone())
             } else {
-                div().flex_1().text_right().child(name.clone())
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .text_right()
+                    .child(name.clone())
             }
         }))
 }
@@ -200,7 +210,7 @@ fn table_row(
                 .border_t_1()
                 .border_color(palette(cx).line)
         })
-        .child(div().w(px(NAME_WIDTH)).flex_shrink_0().child(name))
+        .child(name_cell(name))
         .children(
             values
                 .into_iter()
@@ -357,13 +367,14 @@ impl ResultView {
             ))
             .child(
                 h_flex()
+                    .flex_wrap()
                     .gap_8()
-                    .child(div().flex_1().child(part(
+                    .child(div().flex_1().min_w(px(350.0)).child(part(
                         "chart.power_duration",
                         "chart.duration_hint",
                         curves(power_durations, share(), 180.0, cx).into_any_element(),
                     )))
-                    .child(div().flex_1().child(part(
+                    .child(div().flex_1().min_w(px(350.0)).child(part(
                         "chart.warmth_duration",
                         "chart.duration_hint",
                         curves(warmth, share(), 180.0, cx).into_any_element(),
@@ -419,7 +430,7 @@ impl ResultView {
             Err(error) => page.child(
                 div()
                     .text_color(palette(cx).bad)
-                    .child(text::compliance_error(error)),
+                    .child(text::compliance_help(error)),
             ),
         }
         .into_any_element()
@@ -431,12 +442,17 @@ impl ResultView {
         let requirement = |key: &str, requirement: &Requirement, unit: &str, decimals: usize| {
             v_flex()
                 .flex_1()
+                .min_w(px(0.0))
                 .p_4()
                 .gap_3()
                 .border_1()
                 .border_color(p.line)
                 .rounded(px(6.0))
-                .child(label(tr(&format!("rule.{key}")), cx))
+                .child(
+                    div()
+                        .flex_grow_1()
+                        .child(label(tr(&format!("rule.{key}")), cx)),
+                )
                 .child(
                     h_flex()
                         .items_end()
@@ -515,6 +531,7 @@ impl ResultView {
             .gap_8()
             .child(
                 h_flex()
+                    .items_stretch()
                     .gap_4()
                     .child(requirement(
                         "energy_performance",
@@ -535,13 +552,8 @@ impl ResultView {
                     .child(heading(tr("rule.basis"), None, cx))
                     .child(div().h_2())
                     .child(fact(
-                        "fossil_free",
-                        tr(if rules.fossil_free {
-                            "rule.yes"
-                        } else {
-                            "rule.no"
-                        })
-                        .into(),
+                        "fossil_combustion",
+                        text::fossil_combustion(rules).into(),
                     ))
                     .child(fact(
                         "geographic_factor",
@@ -595,7 +607,6 @@ impl ResultView {
                     ))
                     .children(uses),
             )
-            .child(label(tr("rule.disclaimer"), cx))
     }
 }
 

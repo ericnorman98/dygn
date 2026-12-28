@@ -404,6 +404,7 @@ impl Render for ChoiceField {
                     .id(self.key.clone())
                     .small()
                     .w_full()
+                    .placeholder(tr("action.select"))
                     .search_placeholder(tr("action.search"))
                     .empty(|_, cx| {
                         div()

@@ -1,7 +1,7 @@
 //! The words on screen, from `locales/`.
 
 use dygn_core::climate::ClimateError;
-use dygn_core::compliance::{ComplianceError, Level};
+use dygn_core::compliance::{Compliance, ComplianceError, Level};
 use dygn_core::file::FileError;
 use dygn_core::model::{Category, EnergyCarrier};
 use dygn_core::validate::{Finding, Place, Problem};
@@ -100,10 +100,10 @@ pub fn place(project: &dygn_core::model::Project, place: Place) -> SharedString 
     }
 }
 
-pub fn file_error(error: &FileError) -> SharedString {
+pub fn file_error(error: &FileError, io_key: &str) -> SharedString {
     match error {
         FileError::Io { path, source } => {
-            t!("error.file_io", path = path.display(), cause = source)
+            t!(io_key, path = path.display(), cause = source)
         }
         FileError::NotAProject(_) => t!("error.not_a_project"),
         FileError::TooNew(_) => t!("error.too_new"),
@@ -128,8 +128,26 @@ pub fn compliance_error(error: &ComplianceError) -> SharedString {
             .into_owned()
             .into(),
         ComplianceError::NoDesignTemperature => tr("error.no_design_temperature"),
-        ComplianceError::Simulation(_) => tr("error.simulation"),
+        ComplianceError::Simulation(_) => tr("error.rule_simulation"),
     }
+}
+
+pub fn compliance_help(error: &ComplianceError) -> SharedString {
+    let message = compliance_error(error);
+    let action = match error {
+        ComplianceError::UnknownMunicipality(_) => tr("error.select_municipality"),
+        ComplianceError::NoDesignTemperature => tr("error.select_place"),
+        ComplianceError::Simulation(_) => return message,
+    };
+    format!("{message} {action}").into()
+}
+
+pub fn fossil_combustion(rules: &Compliance) -> SharedString {
+    tr(if rules.fossil_free {
+        "rule.no"
+    } else {
+        "rule.yes"
+    })
 }
 
 #[cfg(test)]
@@ -155,18 +173,20 @@ mod tests {
 
     #[test]
     fn every_text_that_the_code_asks_for_exists() {
-        let texts =
-            std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("locales/sv.yml"))
-                .unwrap();
+        let app = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let texts = std::fs::read_to_string(app.join("locales/sv.yml")).unwrap();
         let sections: BTreeSet<&str> = texts
             .lines()
             .filter_map(|line| line.strip_suffix(':'))
             .filter(|s| !s.starts_with(' '))
             .collect();
-        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let sources = std::fs::read_dir(app.join("src"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .chain([app.join("examples/film.rs")]);
         let mut missing = Vec::new();
-        for entry in std::fs::read_dir(source).unwrap() {
-            for text in literals(&entry.unwrap().path()) {
+        for path in sources {
+            for text in literals(&path) {
                 let is_key = text.split_once('.').is_some_and(|(section, rest)| {
                     sections.contains(section)
                         && !rest.is_empty()

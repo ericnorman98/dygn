@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use dygn_core::climate::Climate;
 use dygn_core::compliance::{Compliance, ComplianceError, Level, check};
@@ -24,7 +24,6 @@ pub struct Calculation {
     pub climate: Climate,
     pub results: Results,
     pub rules: Result<Compliance, ComplianceError>,
-    pub took: Duration,
 }
 
 pub enum Status {
@@ -57,10 +56,13 @@ fn load_climate(choice: &ClimateChoice) -> Result<Climate, SharedString> {
         ClimateChoice::Library(id) => Climate::from_library(id),
         ClimateChoice::File(path) => {
             let content = std::fs::read_to_string(path).map_err(|source| {
-                text::file_error(&FileError::Io {
-                    path: path.into(),
-                    source,
-                })
+                text::file_error(
+                    &FileError::Io {
+                        path: path.into(),
+                        source,
+                    },
+                    "error.read_file",
+                )
             })?;
             Climate::from_epw(&content)
         }
@@ -70,14 +72,12 @@ fn load_climate(choice: &ClimateChoice) -> Result<Climate, SharedString> {
 
 fn work(project: &Project, level: Level) -> Result<Calculation, SharedString> {
     let climate = load_climate(&project.site.climate)?;
-    let started = Instant::now();
     let results = calculate(project, &climate).map_err(|_| text::tr("error.simulation"))?;
     let rules = check(project, &climate, level);
     Ok(Calculation {
         climate,
         results,
         rules,
-        took: started.elapsed(),
     })
 }
 

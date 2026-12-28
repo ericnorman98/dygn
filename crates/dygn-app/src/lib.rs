@@ -4,6 +4,8 @@
 
 extern crate gpui_kit as gpui;
 
+// rust-i18n reads the file at compile time but does not tell Cargo to watch it.
+const _: &str = include_str!("../locales/sv.yml");
 rust_i18n::i18n!("locales", fallback = "sv");
 
 mod app;
@@ -25,4 +27,5 @@ mod theme;
 pub use app::{ExportReport, MainWindow, init, window_options};
 pub use nav::{List, Page};
 pub use session::Status;
+pub use text::tr;
 pub use theme::toggle as toggle_theme;

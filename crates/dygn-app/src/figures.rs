@@ -115,7 +115,7 @@ fn figures(calculation: &Calculation, cx: &App) -> AnyElement {
         Err(error) => div()
             .text_size(px(13.0))
             .text_color(palette(cx).bad)
-            .child(text::compliance_error(error))
+            .child(text::compliance_help(error))
             .into_any_element(),
     };
     v_flex()

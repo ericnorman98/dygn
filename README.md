@@ -1,83 +1,99 @@
 # Dygn
 
-Energiberäkning för byggnader, timme för timme under ett typår. Dygn räknar fram byggnadens
-energibalans och jämför den med kraven i BFS 2026:9. Programmet är fristående och har ingen koppling
-till andra beräkningsprogram eller deras företag.
+Dygn beräknar en byggnads energibalans för varje timme under ett typår. Programmet visar
+värmebehov, kylbehov och köpt energi samt jämför E-tal, Um och Pel med kraven i BFS 2026:9.
 
-**[Se filmen och ladda ner för Windows eller Linux](https://ericnorman98.github.io/dygn/)**
+[Ladda ner Dygn för Windows eller Linux](https://github.com/ericnorman98/dygn/releases/latest)
+· [Se filmen om exempelvillan](https://ericnorman98.github.io/dygn/#film)
 
-## Starta
+## Starta Dygn
 
-Packa upp filen från [den senaste versionen](https://github.com/ericnorman98/dygn/releases/latest)
-och starta `dygn.exe` på Windows eller `dygn` på Linux. Programmet är inte signerat, så Windows kan
-varna första gången. På Linux behövs en drivrutin för Vulkan.
+Packa upp filen och starta `dygn.exe` på Windows eller `dygn` på Linux. Windows kan visa en varning
+vid första start eftersom programmet är osignerat. Linux kräver en grafikdrivrutin med stöd för Vulkan.
 
-Vill du bygga det själv: installera [Rust](https://rustup.rs) och kör `cargo run --release`.
+Dygn öppnar en exempelvilla på 160 m² i Göteborg när du startar programmet eller väljer
+**Arkiv → Nytt projekt**. Spara ditt projekt med **Arkiv → Spara som**.
 
-Dygn öppnas med en exempelvilla. Ändra den, eller spara den under ett nytt namn och börja där.
+## Projekt och resultat
 
-## Så är det upplagt
+1. Välj klimatort och kommun under **Projekt och plats**. Klimatorten styr väderdata och kommunen
+   bestämmer den geografiska justeringsfaktorn.
+2. Ange material och skikttjocklekar under **Byggdelar**. Under **Fönstertyper** anger du
+   U-värde, g-värde, glasandel och eventuella solskydd.
+3. Ange temperaturer, luftflöden och internlaster under **Driftfall**. Välj fläktar,
+   värmeåtervinning och batterier under **Luftbehandling**.
+4. Lägg in ytor, fönster, dörrar och köldbryggor under **Zoner**. Välj aggregat och ordinarie
+   driftfall för varje zon. Ange avvikande tider efter datum, veckodag och klockslag.
+5. Välj system för värme, tappvarmvatten, kyla och solel under **Installationer**.
 
-| Del | Innehåll |
-| --- | --- |
-| Till vänster | Projekt och plats, byggdelar, fönstertyper, driftfall, luftbehandling, zoner, installationer och resultat |
-| I mitten | Den sida du har valt |
-| Till höger | Nyckeltal och krav, som räknas om medan du skriver |
+Nyckeltalen uppdateras när du ändrar indata. **Energibalans** visar tillförd och avgiven värme
+samt köpt energi. **Energiflöden** visar månads- och årsvärden i kWh. Under **Temperatur och effekt**
+visar årsvyn dygnsmedelvärden. Välj en månad för att se timvärden för en zon.
 
-Rapporten sparas som en webbsida som du skriver ut eller sparar som PDF i webbläsaren. Timvärdena
-sparas som en CSV-fil som Excel öppnar. Egna klimatfiler läses i formatet EPW.
+- **Arkiv → Skapa rapport** sparar en HTML-fil. Skriv ut rapporten eller spara den som PDF i webbläsaren.
+- **Arkiv → Exportera timvärden** sparar en CSV-fil med en rad per timme och kolumner för varje zon.
+  Tiden anges i normaltid. Filen kan öppnas i Excel med semikolon som fältavgränsare och komma
+  som decimaltecken.
 
-## Vad beräkningen omfattar
+## Beräkningsmodell
 
-- Värmelagring i väggar, bjälklag och mark, köldbryggor och luftläckning av vind och temperatur
-- Sol genom fönster, solskydd och horisont
-- Flera zoner med driftfall per dag, veckodag och timme
-- Ventilation med återvinning och batterier, vädring genom fönster
-- Värmepump, panna, fjärrvärme, kylmaskin, fjärrkyla, solfångare med tank och solceller
-- E-tal, Um och Pel enligt BFS 2026:9
+- Värmelagring i väggar, bjälklag och mark, förluster genom köldbryggor samt luftläckning till följd
+  av vind och temperaturskillnader.
+- Solinstrålning genom fönster med hänsyn till solskydd och skymmande hinder.
+- Ventilation med värmeåtervinning, värme- och kylbatterier samt vädring genom fönster.
+- Värmepump, panna, fjärrvärme, kylmaskin, fjärrkyla, solfångare med ackumulatortank och solceller.
 
-## Vad den inte omfattar
+### Begränsningar
 
 - Zonerna utbyter ingen värme med varandra.
-- Fukt beräknas inte, inte heller den kyla som går åt till att avfukta luften.
-- Golvvärme räknas som annan värme, utan extra förlust till marken.
-- All värme går till luften, och termostaten känner av luftens temperatur.
-- Solen sprids jämnt över rummets ytor.
+- Fukt och kylbehov för avfuktning ingår inte.
+- Golvvärme behandlas som annan rumsvärme, utan extra värmeförlust till marken.
+- Rumsvärmen tillförs luften. Termostaten styr efter lufttemperaturen.
+- Solvärmen som träffar rummets ytor fördelas jämnt över dem.
 
-## Hur säker den är
+### Krav enligt BFS 2026:9
 
-Dygn är provat mot fyra av fallen i den internationella standarden ASHRAE 140-2020, som jämför
-energiprogram med varandra. Värdena är årets behov i MWh, och intervallet är spridningen mellan sex
-etablerade program.
+Dygn jämför energiprestandatal (E-tal), genomsnittligt U-värde (Um) och specifik eleffekt (Pel)
+med gränsvärdena för vald kravnivå. E-tal och Pel beräknas för normalt brukande. Energibalansen
+och timvärdena följer projektets driftfall.
 
-| Fall | Värme | Intervall | Kyla | Intervall |
-| --- | --- | --- | --- | --- |
-| 600, lätt, fönster i söder | 4,13 | 3,99–4,50 | 5,63 | 5,43–6,16 |
-| 620, lätt, fönster i öster och väster | 4,37 | 4,09–4,72 | 3,93 | 3,84–4,40 |
-| 900, tung, fönster i söder | **1,84** | 1,38–1,81 | **2,79** | 2,27–2,71 |
-| 920, tung, fönster i öster och väster | 3,46 | 2,96–3,61 | 2,92 | 2,55–3,13 |
+Kontrollera följande antaganden mot föreskriften innan du lämnar in en beräkning till en myndighet.
 
-Fall 900 ligger alltså 1 % över intervallet för värme och 3 % över för kyla. Resten av standarden är
-inte provad, och resultaten är inte jämförda med något annat svenskt beräkningsprogram. **Räkna några
-kända projekt parallellt innan Dygn används i skarpt läge.**
+- Pel beräknas med medeleffekten för tappvarmvatten och internlasten vid normalt brukande.
+- I beräkningen av Pel antas luftläckningen vara en tjugondel av läckningen vid 50 Pa.
+- Gränsen för vädring hämtas från zonens ordinarie driftfall även vid normalt brukande.
+  Vädringen begränsas till 4 luftomsättningar per timme.
 
-### Tolkningar av BFS 2026:9
+## Testresultat enligt ASHRAE 140-2020
 
-Kontrollera dem mot föreskriften innan resultatet lämnas till en myndighet:
+Jämförelsen omfattar fyra testfall för ett rum i Denver. Tabellen visar årsbehov i MWh.
+Referensintervallen går från lägsta till högsta resultat för standardens sex referensprogram.
 
-- Pel räknas med tappvarmvattnets medeleffekt och med den normala internlasten.
-- Luftläckningen i Pel uppskattas till en tjugondel av läckningen vid 50 Pa.
-- Föreskriften nämner inte vädring. Projektets egen vädring används därför även i kravberäkningen.
-- Vädringen är högst 4 luftomsättningar per timme. Det är ett antagande.
+| Fall och fönsterplacering | Värme | Referensintervall | Kyla | Referensintervall |
+| --- | ---: | ---: | ---: | ---: |
+| 600, lätt stomme, söder | 4,13 | 3,99–4,50 | 5,63 | 5,43–6,16 |
+| 620, lätt stomme, öster och väster | 4,37 | 4,09–4,72 | 3,92 | 3,84–4,40 |
+| 900, tung stomme, söder | **1,84** | 1,38–1,81 | **2,79** | 2,27–2,71 |
+| 920, tung stomme, öster och väster | 3,46 | 2,96–3,61 | 2,92 | 2,55–3,13 |
+
+I fall 900 ligger värmebehovet cirka 1 % över referensintervallet och kylbehovet cirka 3 % över.
+Övriga fall i standarden har inte testats. Jämför resultaten med ett känt projekt innan du använder
+dem i projekteringen.
 
 ## Klimatdata
 
-Klimatet för 16 orter bygger på öppna data från SMHI: väderstationernas observationer och
-strålningsmodellen STRÅNG, 2006–2025. Data är bearbetade: varje månad kommer från det år som var mest
-typiskt. SMHI:s öppna data har licensen Creative Commons Erkännande 4.0, så SMHI ska anges som källa
-och bearbetningen framgå. Rapporten gör det.
+Dygn innehåller typår för 16 svenska orter. Under **Redigera → Välj klimatfil (EPW)** kan du
+läsa in egna väderdata för energibalansen. Kravkontrollen kräver en inbyggd klimatort eftersom
+Dygn hämtar dimensionerande vinterutetemperatur därifrån.
 
-STRÅNG är en modell. Jämfört med uppmätt sol ligger den mellan 8 % under (Kiruna) och 7 % över (Lund),
-och inom 3 % på sju andra platser.
+Typåren bygger på SMHI:s stationsobservationer och solstrålning från modellen STRÅNG för perioden
+2006–2025. För varje kalendermånad väljs en representativ månad utifrån temperatur, solstrålning
+och vind. SMHI:s öppna data har licensen [Creative Commons Erkännande 4.0](https://creativecommons.org/licenses/by/4.0/).
 
-Så görs filerna om: `cargo run --release -p climate-builder`.
+Jämfört med uppmätt solstrålning ligger STRÅNG 8 % lägre i Kiruna och 7 % högre i Lund.
+På sju andra platser är avvikelsen högst 3 %.
+
+## Bygg från källkod
+
+Installera [Rust](https://rustup.rs) och kör `cargo run --release -p dygn-app` i projektkatalogen.
+Kör `cargo run --release -p climate-builder` för att återskapa klimatfilerna från SMHI:s data.

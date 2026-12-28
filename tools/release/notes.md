@@ -1,7 +1,7 @@
-Energiberäkning för byggnader, timme för timme.
+- På **Windows** packar du upp `dygn-windows-x86_64.zip` och startar `dygn.exe`.
+  Windows kan visa en varning vid första start eftersom programmet är osignerat.
+- På **Linux** packar du upp `dygn-linux-x86_64.tar.gz` och startar `dygn`.
+  Grafikdrivrutinen behöver stöd för Vulkan.
 
-- **Windows:** packa upp `dygn-windows-x86_64.zip` och starta `dygn.exe`.
-- **Linux:** packa upp `dygn-linux-x86_64.tar.gz` och starta `dygn`. Kräver en drivrutin för Vulkan.
-
-Programmet är inte signerat, så Windows kan varna första gången. Kontrollsummor finns i
-`SHA256SUMS.txt`. Läs om noggrannhet och begränsningar i `LÄSMIG.md` innan du använder resultaten.
+`LÄSMIG.md` innehåller anvisningar, testresultat och modellens begränsningar.
+Kontrollsummorna för båda filerna finns i `SHA256SUMS.txt`.

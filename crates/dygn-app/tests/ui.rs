@@ -13,6 +13,9 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, App, AppContext as _, Entity, TestAppContext, Window, px, size};
 
+/// Tall enough for the longest page with any font, so that no test has to scroll.
+const HEIGHT: f32 = 2400.0;
+
 struct Opened {
     window: AnyWindowHandle,
     view: Entity<MainWindow>,
@@ -25,7 +28,7 @@ fn open(cx: &mut TestAppContext) -> Opened {
 fn open_with_width(width: f32, cx: &mut TestAppContext) -> Opened {
     cx.update(init);
     let mut view = None;
-    let window = cx.open_window(size(px(width), px(1400.0)), |window, cx| {
+    let window = cx.open_window(size(px(width), px(HEIGHT)), |window, cx| {
         let main = MainWindow::new(window, cx);
         view = Some(main.clone());
         Root::new(main, window, cx)

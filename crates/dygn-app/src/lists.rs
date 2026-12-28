@@ -247,7 +247,11 @@ impl Render for ListView {
                 )))
                 .child(
                     button(
-                        if in_use { "remove_in_use" } else { "remove" },
+                        match (in_use, list) {
+                            (true, List::Zones) => "remove_last_zone",
+                            (true, _) => "remove_in_use",
+                            (false, _) => "remove",
+                        },
                         IconName::Close,
                     )
                     .disabled(in_use)

@@ -25,7 +25,7 @@ mod film {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use dygn_app::{MainWindow, init};
+    use dygn_app::{MainWindow, init, tr};
     use gpui_kit::assets::Assets;
     use gpui_kit::base::Root;
     use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
@@ -76,18 +76,18 @@ mod film {
     }
 
     pub fn demo(film: &mut Film) -> Result<()> {
-        film.say("Börja med en exempelvilla, eller med ett tomt projekt");
+        film.say("film.house");
         film.wait(1.6)?;
-        film.click("Klimatort", Role::ComboBox)?;
-        film.say("Klimatet för 16 svenska orter finns med");
+        film.click(&tr("field.climate"), Role::ComboBox)?;
+        film.say("film.climate");
         film.wait(2.2)?;
         film.press("escape")?;
         film.wait(0.5)?;
 
         film.click("Yttervägg, träregel 290", Role::TreeItem)?;
-        film.say("Bygg upp väggen skikt för skikt");
+        film.say("film.wall");
         film.wait(1.8)?;
-        film.say("Prova 200 mm isolering i stället för 50: allt räknas om direkt");
+        film.say("film.insulation");
         film.look(
             View {
                 x: 960.0,
@@ -100,34 +100,36 @@ mod film {
         film.press("ctrl-a")?;
         film.wait(0.5)?;
         film.type_text("200")?;
+        film.say("film.u_value");
         film.wait(3.2)?;
         film.look(WHOLE, 1.0)?;
 
         film.click("Bostad", Role::TreeItem)?;
-        film.say("Beskriv zonen: ytor, fönster, köldbryggor och drift");
+        film.say("film.zone");
         film.wait(3.2)?;
 
-        film.click("Energibalans", Role::TreeItem)?;
-        film.say("Se vart energin tar vägen, månad för månad");
+        film.click(&tr("nav.balance"), Role::TreeItem)?;
+        film.say("film.balance");
         film.wait(1.4)?;
         film.move_to(point(px(620.0), px(330.0)), 0.9)?;
         film.wait(2.6)?;
 
-        film.click("Timme för timme", Role::TreeItem)?;
-        film.say("Följ temperatur och effekt timme för timme");
+        film.click(&tr("nav.hours"), Role::TreeItem)?;
+        film.say("film.year");
         film.wait(1.8)?;
-        film.click("jan", Role::Tab)?;
+        film.click(&tr("month.short_1"), Role::Tab)?;
+        film.say("film.month");
         film.wait(1.6)?;
-        film.click("jul", Role::Tab)?;
+        film.click(&tr("month.short_7"), Role::Tab)?;
         film.wait(2.2)?;
 
-        film.click("Krav enligt BFS 2026:9", Role::TreeItem)?;
-        film.say("Jämför E-tal, Um och Pel med kraven i BFS 2026:9");
+        film.click(&tr("nav.rules"), Role::TreeItem)?;
+        film.say("film.rules");
         film.wait(3.0)?;
-        film.click("Växla ljust och mörkt", Role::Button)?;
-        film.say("Ljust eller mörkt, som du vill");
+        film.click(&tr("menu.theme"), Role::Button)?;
+        film.say("film.theme");
         film.wait(1.8)?;
-        film.click("Energibalans", Role::TreeItem)?;
+        film.click(&tr("nav.balance"), Role::TreeItem)?;
         film.wait(2.4)
     }
 
@@ -178,20 +180,20 @@ mod film {
             }
             let ends = self.captions.iter().skip(1).map(|(start, _)| *start);
             let mut srt = String::new();
-            for (number, ((start, text), end)) in self
+            for (number, ((start, key), end)) in self
                 .captions
                 .iter()
                 .zip(ends.chain([self.frame_count]))
                 .enumerate()
             {
                 let (start, end) = (timestamp(*start), timestamp(end));
-                write!(srt, "{}\n{start} --> {end}\n{text}\n\n", number + 1)?;
+                write!(srt, "{}\n{start} --> {end}\n{}\n\n", number + 1, tr(key))?;
             }
             Ok(srt)
         }
 
-        fn say(&mut self, caption: &'static str) {
-            self.captions.push((self.frame_count, caption));
+        fn say(&mut self, key: &'static str) {
+            self.captions.push((self.frame_count, key));
         }
 
         fn wait(&mut self, seconds: f32) -> Result<()> {
