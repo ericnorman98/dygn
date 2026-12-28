@@ -1,0 +1,280 @@
+//! Charts drawn by Dygn itself: monthly columns and curves.
+
+use dygn_core::results::Balance;
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    App, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, PathBuilder, SharedString,
+    StatefulInteractiveElement as _, Styled as _, canvas, div, point, px, relative,
+};
+
+use crate::flows::{EMITTED, Flow, SUPPLIED, total};
+use crate::format::number;
+use crate::text::tr;
+use crate::theme::palette;
+
+const AXIS_WIDTH: f32 = 56.0;
+const TICKS: f64 = 5.0;
+
+/// A round step that divides `range` into about five.
+fn nice_step(range: f64) -> f64 {
+    let rough = (range / TICKS).max(1e-9);
+    let power = 10_f64.powf(rough.log10().floor());
+    let factor = [1.0, 2.0, 2.5, 5.0, 10.0]
+        .into_iter()
+        .find(|factor| factor * power >= rough)
+        .unwrap_or(10.0);
+    factor * power
+}
+
+/// The values to mark on an axis that covers `min` to `max`.
+pub fn axis(min: f64, max: f64) -> Vec<f64> {
+    let step = nice_step((max - min).max(1e-6));
+    let (first, last) = ((min / step).floor() as i64, (max / step).ceil() as i64);
+    (first..=last.max(first + 1))
+        .map(|i| i as f64 * step)
+        .collect()
+}
+
+fn decimals(ticks: &[f64]) -> usize {
+    let step = ticks.get(1).unwrap_or(&1.0) - ticks.first().unwrap_or(&0.0);
+    if step >= 1.0 && step.fract() == 0.0 {
+        0
+    } else {
+        1
+    }
+}
+
+/// Grid lines with their values, filling the parent. `child` is drawn on top of them.
+fn with_axis(ticks: &[f64], height: f32, child: impl IntoElement, cx: &App) -> impl IntoElement {
+    let p = palette(cx);
+    let decimals = decimals(ticks);
+    let last = (ticks.len() - 1).max(1) as f32;
+    h_flex()
+        .w_full()
+        .h(px(height))
+        .child(
+            div()
+                .relative()
+                .w(px(AXIS_WIDTH))
+                .h_full()
+                .children(ticks.iter().enumerate().map(|(i, value)| {
+                    div()
+                        .absolute()
+                        .right_2()
+                        .top(relative(1.0 - i as f32 / last))
+                        .mt(px(-8.0))
+                        .text_size(px(11.0))
+                        .text_color(p.quiet)
+                        .child(number(*value, decimals))
+                })),
+        )
+        .child(
+            div()
+                .relative()
+                .flex_1()
+                .h_full()
+                .children((0..ticks.len()).map(|i| {
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .top(relative(1.0 - i as f32 / last))
+                        .h(px(1.0))
+                        .bg(p.line)
+                }))
+                .child(div().absolute().top_0().left_0().size_full().child(child)),
+        )
+}
+
+fn column(
+    id: SharedString,
+    flows: &'static [Flow],
+    balance: &Balance,
+    top: f64,
+    title: SharedString,
+) -> impl IntoElement {
+    let lines: Vec<String> = std::iter::once(title.to_string())
+        .chain(
+            flows
+                .iter()
+                .filter(|flow| (flow.value)(balance) >= 0.5)
+                .map(|flow| format!("{}: {} kWh", flow.name(), number((flow.value)(balance), 0))),
+        )
+        .collect();
+    let tip: SharedString = lines.join("\n").into();
+    v_flex()
+        .id(id)
+        .aria_label(tip.clone())
+        .flex_1()
+        .h_full()
+        .justify_end()
+        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        .children(flows.iter().rev().filter_map(|flow| {
+            let share = (flow.value)(balance) / top;
+            (share > 0.0).then(|| {
+                div()
+                    .w_full()
+                    .h(relative(share as f32))
+                    .flex_shrink_0()
+                    .bg(flow.hsla())
+            })
+        }))
+}
+
+/// For each month, heat in beside heat out.
+pub fn months(balances: &[Balance; 12], height: f32, cx: &App) -> impl IntoElement {
+    let highest = balances
+        .iter()
+        .map(|b| total(SUPPLIED, b).max(total(EMITTED, b)))
+        .fold(1.0, f64::max);
+    let ticks = axis(0.0, highest);
+    let top = ticks.last().copied().unwrap_or(1.0);
+    let name = |month: usize| tr(&format!("month.short_{}", month + 1));
+    let bars = h_flex()
+        .size_full()
+        .children(balances.iter().enumerate().map(|(month, balance)| {
+            let heading = |key: &str| SharedString::from(format!("{}, {}", name(month), tr(key)));
+            h_flex()
+                .flex_1()
+                .h_full()
+                .px(px(5.0))
+                .gap(px(2.0))
+                .child(column(
+                    format!("in-{month}").into(),
+                    SUPPLIED,
+                    balance,
+                    top,
+                    heading("chart.supplied"),
+                ))
+                .child(column(
+                    format!("out-{month}").into(),
+                    EMITTED,
+                    balance,
+                    top,
+                    heading("chart.emitted"),
+                ))
+        }));
+    v_flex()
+        .w_full()
+        .gap_1()
+        .child(with_axis(&ticks, height, bars, cx))
+        .child(h_flex().pl(px(AXIS_WIDTH)).children((0..12).map(|month| {
+            h_flex()
+                .flex_1()
+                .justify_center()
+                .text_size(px(12.0))
+                .text_color(palette(cx).quiet)
+                .child(name(month))
+        })))
+}
+
+pub struct Curve {
+    pub name: SharedString,
+    pub color: Hsla,
+    pub values: Vec<f64>,
+}
+
+/// Curves over the same steps, with labels spread evenly below.
+pub fn curves(
+    curves: Vec<Curve>,
+    below: Vec<SharedString>,
+    height: f32,
+    cx: &App,
+) -> impl IntoElement {
+    let all = || curves.iter().flat_map(|curve| curve.values.iter().copied());
+    let ticks = axis(all().fold(0.0, f64::min), all().fold(0.0, f64::max));
+    let (low, high) = (ticks[0], ticks[ticks.len() - 1]);
+    let legend = h_flex().gap_4().pl(px(AXIS_WIDTH)).children(
+        curves
+            .iter()
+            .map(|curve| legend_entry(curve.color, curve.name.clone(), None, cx)),
+    );
+    let drawing = canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            for curve in &curves {
+                let last = (curve.values.len().max(2) - 1) as f32;
+                let mut path = PathBuilder::stroke(px(1.5));
+                for (i, value) in curve.values.iter().enumerate() {
+                    let share = ((value - low) / (high - low)) as f32;
+                    let at = point(
+                        bounds.left() + bounds.size.width * (i as f32 / last),
+                        bounds.bottom() - bounds.size.height * share,
+                    );
+                    if i == 0 {
+                        path.move_to(at)
+                    } else {
+                        path.line_to(at)
+                    }
+                }
+                // A curve without any extent has nothing to draw.
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, curve.color);
+                }
+            }
+        },
+    )
+    .size_full();
+    v_flex()
+        .w_full()
+        .gap_2()
+        .child(legend)
+        .child(with_axis(&ticks, height, drawing, cx))
+        .child(
+            h_flex()
+                .pl(px(AXIS_WIDTH))
+                .justify_between()
+                .children(below.into_iter().map(|text| {
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(palette(cx).quiet)
+                        .child(text)
+                })),
+        )
+}
+
+pub fn legend_entry(
+    color: Hsla,
+    name: SharedString,
+    value: Option<String>,
+    cx: &App,
+) -> impl IntoElement {
+    h_flex()
+        .gap_2()
+        .text_size(px(13.0))
+        .child(
+            div()
+                .size(px(10.0))
+                .rounded(px(2.0))
+                .flex_shrink_0()
+                .bg(color),
+        )
+        .child(
+            div()
+                .when(value.is_some(), |name| {
+                    name.flex_1().min_w(px(0.0)).truncate()
+                })
+                .child(name),
+        )
+        .children(value.map(|value| {
+            div()
+                .flex_shrink_0()
+                .text_color(palette(cx).quiet)
+                .child(value)
+        }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_axis_has_round_steps_and_covers_the_values() {
+        assert_eq!(axis(0.0, 1870.0), [0.0, 500.0, 1000.0, 1500.0, 2000.0]);
+        assert_eq!(axis(-12.0, 28.0), [-20.0, -10.0, 0.0, 10.0, 20.0, 30.0]);
+        let flat = axis(0.0, 0.0);
+        assert!(flat.len() >= 2 && flat[1] > flat[0]);
+    }
+}

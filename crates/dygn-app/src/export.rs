@@ -1,0 +1,446 @@
+//! The report and the hourly values, as files for other people and programs.
+
+use std::fmt::Write as _;
+
+use dygn_core::compliance::{Level, Requirement};
+use dygn_core::model::Project;
+use dygn_core::results::{Balance, MONTH_DAYS};
+
+use crate::charts::axis;
+use crate::flows::{ELECTRICITY, EMITTED, Flow, SUPPLIED, total};
+use crate::format::number;
+use crate::nav::List;
+use crate::pages::wall_u_value;
+use crate::results::SMALLEST_SHOWN_KWH;
+use crate::session::Calculation;
+use crate::text::{self, tr};
+
+const STYLE: &str = include_str!("report.css");
+
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn row(cells: impl IntoIterator<Item = String>, tag: &str) -> String {
+    let cells: String = cells
+        .into_iter()
+        .map(|cell| format!("<{tag}>{}</{tag}>", escape(&cell)))
+        .collect();
+    format!("<tr>{cells}</tr>")
+}
+
+fn table(header: &[&str], rows: impl IntoIterator<Item = Vec<String>>) -> String {
+    let head = if header.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "<thead>{}</thead>",
+            row(header.iter().map(|key| tr(key).to_string()), "th")
+        )
+    };
+    let body: String = rows.into_iter().map(|cells| row(cells, "td")).collect();
+    format!("<table>{head}<tbody>{body}</tbody></table>")
+}
+
+fn months_chart(months: &[Balance; 12]) -> String {
+    const WIDTH: f64 = 960.0;
+    const HEIGHT: f64 = 220.0;
+    const LEFT: f64 = 60.0;
+    let highest = months
+        .iter()
+        .map(|b| total(SUPPLIED, b).max(total(EMITTED, b)))
+        .fold(1.0, f64::max);
+    let ticks = axis(0.0, highest);
+    let top = ticks.last().copied().unwrap_or(1.0);
+    let y = |value: f64| 10.0 + HEIGHT * (1.0 - value / top);
+    let month_width = (WIDTH - LEFT) / 12.0;
+    let bar_width = month_width * 0.38;
+    let mut svg = format!(
+        r#"<svg viewBox="0 0 {WIDTH} {}" role="img" aria-label="{}">"#,
+        HEIGHT + 40.0,
+        escape(&tr("chart.months"))
+    );
+    // Writing to a string never fails.
+    for tick in &ticks {
+        let _ = write!(
+            svg,
+            r#"<line x1="{LEFT}" x2="{WIDTH}" y1="{0:.1}" y2="{0:.1}" class="grid"/><text x="{1}" y="{2:.1}" class="axis end">{3}</text>"#,
+            y(*tick),
+            LEFT - 8.0,
+            y(*tick) + 4.0,
+            number(*tick, 0)
+        );
+    }
+    for (month, balance) in months.iter().enumerate() {
+        let left = LEFT + month_width * (month as f64 + 0.1);
+        for (side, flows) in [SUPPLIED, EMITTED].into_iter().enumerate() {
+            let x = left + side as f64 * (bar_width + 2.0);
+            let mut below = 0.0;
+            for flow in flows {
+                let value = (flow.value)(balance).max(0.0);
+                let _ = write!(
+                    svg,
+                    r##"<rect x="{x:.1}" y="{:.1}" width="{bar_width:.1}" height="{:.1}" fill="#{:06x}"/>"##,
+                    y(below + value),
+                    value / top * HEIGHT,
+                    flow.color
+                );
+                below += value;
+            }
+        }
+        let _ = write!(
+            svg,
+            r#"<text x="{:.1}" y="{:.1}" class="axis middle">{}</text>"#,
+            left + bar_width,
+            HEIGHT + 30.0,
+            tr(&format!("month.short_{}", month + 1))
+        );
+    }
+    svg + "</svg>"
+}
+
+fn flow_table(flows: &[Flow], calculation: &Calculation, has_total: bool) -> String {
+    let results = &calculation.results;
+    let periods = || results.months.iter().chain([&results.year]);
+    let month_keys: Vec<String> = (1..=12)
+        .map(|month| format!("month.short_{month}"))
+        .collect();
+    let header: Vec<&str> = std::iter::once("table.flow")
+        .chain(month_keys.iter().map(String::as_str))
+        .chain(["table.year"])
+        .collect();
+    let mut rows: Vec<Vec<String>> = flows
+        .iter()
+        .map(|flow| {
+            std::iter::once(flow.name().to_string())
+                .chain(periods().map(|b| number((flow.value)(b), 0)))
+                .collect()
+        })
+        .collect();
+    if has_total {
+        rows.push(
+            std::iter::once(tr("chart.total").to_string())
+                .chain(periods().map(|b| number(total(flows, b), 0)))
+                .collect(),
+        );
+    }
+    table(&header, rows)
+}
+
+fn legend(flows: &[Flow], year: &Balance) -> String {
+    let entries: String = flows
+        .iter()
+        .filter(|flow| (flow.value)(year) >= SMALLEST_SHOWN_KWH)
+        .map(|flow| {
+            format!(
+                r##"<li><i style="background:#{:06x}"></i>{}</li>"##,
+                flow.color,
+                escape(&flow.name())
+            )
+        })
+        .collect();
+    format!("<ul class=\"legend\">{entries}</ul>")
+}
+
+fn rules(calculation: &Calculation) -> String {
+    let rules = match &calculation.rules {
+        Ok(rules) => rules,
+        Err(error) => return format!("<p>{}</p>", escape(&text::compliance_error(error))),
+    };
+    let line = |key: &str, r: &Requirement, unit: &str, decimals: usize| {
+        vec![
+            tr(&format!("rule.{key}")).to_string(),
+            format!("{} {unit}", number(r.value, decimals)),
+            format!("{} {unit}", number(r.limit, decimals)),
+            tr(if r.is_met() {
+                "rule.met"
+            } else {
+                "rule.not_met"
+            })
+            .to_string(),
+        ]
+    };
+    let requirements = table(
+        &[
+            "table.requirement",
+            "table.building",
+            "table.limit",
+            "table.verdict",
+        ],
+        [
+            line("energy_performance", &rules.energy_performance, "kWh/m²", 0),
+            line("mean_u", &rules.mean_u, "W/m²K", 2),
+            line("electric_power", &rules.electric_power, "W/m²", 1),
+        ],
+    );
+    let fact = |key: &str, value: String| vec![tr(&format!("rule.{key}")).to_string(), value];
+    let facts = table(
+        &[],
+        [
+            fact(
+                "fossil_free",
+                tr(if rules.fossil_free {
+                    "rule.yes"
+                } else {
+                    "rule.no"
+                })
+                .into(),
+            ),
+            fact("geographic_factor", number(rules.geographic_factor, 1)),
+            fact(
+                "design_temperature",
+                format!("{} °C", number(rules.design_temperature_c, 1)),
+            ),
+            fact(
+                "time_constant",
+                format!("{} h", number(rules.time_constant_h, 0)),
+            ),
+        ],
+    );
+    format!("{requirements}{facts}")
+}
+
+fn envelope(project: &Project) -> String {
+    let parts = project.zones.iter().flat_map(|zone| {
+        let parts = zone.parts.iter().map(|part| {
+            let construction = project.construction(part.construction);
+            vec![
+                zone.name.clone(),
+                part.name.clone(),
+                construction.map_or_else(String::new, |c| c.name.clone()),
+                number(part.area_m2, 1),
+                construction.map_or_else(String::new, |c| number(wall_u_value(c), 3)),
+            ]
+        });
+        let windows = zone.windows.iter().map(|window| {
+            let kind = project.window_type(window.window_type);
+            vec![
+                zone.name.clone(),
+                window.name.clone(),
+                kind.map_or_else(String::new, |k| k.name.clone()),
+                number(window.area_m2, 1),
+                kind.map_or_else(String::new, |k| number(k.u_w_m2k, 2)),
+            ]
+        });
+        parts.chain(windows).collect::<Vec<_>>()
+    });
+    table(
+        &[
+            "table.zone",
+            "field.name",
+            "field.construction",
+            "table.area",
+            "table.u_value",
+        ],
+        parts,
+    )
+}
+
+/// A page that any browser shows and prints. It holds everything it needs, in one file.
+pub fn report(project: &Project, calculation: &Calculation, level: Level, date: &str) -> String {
+    let results = &calculation.results;
+    let info = &project.info;
+    let facts = table(
+        &[],
+        [
+            ("field.property", info.property.clone()),
+            ("field.project_number", info.number.clone()),
+            ("field.company", info.company.clone()),
+            ("field.engineer", info.engineer.clone()),
+            ("report.date", date.to_owned()),
+            ("field.climate", calculation.climate.name.clone()),
+            ("field.municipality", project.site.municipality.clone()),
+            (
+                "rule.floor_area",
+                format!("{} m²", number(results.floor_area_m2, 1)),
+            ),
+            ("rule.level", text::level(level).to_string()),
+            ("field.notes", info.notes.clone()),
+        ]
+        .into_iter()
+        .filter(|(_, value)| !value.trim().is_empty())
+        .map(|(key, value)| vec![tr(key).to_string(), value]),
+    );
+    let bought = results
+        .bought
+        .building
+        .iter()
+        .map(|(carrier, energy)| (text::carrier(*carrier), *energy))
+        .chain([(
+            tr("flow.activity_electricity"),
+            results.bought.activity_electricity,
+        )])
+        .map(|(name, energy)| {
+            vec![
+                name.to_string(),
+                number(energy, 0),
+                number(energy / results.floor_area_m2, 1),
+            ]
+        });
+    let bought = table(
+        &["table.carrier", "report.energy_kwh", "report.energy_kwh_m2"],
+        bought,
+    );
+    let zones = List::Zones.items(project).len();
+    let title = escape(&info.name);
+    let heading = |key: &str| format!("<h2>{}</h2>", escape(&tr(key)));
+    let sections = [
+        format!(
+            "<header><p>{}</p><h1>{title}</h1></header>{facts}",
+            escape(&tr("report.title"))
+        ),
+        heading("nav.rules") + &rules(calculation),
+        heading("chart.bought") + &bought,
+        heading("chart.months")
+            + &months_chart(&results.months)
+            + &format!(
+                "<div class=\"legends\"><div><h3>{}</h3>{}</div><div><h3>{}</h3>{}</div></div>",
+                escape(&tr("chart.supplied")),
+                legend(SUPPLIED, &results.year),
+                escape(&tr("chart.emitted")),
+                legend(EMITTED, &results.year)
+            ),
+        heading("report.flows")
+            + &format!("<h3>{}</h3>", escape(&tr("table.supplied")))
+            + &flow_table(SUPPLIED, calculation, true)
+            + &format!("<h3>{}</h3>", escape(&tr("table.emitted")))
+            + &flow_table(EMITTED, calculation, true)
+            + &format!("<h3>{}</h3>", escape(&tr("table.electricity")))
+            + &flow_table(ELECTRICITY, calculation, false),
+        heading("report.envelope") + &envelope(project),
+        format!(
+            "<footer><p>{}</p><p>{}</p></footer>",
+            escape(&tr("rule.disclaimer")),
+            escape(&rust_i18n::t!(
+                "report.made_with",
+                version = env!("CARGO_PKG_VERSION"),
+                zones = zones,
+                source = calculation.climate.source
+            ))
+        ),
+    ];
+    let body: String = sections
+        .iter()
+        .map(|section| format!("<section>{section}</section>"))
+        .collect();
+    format!(
+        "<!DOCTYPE html><html lang=\"sv\"><head><meta charset=\"utf-8\"><title>{title}</title><style>{STYLE}</style></head><body>{body}</body></html>"
+    )
+}
+
+/// Every hour of the year, for Excel: semicolons and decimal commas.
+pub fn hours(project: &Project, calculation: &Calculation) -> String {
+    const KEYS: [&str; 10] = [
+        "indoor",
+        "operative",
+        "heating",
+        "cooling",
+        "solar",
+        "transmission",
+        "ventilation",
+        "infiltration",
+        "airing",
+        "hot_water",
+    ];
+    let plain = |value: f64, decimals: usize| format!("{value:.decimals$}").replace('.', ",");
+    // Excel reads the file as UTF-8 only when it starts with a byte order mark.
+    let mut text = String::from("\u{feff}");
+    text += &tr("export.time");
+    let _ = write!(text, ";{}", tr("export.outdoor"));
+    for zone in &project.zones {
+        for key in KEYS {
+            let name = zone.name.replace([';', '\n', '"'], " ");
+            let _ = write!(text, ";{name}: {}", tr(&format!("export.{key}")));
+        }
+    }
+    text.push_str("\r\n");
+    let mut hour_of_year = 0;
+    for (month, days) in MONTH_DAYS.iter().enumerate() {
+        for hour in 0..days * 24 {
+            let outdoor_c = calculation.climate.hours[hour_of_year].temperature_c;
+            let _ = write!(
+                text,
+                "{:02}-{:02} {:02}:00;{}",
+                month + 1,
+                hour / 24 + 1,
+                hour % 24,
+                plain(outdoor_c, 1)
+            );
+            for zone in &calculation.results.simulation.zones {
+                let h = &zone[hour_of_year];
+                for temperature_c in [h.indoor_c, h.operative_c] {
+                    let _ = write!(text, ";{}", plain(temperature_c, 2));
+                }
+                for power_w in [
+                    h.heating_w + h.coil_heating_w,
+                    h.cooling_w + h.coil_cooling_w,
+                    h.solar_w,
+                    h.transmission_w + h.window_transmission_w + h.ground_w,
+                    h.ventilation_w - h.recovered_w,
+                    h.infiltration_w,
+                    h.airing_w,
+                    h.hot_water_w,
+                ] {
+                    let _ = write!(text, ";{}", plain(power_w, 0));
+                }
+            }
+            text.push_str("\r\n");
+            hour_of_year += 1;
+        }
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use dygn_core::climate::Climate;
+    use dygn_core::compliance::check;
+    use dygn_core::library::example_house;
+    use dygn_core::results::calculate;
+
+    use super::*;
+
+    fn calculated(project: &Project) -> Calculation {
+        let climate = Climate::from_library("malmo").unwrap();
+        Calculation {
+            results: calculate(project, &climate).unwrap(),
+            rules: check(project, &climate, Level::NewNearlyZeroEnergy),
+            climate,
+            took: Duration::ZERO,
+        }
+    }
+
+    #[test]
+    fn the_report_shows_names_as_they_were_written() {
+        let mut project = example_house();
+        project.info.name = "Rör & Luft <Söder>".to_owned();
+        project.zones[0].name = "<script>".to_owned();
+        let page = report(
+            &project,
+            &calculated(&project),
+            Level::NewNearlyZeroEnergy,
+            "2026-12-28",
+        );
+        assert!(page.contains("<h1>Rör &amp; Luft &lt;Söder&gt;</h1>"));
+        assert!(!page.contains("<script>"));
+        assert!(!page.contains("NaN"));
+    }
+
+    #[test]
+    fn the_hours_have_the_same_columns_on_every_row() {
+        let mut project = example_house();
+        project.zones[0].name = "A;B".to_owned();
+        let text = hours(&project, &calculated(&project));
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 8761);
+        let columns = lines[0].split(';').count();
+        assert!(lines.iter().all(|line| line.split(';').count() == columns));
+        assert!(lines[1].starts_with("01-01 00:00;"));
+        assert!(lines[8760].starts_with("12-31 23:00;"));
+    }
+}

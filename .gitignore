@@ -1,0 +1,4 @@
+/target/
+/arbete/
+# Fetched by tools/fetch-test-weather.sh
+/crates/dygn-core/tests/data/

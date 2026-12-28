@@ -1,0 +1,189 @@
+//! The energy flows in and out of the building, with their names and colours.
+
+use dygn_core::results::Balance;
+use gpui_kit::{Hsla, SharedString, rgb};
+
+use crate::text::tr;
+
+pub struct Flow {
+    pub key: &'static str,
+    pub color: u32,
+    pub value: fn(&Balance) -> f64,
+}
+
+impl Flow {
+    pub fn name(&self) -> SharedString {
+        tr(&format!("flow.{}", self.key))
+    }
+
+    pub fn hsla(&self) -> Hsla {
+        rgb(self.color).into()
+    }
+}
+
+/// Heat in. What the building's mass gives off counts here, and what it takes up in `EMITTED`.
+pub const SUPPLIED: &[Flow] = &[
+    Flow {
+        key: "solar",
+        color: 0x00F0_B43C,
+        value: |b| b.solar,
+    },
+    Flow {
+        key: "people",
+        color: 0x00E0_8F6B,
+        value: |b| b.people,
+    },
+    Flow {
+        key: "electricity_heat",
+        color: 0x0093_6BB0,
+        value: |b| b.activity_electricity + b.building_electricity + b.fan_heat,
+    },
+    Flow {
+        key: "recovered",
+        color: 0x0086_B89B,
+        value: |b| b.recovered,
+    },
+    Flow {
+        key: "solar_heat",
+        color: 0x00D9_C36A,
+        value: |b| b.solar_heat,
+    },
+    Flow {
+        key: "heat_pump_heat",
+        color: 0x00D9_7F2E,
+        value: |b| b.heat_pump_heat,
+    },
+    Flow {
+        key: "boiler_heat",
+        color: 0x00A8_4316,
+        value: |b| b.boiler_heat,
+    },
+    Flow {
+        key: "from_storage",
+        color: 0x00B8_B0A0,
+        value: |b| b.from_storage.max(0.0),
+    },
+];
+
+/// Heat out.
+pub const EMITTED: &[Flow] = &[
+    Flow {
+        key: "transmission",
+        color: 0x0027_4C77,
+        value: |b| b.transmission,
+    },
+    Flow {
+        key: "window_transmission",
+        color: 0x0045_83B5,
+        value: |b| b.window_transmission,
+    },
+    Flow {
+        key: "ground",
+        color: 0x007A_6A55,
+        value: |b| b.ground,
+    },
+    Flow {
+        key: "infiltration",
+        color: 0x0093_BFD9,
+        value: |b| b.infiltration,
+    },
+    Flow {
+        key: "airing",
+        color: 0x00B3_5C8A,
+        value: |b| b.airing,
+    },
+    Flow {
+        key: "ventilation",
+        color: 0x002F_8F8B,
+        value: |b| b.ventilation,
+    },
+    Flow {
+        key: "hot_water",
+        color: 0x005E_6FC2,
+        value: |b| b.hot_water,
+    },
+    Flow {
+        key: "circulation_loss",
+        color: 0x00A5_A0D6,
+        value: |b| b.circulation_loss,
+    },
+    Flow {
+        key: "cooling",
+        color: 0x007F_D1CF,
+        value: |b| b.cooling,
+    },
+    Flow {
+        key: "to_storage",
+        color: 0x00B8_B0A0,
+        value: |b| (-b.from_storage).max(0.0),
+    },
+];
+
+/// Electricity to and from the installations, for the specification.
+pub const ELECTRICITY: &[Flow] = &[
+    Flow {
+        key: "heat_pump_electricity",
+        color: 0,
+        value: |b| b.heat_pump_electricity,
+    },
+    Flow {
+        key: "fan_electricity",
+        color: 0,
+        value: |b| b.fan_electricity,
+    },
+    Flow {
+        key: "auxiliary_electricity",
+        color: 0,
+        value: |b| b.auxiliary_electricity,
+    },
+    Flow {
+        key: "building_electricity",
+        color: 0,
+        value: |b| b.building_electricity,
+    },
+    Flow {
+        key: "activity_electricity",
+        color: 0,
+        value: |b| b.activity_electricity,
+    },
+    Flow {
+        key: "solar_cells",
+        color: 0,
+        value: |b| b.solar_cells,
+    },
+    Flow {
+        key: "solar_cells_used",
+        color: 0,
+        value: |b| b.solar_cells_used,
+    },
+];
+
+pub fn total(flows: &[Flow], balance: &Balance) -> f64 {
+    flows.iter().map(|flow| (flow.value)(balance)).sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use dygn_core::climate::Climate;
+    use dygn_core::library::example_house;
+    use dygn_core::results::calculate;
+
+    use super::*;
+
+    /// A flow that is added to the engine but forgotten here would show as a difference.
+    #[test]
+    fn the_lists_hold_every_flow_in_the_balance() {
+        let climate = Climate::from_library("umea").unwrap();
+        let results = calculate(&example_house(), &climate).unwrap();
+        for balance in results.months.iter().chain([&results.year]) {
+            let (supplied, emitted) = (total(SUPPLIED, balance), total(EMITTED, balance));
+            let stored = (-balance.from_storage).max(0.0);
+            assert!((supplied - balance.supplied() - stored).abs() < 1e-6);
+            assert!((emitted - balance.emitted() - stored).abs() < 1e-6);
+            assert!(
+                (supplied - emitted).abs() < 1e-3 * emitted,
+                "{supplied} {emitted}"
+            );
+        }
+    }
+}

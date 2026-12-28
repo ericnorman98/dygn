@@ -1,0 +1,15 @@
+[package]
+name = "dygn-core"
+description = "The energy calculation: building model, hourly simulation, systems and compliance"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

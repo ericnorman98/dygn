@@ -1,0 +1,762 @@
+//! The window: menu, navigation, page and key figures.
+
+use std::path::{Path, PathBuf};
+
+use dygn_core::file::EXTENSION;
+use dygn_core::model::ClimateChoice;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::list::ListItem;
+use gpui_kit::component::menu::AppMenuBar;
+use gpui_kit::component::notification::Notification;
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::status_bar::StatusBar;
+use gpui_kit::component::tree::{TreeState, tree};
+use gpui_kit::component::{
+    IconName, Sizable as _, ThemeMode, TitleBar, WindowExt as _, h_flex, v_flex,
+};
+use gpui_kit::{
+    Action, AnyView, App, AppContext as _, AsyncWindowContext, Context, Entity, FocusHandle,
+    FontWeight, InteractiveElement as _, IntoElement, KeyBinding, Menu, MenuItem,
+    ParentElement as _, PathPromptOptions, PromptLevel, Render, SharedString, Styled as _,
+    Subscription, WeakEntity, Window, WindowOptions, actions, div, px, size,
+};
+use rust_i18n::t;
+
+use crate::export;
+use crate::fields::label;
+use crate::figures::Figures;
+use crate::form::{Builder, FormView};
+use crate::format::number;
+use crate::lists::{ListView, Open};
+use crate::nav::{self, List, Page};
+use crate::pages;
+use crate::results::ResultView;
+use crate::session::{Session, Status};
+use crate::text::{self, tr};
+use crate::theme::{self, palette};
+
+actions!(
+    dygn,
+    [
+        NewProject,
+        OpenProject,
+        Save,
+        SaveAs,
+        ChooseClimate,
+        ExportReport,
+        ExportHours,
+        Undo,
+        Redo,
+        ToggleTheme,
+        Quit
+    ]
+);
+
+const CONTEXT: &str = "Dygn";
+const NAVIGATION_WIDTH: f32 = 250.0;
+const FIGURES_WIDTH: f32 = 290.0;
+/// Narrower than this, the figures in a wide table would run into each other.
+const WIDE_TABLE: f32 = 860.0;
+
+pub struct MainWindow {
+    session: Entity<Session>,
+    page: Page,
+    view: AnyView,
+    figures: Entity<Figures>,
+    menu: Entity<AppMenuBar>,
+    tree: Entity<TreeState>,
+    tree_pages: Vec<(SharedString, Page)>,
+    open_lists: Vec<List>,
+    /// The version of the project's layout that the page was built for.
+    built_for: u64,
+    focus: FocusHandle,
+    _subscriptions: Vec<Subscription>,
+    page_subscription: Option<Subscription>,
+}
+
+/// Sets up everything a window needs. Call once, before the first window.
+pub fn init(cx: &mut App) {
+    gpui_kit::init(cx);
+    rust_i18n::set_locale("sv");
+    theme::apply(ThemeMode::Light, cx);
+    cx.bind_keys([
+        KeyBinding::new("ctrl-n", NewProject, Some(CONTEXT)),
+        KeyBinding::new("ctrl-o", OpenProject, Some(CONTEXT)),
+        KeyBinding::new("ctrl-s", Save, Some(CONTEXT)),
+        KeyBinding::new("ctrl-shift-s", SaveAs, Some(CONTEXT)),
+        KeyBinding::new("ctrl-p", ExportReport, Some(CONTEXT)),
+        KeyBinding::new("ctrl-z", Undo, Some(CONTEXT)),
+        KeyBinding::new("ctrl-y", Redo, Some(CONTEXT)),
+        KeyBinding::new("ctrl-q", Quit, Some(CONTEXT)),
+    ]);
+    let menu = |name: &str, items: Vec<MenuItem>| Menu {
+        name: tr(name),
+        items,
+        disabled: false,
+    };
+    let menus = || {
+        vec![
+            menu(
+                "menu.file",
+                vec![
+                    MenuItem::action(tr("menu.new"), NewProject),
+                    MenuItem::action(tr("menu.open"), OpenProject),
+                    MenuItem::separator(),
+                    MenuItem::action(tr("menu.save"), Save),
+                    MenuItem::action(tr("menu.save_as"), SaveAs),
+                    MenuItem::separator(),
+                    MenuItem::action(tr("menu.report"), ExportReport),
+                    MenuItem::action(tr("menu.hours"), ExportHours),
+                    MenuItem::separator(),
+                    MenuItem::action(tr("menu.quit"), Quit),
+                ],
+            ),
+            menu(
+                "menu.edit",
+                vec![
+                    MenuItem::action(tr("menu.undo"), Undo),
+                    MenuItem::action(tr("menu.redo"), Redo),
+                    MenuItem::separator(),
+                    MenuItem::action(tr("menu.climate"), ChooseClimate),
+                ],
+            ),
+            menu(
+                "menu.view",
+                vec![MenuItem::action(tr("menu.theme"), ToggleTheme)],
+            ),
+        ]
+    };
+    cx.set_menus(menus());
+    gpui_kit::base::GlobalState::global_mut(cx)
+        .set_app_menus(menus().into_iter().map(Menu::owned).collect());
+}
+
+pub fn window_options() -> WindowOptions {
+    WindowOptions {
+        window_min_size: Some(size(px(1100.0), px(640.0))),
+        ..TitleBar::window_options()
+    }
+}
+
+/// What the user picked in a file dialog. A dialog that couldn't open is reported.
+fn picked<T>(
+    answer: Result<gpui_kit::Result<Option<T>>, impl std::error::Error>,
+) -> Result<Option<T>, SharedString> {
+    match answer {
+        Ok(Ok(choice)) => Ok(choice),
+        Ok(Err(error)) => Err(t!("error.dialog", cause = error).into_owned().into()),
+        // The window closed while the dialog was open.
+        Err(_) => Ok(None),
+    }
+}
+
+impl MainWindow {
+    pub fn new(window: &mut Window, cx: &mut App) -> Entity<Self> {
+        let view = cx.new(|cx| {
+            let session = cx.new(Session::new);
+            let figures = Figures::new(session.clone(), cx);
+            let tree = cx.new(|cx| TreeState::new(cx));
+            let subscriptions = vec![
+                cx.observe_in(&session, window, Self::on_session_changed),
+                cx.observe_in(&tree, window, Self::on_tree_changed),
+                cx.subscribe_in(&figures, window, |this, _, Open(page), window, cx| {
+                    this.show(*page, window, cx);
+                }),
+            ];
+            let mut this = Self {
+                page: Page::Project,
+                view: figures.clone().into(),
+                figures,
+                menu: AppMenuBar::new(cx),
+                tree,
+                tree_pages: Vec::new(),
+                open_lists: vec![List::Constructions, List::Zones],
+                built_for: 0,
+                focus: cx.focus_handle(),
+                _subscriptions: subscriptions,
+                page_subscription: None,
+                session,
+            };
+            this.show(Page::Project, window, cx);
+            this
+        });
+        let handle = view.downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            handle
+                .update(cx, |this, cx| this.may_close(window, cx))
+                .unwrap_or(true)
+        });
+        view
+    }
+
+    pub fn session(&self) -> &Entity<Session> {
+        &self.session
+    }
+
+    pub fn page(&self) -> Page {
+        self.page
+    }
+
+    /// Opens a page, building its form or view anew.
+    pub fn show(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        self.built_for = session.read(cx).layout_version;
+        self.page = page;
+        self.page_subscription = None;
+        self.view = match page {
+            Page::List(list) => {
+                let view = ListView::new(session, list, cx);
+                self.page_subscription =
+                    Some(
+                        cx.subscribe_in(&view, window, |this, _, Open(page), window, cx| {
+                            this.show(*page, window, cx);
+                        }),
+                    );
+                view.into()
+            }
+            page if page.is_result() => ResultView::new(session, page, cx).into(),
+            page => {
+                let mut builder = Builder::new(&session, window, cx);
+                pages::build(page, &mut builder);
+                let sections = builder.sections;
+                FormView::new(session.clone(), sections, cx).into()
+            }
+        };
+        if let Page::Item(list, _) = page
+            && !self.open_lists.contains(&list)
+        {
+            self.open_lists.push(list);
+        }
+        self.update_tree(cx);
+        // Shortcuts and menus reach the window through what has the focus, and a field that had
+        // it is gone now.
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn update_tree(&mut self, cx: &mut Context<Self>) {
+        let (items, pages) = nav::tree(self.session.read(cx).project(), &self.open_lists);
+        self.tree_pages = pages;
+        let selected = self.page.id();
+        self.tree.update(cx, |tree, cx| {
+            tree.set_items(items, cx);
+            let index = tree.index_of(&selected);
+            tree.set_selected_index(index, cx);
+        });
+    }
+
+    fn on_session_changed(
+        &mut self,
+        session: Entity<Session>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (version, exists) = {
+            let session = session.read(cx);
+            (session.layout_version, self.page.exists(session.project()))
+        };
+        if version != self.built_for {
+            let page = if exists { self.page } else { Page::Project };
+            self.show(page, window, cx);
+        } else {
+            // A name may have changed.
+            self.update_tree(cx);
+        }
+        cx.notify();
+    }
+
+    fn on_tree_changed(
+        &mut self,
+        tree: Entity<TreeState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tree = tree.read(cx);
+        let page_of = |id: &SharedString| {
+            self.tree_pages
+                .iter()
+                .find(|(other, _)| other == id)
+                .map(|(_, page)| *page)
+        };
+        // What the user opened and closed in the tree stays so when it is built again.
+        let mut open_lists = Vec::new();
+        for index in 0.. {
+            let Some(entry) = tree.entry(index) else {
+                break;
+            };
+            if entry.is_expanded()
+                && let Some(Page::List(list)) = page_of(&entry.item().id)
+            {
+                open_lists.push(list);
+            }
+        }
+        let selected = tree.selected_item().and_then(|item| page_of(&item.id));
+        self.open_lists = open_lists;
+        if let Some(page) = selected.filter(|page| *page != self.page) {
+            self.show(page, window, cx);
+        }
+    }
+
+    fn report_error(message: SharedString, window: &mut Window, cx: &mut App) {
+        window.push_notification(Notification::error(message).autohide(false), cx);
+    }
+
+    /// Runs a file operation that may ask the user something, and shows what went wrong.
+    fn run<F>(&self, window: &mut Window, cx: &mut Context<Self>, work: F)
+    where
+        F: AsyncFnOnce(WeakEntity<Self>, &mut AsyncWindowContext) -> Result<(), SharedString>
+            + 'static,
+    {
+        cx.spawn_in(window, async move |this, cx| {
+            if let Err(message) = work(this, cx).await {
+                // Nobody is left to tell when the window has closed.
+                let _ = cx.update(|window, cx| Self::report_error(message, window, cx));
+            }
+        })
+        .detach();
+    }
+
+    async fn ask_where(
+        this: &WeakEntity<Self>,
+        name_end: &str,
+        cx: &mut AsyncWindowContext,
+    ) -> Result<Option<PathBuf>, SharedString> {
+        let Ok(answer) = this.update(cx, |this, cx| {
+            let session = this.session.read(cx);
+            let directory = session
+                .path
+                .as_deref()
+                .and_then(Path::parent)
+                .map(Path::to_owned);
+            let directory = directory.or_else(std::env::home_dir).unwrap_or_default();
+            let name: String = session
+                .project()
+                .info
+                .name
+                .chars()
+                .map(|c| {
+                    if r#"\/:*?"<>|"#.contains(c) || c.is_control() {
+                        '-'
+                    } else {
+                        c
+                    }
+                })
+                .collect();
+            cx.prompt_for_new_path(&directory, Some(&format!("{}{name_end}", name.trim())))
+        }) else {
+            return Ok(None);
+        };
+        picked(answer.await)
+    }
+
+    /// Returns whether the project was saved.
+    async fn save(
+        this: &WeakEntity<Self>,
+        asks: bool,
+        cx: &mut AsyncWindowContext,
+    ) -> Result<bool, SharedString> {
+        let known = this
+            .update(cx, |this, cx| this.session.read(cx).path.clone())
+            .unwrap_or(None);
+        let path = match known {
+            Some(path) if !asks => path,
+            _ => match Self::ask_where(this, &format!(".{EXTENSION}"), cx).await? {
+                // Some dialogs leave the ending to the program.
+                Some(path) if path.extension().is_none() => path.with_extension(EXTENSION),
+                Some(path) => path,
+                None => return Ok(false),
+            },
+        };
+        this.update(cx, |this, cx| {
+            this.session
+                .update(cx, |session, cx| session.save(&path, cx))
+        })
+        .unwrap_or(Ok(()))
+        .map_err(|error| text::file_error(&error))?;
+        Ok(true)
+    }
+
+    /// Lets the user save before the project is replaced. Returns whether to go on.
+    async fn settle(
+        this: &WeakEntity<Self>,
+        cx: &mut AsyncWindowContext,
+    ) -> Result<bool, SharedString> {
+        let has_changes = this
+            .update(cx, |this, cx| this.session.read(cx).has_unsaved_changes())
+            .unwrap_or(false);
+        if !has_changes {
+            return Ok(true);
+        }
+        let answers = [
+            tr("unsaved.save"),
+            tr("unsaved.discard"),
+            tr("unsaved.cancel"),
+        ];
+        let Ok(answer) = cx.update(|window, cx| {
+            let answers = answers.each_ref().map(|answer| answer.as_ref());
+            let (question, detail) = (tr("unsaved.question"), tr("unsaved.detail"));
+            window.prompt(PromptLevel::Warning, &question, Some(&detail), &answers, cx)
+        }) else {
+            return Ok(false);
+        };
+        match answer.await {
+            Ok(0) => Self::save(this, false, cx).await,
+            Ok(1) => Ok(true),
+            _ => Ok(false),
+        }
+    }
+
+    fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.session.read(cx).has_unsaved_changes() {
+            return true;
+        }
+        self.run(window, cx, async |this, cx| {
+            if Self::settle(&this, cx).await? {
+                let _ = cx.update(|window, _| window.remove_window());
+            }
+            Ok(())
+        });
+        false
+    }
+
+    fn on_new(&mut self, _: &NewProject, window: &mut Window, cx: &mut Context<Self>) {
+        self.run(window, cx, async |this, cx| {
+            if Self::settle(&this, cx).await? {
+                let _ = this.update(cx, |this, cx| this.session.update(cx, Session::start_new));
+            }
+            Ok(())
+        });
+    }
+
+    fn pick_file(
+        cx: &App,
+        title: &str,
+    ) -> impl Future<Output = Result<Option<PathBuf>, SharedString>> + use<> {
+        let answer = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(tr(title)),
+        });
+        async move { Ok(picked(answer.await)?.and_then(|paths| paths.into_iter().next())) }
+    }
+
+    fn on_open(&mut self, _: &OpenProject, window: &mut Window, cx: &mut Context<Self>) {
+        self.run(window, cx, async |this, cx| {
+            if !Self::settle(&this, cx).await? {
+                return Ok(());
+            }
+            let Ok(answer) = cx.update(|_, cx| Self::pick_file(cx, "menu.open")) else {
+                return Ok(());
+            };
+            let Some(path) = answer.await? else {
+                return Ok(());
+            };
+            this.update(cx, |this, cx| {
+                this.session
+                    .update(cx, |session, cx| session.open(&path, cx))
+            })
+            .unwrap_or(Ok(()))
+            .map_err(|error| text::file_error(&error))
+        });
+    }
+
+    fn on_choose_climate(
+        &mut self,
+        _: &ChooseClimate,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.run(window, cx, async |this, cx| {
+            let Ok(answer) = cx.update(|_, cx| Self::pick_file(cx, "menu.climate")) else {
+                return Ok(());
+            };
+            let Some(path) = answer.await? else {
+                return Ok(());
+            };
+            let climate = ClimateChoice::File(path.to_string_lossy().into_owned());
+            let _ = this.update(cx, |this, cx| {
+                this.session.update(cx, |session, cx| {
+                    session.edit_layout(|project| project.site.climate = climate, cx);
+                });
+            });
+            Ok(())
+        });
+    }
+
+    fn on_save(&mut self, _: &Save, window: &mut Window, cx: &mut Context<Self>) {
+        self.run(window, cx, async |this, cx| {
+            Self::save(&this, false, cx).await.map(|_| ())
+        });
+    }
+
+    fn on_save_as(&mut self, _: &SaveAs, window: &mut Window, cx: &mut Context<Self>) {
+        self.run(window, cx, async |this, cx| {
+            Self::save(&this, true, cx).await.map(|_| ())
+        });
+    }
+
+    /// Writes a file made from the finished calculation and opens it.
+    fn export(
+        &mut self,
+        name_end: &'static str,
+        make: fn(&Session, &crate::session::Calculation) -> String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let content = {
+            let session = self.session.read(cx);
+            // An older calculation must never be handed over as the current one.
+            match (&session.status, &session.calculation) {
+                (Status::Ready, Some(calculation)) => make(session, calculation),
+                _ => {
+                    Self::report_error(tr("error.nothing_to_export"), window, cx);
+                    return;
+                }
+            }
+        };
+        self.run(window, cx, async move |this, cx| {
+            let Some(path) = Self::ask_where(&this, name_end, cx).await? else {
+                return Ok(());
+            };
+            std::fs::write(&path, content).map_err(|error| {
+                SharedString::from(
+                    t!("error.file_io", path = path.display(), cause = error).into_owned(),
+                )
+            })?;
+            let _ = cx.update(|_, cx| cx.open_with_system(&path));
+            Ok(())
+        });
+    }
+
+    fn on_export_report(&mut self, _: &ExportReport, window: &mut Window, cx: &mut Context<Self>) {
+        self.export(
+            ".html",
+            |session, calculation| {
+                let date = jiff::Zoned::now().strftime("%Y-%m-%d").to_string();
+                export::report(session.project(), calculation, session.level, &date)
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn on_export_hours(&mut self, _: &ExportHours, window: &mut Window, cx: &mut Context<Self>) {
+        self.export(
+            ".csv",
+            |session, calculation| export::hours(session.project(), calculation),
+            window,
+            cx,
+        );
+    }
+
+    fn title_bar(&self, cx: &App) -> impl IntoElement {
+        let session = self.session.read(cx);
+        let button = |id: &'static str, icon: IconName, tip: &str, action: Box<dyn Action>| {
+            Button::new(id)
+                .ghost()
+                .small()
+                .icon(icon)
+                .tooltip(tr(tip))
+                .accessibility_label(tr(tip))
+                .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
+        };
+        let name = session.project().info.name.clone();
+        let marker = if session.has_unsaved_changes() {
+            " •"
+        } else {
+            ""
+        };
+        TitleBar::new().child(
+            h_flex()
+                .w_full()
+                .pr_2()
+                .gap_3()
+                .child(
+                    div()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(palette(cx).accent)
+                        .child(tr("app.name")),
+                )
+                .child(div().flex_none().child(self.menu.clone()))
+                .child(
+                    div()
+                        .flex_1()
+                        .text_center()
+                        .child(format!("{name}{marker}")),
+                )
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .child(button("undo", IconName::Undo2, "menu.undo", Box::new(Undo)))
+                        .child(button("redo", IconName::Redo2, "menu.redo", Box::new(Redo)))
+                        .child(button(
+                            "theme",
+                            IconName::Moon,
+                            "menu.theme",
+                            Box::new(ToggleTheme),
+                        ))
+                        .child(
+                            Button::new("report")
+                                .primary()
+                                .small()
+                                .icon(IconName::FileText)
+                                .label(tr("menu.report_short"))
+                                .on_click(|_, window, cx| {
+                                    window.dispatch_action(Box::new(ExportReport), cx);
+                                }),
+                        ),
+                ),
+        )
+    }
+
+    fn navigation(&self, cx: &App) -> impl IntoElement {
+        let p = palette(cx);
+        let rows = tree(&self.tree, move |index, entry, is_selected, _, _| {
+            let item = entry.item();
+            let icon = if entry.is_expanded() {
+                IconName::ChevronDown
+            } else {
+                IconName::ChevronRight
+            };
+            ListItem::new(index)
+                .py_1()
+                .rounded(px(4.0))
+                .text_color(if is_selected || entry.is_root() {
+                    p.on_night
+                } else {
+                    p.quiet_on_night
+                })
+                .bg(if is_selected { p.night_raised } else { p.night })
+                .text_size(px(13.5))
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .pl(px(14.0 * entry.depth() as f32))
+                        .child(
+                            div().w(px(16.0)).children(
+                                entry
+                                    .is_folder()
+                                    .then(|| gpui_kit::component::Icon::new(icon).xsmall()),
+                            ),
+                        )
+                        .child(div().truncate().child(item.label.clone())),
+                )
+        });
+        div()
+            .w(px(NAVIGATION_WIDTH))
+            .h_full()
+            .flex_shrink_0()
+            .p_2()
+            .bg(p.night)
+            .child(rows)
+    }
+
+    fn status_bar(&self, cx: &App) -> impl IntoElement {
+        let session = self.session.read(cx);
+        let state = match &session.status {
+            Status::Calculating => tr("status.calculating"),
+            Status::Ready => session
+                .calculation
+                .as_ref()
+                .map_or_else(SharedString::default, |c| {
+                    let milliseconds = number(c.took.as_secs_f64() * 1000.0, 0);
+                    t!("status.ready", milliseconds = milliseconds)
+                        .into_owned()
+                        .into()
+                }),
+            Status::Invalid(_) => tr("status.invalid"),
+            Status::Failed(_) => tr("status.failed"),
+        };
+        let climate = session.calculation.as_ref().map(|c| {
+            let mean = number(c.climate.mean_temperature_c(), 1);
+            SharedString::from(
+                t!("status.climate", name = c.climate.name, mean = mean).into_owned(),
+            )
+        });
+        let file = session.path.as_ref().map_or_else(
+            || tr("status.not_saved"),
+            |path| path.display().to_string().into(),
+        );
+        StatusBar::new()
+            .left(label(state, cx))
+            .left(label(climate.unwrap_or_default(), cx))
+            .right(label(file, cx))
+    }
+}
+
+impl Render for MainWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
+        let title = self.page.title(self.session.read(cx).project());
+        let has_wide_table = matches!(
+            self.page,
+            Page::Flows | Page::Item(List::Zones | List::Constructions, _)
+        );
+        let is_stale =
+            self.page.is_result() && matches!(self.session.read(cx).status, Status::Invalid(_));
+        let content = v_flex()
+            .p_6()
+            .gap_6()
+            .child(
+                div()
+                    .text_size(px(24.0))
+                    .line_height(px(30.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
+            )
+            .children(is_stale.then(|| {
+                div()
+                    .p_3()
+                    .rounded(px(4.0))
+                    .bg(p.accent_soft)
+                    .child(tr("status.stale"))
+            }))
+            .child(self.view.clone());
+        let page = div().flex_1().min_w(px(0.0)).h_full();
+        let room = window.viewport_size().width - px(NAVIGATION_WIDTH + FIGURES_WIDTH);
+        let page = if has_wide_table && room < px(WIDE_TABLE) {
+            page.overflow_scrollbar().child(content.w(px(WIDE_TABLE)))
+        } else {
+            page.overflow_y_scrollbar().child(content)
+        };
+        v_flex()
+            .size_full()
+            .key_context(CONTEXT)
+            .track_focus(&self.focus)
+            .bg(p.surface)
+            .text_color(p.ink)
+            .on_action(cx.listener(Self::on_new))
+            .on_action(cx.listener(Self::on_open))
+            .on_action(cx.listener(Self::on_save))
+            .on_action(cx.listener(Self::on_save_as))
+            .on_action(cx.listener(Self::on_choose_climate))
+            .on_action(cx.listener(Self::on_export_report))
+            .on_action(cx.listener(Self::on_export_hours))
+            .on_action(cx.listener(|this, _: &Undo, _, cx| this.session.update(cx, Session::undo)))
+            .on_action(cx.listener(|this, _: &Redo, _, cx| this.session.update(cx, Session::redo)))
+            .on_action(cx.listener(|_, _: &ToggleTheme, _, cx| theme::toggle(cx)))
+            .on_action(cx.listener(|this, _: &Quit, window, cx| {
+                if this.may_close(window, cx) {
+                    window.remove_window();
+                }
+            }))
+            .child(self.title_bar(cx))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .items_stretch()
+                    .child(self.navigation(cx))
+                    .child(page)
+                    .child(
+                        div()
+                            .w(px(FIGURES_WIDTH))
+                            .h_full()
+                            .flex_shrink_0()
+                            .child(self.figures.clone()),
+                    ),
+            )
+            .child(self.status_bar(cx))
+    }
+}

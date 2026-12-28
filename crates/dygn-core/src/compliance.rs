@@ -1,0 +1,625 @@
+//! Compares a building with Boverket's rules on energy, BFS 2026:9.
+//!
+//! The rules judge the building with typical use for its category, not with the project's own
+//! operating cases, so the year is calculated once more with the values of annex 1.
+
+use crate::climate::Climate;
+use crate::conduction::u_value;
+use crate::ground::GroundFloor;
+use crate::model::{Category, EnergyCarrier, Exposure, OperatingCase, Project, Zone};
+use crate::results::{Results, calculate};
+use crate::simulate::{SimulationError, inner_surface_m2k_w};
+use crate::systems::{ExhaustAir, run_heat_pump, supply_temperature_c};
+
+const MUNICIPALITIES: &str = include_str!("../data/municipalities.csv");
+const HOURS_PER_YEAR: f64 = 8760.0;
+const OUTER_SURFACE_M2K_W: f64 = 0.04;
+const AIR_WH_M3K: f64 = 0.335;
+
+/// Annex 1, tables 2-10.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TypicalUse {
+    pub heat_to_c: f64,
+    pub cool_to_c: Option<f64>,
+    pub outdoor_air_l_sm2: f64,
+    pub internal_load_w_m2: f64,
+    pub hot_water_kwh_m2: f64,
+}
+
+/// Which limit for the energy performance figure applies (annex 2, tables 1-3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Level {
+    NewNearlyZeroEnergy,
+    NewZeroEmission,
+    Existing,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Requirement {
+    pub value: f64,
+    pub limit: f64,
+}
+
+impl Requirement {
+    pub fn is_met(&self) -> bool {
+        self.value <= self.limit
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Compliance {
+    /// E-tal, kWh/m² and year.
+    pub energy_performance: Requirement,
+    /// Um, W/m²K.
+    pub mean_u: Requirement,
+    /// Pel, W/m².
+    pub electric_power: Requirement,
+    /// Fossil fuel may not be burnt on site at all.
+    pub fossil_free: bool,
+    pub geographic_factor: f64,
+    pub time_constant_h: f64,
+    pub design_temperature_c: f64,
+    /// The year with typical use, for the report.
+    pub typical: Results,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ComplianceError {
+    #[error("no geographic factor for the municipality \"{0}\"")]
+    UnknownMunicipality(String),
+    #[error("the climate file has no design temperature")]
+    NoDesignTemperature,
+    #[error(transparent)]
+    Simulation(#[from] SimulationError),
+}
+
+/// Every municipality with its geographic factor, in alphabetical order (annex 3).
+pub fn municipalities() -> impl Iterator<Item = (&'static str, f64)> {
+    MUNICIPALITIES.lines().skip(1).filter_map(|line| {
+        let (name, factor) = line.split_once(';')?;
+        Some((name, factor.parse().ok()?))
+    })
+}
+
+pub fn geographic_factor(municipality: &str) -> Option<f64> {
+    municipalities()
+        .find(|(name, _)| *name == municipality)
+        .map(|(_, factor)| factor)
+}
+
+pub fn weighting_factor(carrier: EnergyCarrier) -> f64 {
+    match carrier {
+        EnergyCarrier::Electricity | EnergyCarrier::FossilFuel => 1.8,
+        EnergyCarrier::DistrictHeating => 0.7,
+        EnergyCarrier::DistrictCooling | EnergyCarrier::RenewableFuel => 0.6,
+    }
+}
+
+pub fn typical_use(category: Category) -> TypicalUse {
+    let (heat_to_c, cool_to_c, outdoor_air_l_sm2, internal_load_w_m2, hot_water_kwh_m2) =
+        match category {
+            Category::SmallHouse => (21.0, None, 0.35, 3.7, 20.0),
+            Category::Apartments => (21.0, None, 0.35, 3.7, 25.0),
+            Category::Office => (21.0, Some(23.0), 0.43, 4.6, 4.0),
+            Category::Education => (21.0, Some(24.0), 0.84, 5.4, 7.0),
+            Category::Hospital => (22.0, Some(24.0), 1.8, 7.3, 17.0),
+            Category::LodgingRestaurant => (22.0, Some(24.0), 1.4, 7.0, 24.0),
+            Category::Sports => (20.0, None, 0.88, 7.1, 17.0),
+            Category::RetailCulture => (20.0, Some(23.0), 1.1, 7.9, 10.0),
+            Category::Other => (15.0, None, 0.10, 2.1, 5.0),
+        };
+    TypicalUse {
+        heat_to_c,
+        cool_to_c,
+        outdoor_air_l_sm2,
+        internal_load_w_m2,
+        hot_water_kwh_m2,
+    }
+}
+
+/// Annex 2, tables 1-3. `area_m2` is the area of the whole building.
+fn energy_limit(level: Level, category: Category, area_m2: f64, factor: f64) -> f64 {
+    let size = if area_m2 < 90.0 {
+        0
+    } else if area_m2 < 130.0 {
+        1
+    } else {
+        2
+    };
+    type Row = (f64, f64);
+    let (houses, others): ([Row; 3], [Row; 8]) = match level {
+        Level::NewNearlyZeroEnergy => (
+            [(20.0, 80.0), (19.0, 76.0), (18.0, 72.0)],
+            [
+                (40.0, 35.0),
+                (29.0, 46.0),
+                (38.0, 44.0),
+                (78.0, 45.0),
+                (72.0, 30.0),
+                (42.0, 48.0),
+                (58.0, 41.0),
+                (16.0, 28.0),
+            ],
+        ),
+        Level::NewZeroEmission => (
+            [(18.0, 72.0), (18.0, 68.0), (17.0, 64.0)],
+            [
+                (39.0, 29.0),
+                (27.0, 41.0),
+                (36.0, 38.0),
+                (74.0, 37.0),
+                (70.0, 22.0),
+                (40.0, 41.0),
+                (55.0, 34.0),
+                (15.0, 25.0),
+            ],
+        ),
+        Level::Existing => (
+            [(23.0, 96.0), (21.0, 89.0), (20.0, 80.0)],
+            [
+                (41.0, 42.0),
+                (34.0, 59.0),
+                (42.0, 59.0),
+                (81.0, 50.0),
+                (78.0, 53.0),
+                (46.0, 68.0),
+                (62.0, 49.0),
+                (22.0, 55.0),
+            ],
+        ),
+    };
+    let (fixed, per_factor) = match category {
+        Category::SmallHouse => houses[size],
+        Category::Apartments => others[0],
+        Category::Office => others[1],
+        Category::Education => others[2],
+        Category::Hospital => others[3],
+        Category::LodgingRestaurant => others[4],
+        Category::Sports => others[5],
+        Category::RetailCulture => others[6],
+        Category::Other => others[7],
+    };
+    fixed + per_factor * factor
+}
+
+/// Annex 2, table 4.
+fn mean_u_limit(category: Category, storeys: u16) -> f64 {
+    match category {
+        Category::SmallHouse if storeys <= 1 => 0.30,
+        Category::SmallHouse | Category::Apartments => 0.40,
+        _ => 0.50,
+    }
+}
+
+/// Annex 2, table 5.
+fn power_limit(category: Category, area_m2: f64, factor: f64) -> f64 {
+    let (fixed, per_factor) = match category {
+        Category::SmallHouse if area_m2 < 130.0 => (11.0, 18.0 * 130.0 / area_m2),
+        Category::SmallHouse => (11.0, 18.0),
+        Category::Apartments | Category::LodgingRestaurant => (13.0, 10.0),
+        Category::Office => (1.0, 12.0),
+        Category::Education => (4.0, 17.0),
+        Category::Hospital => (9.0, 13.0),
+        Category::Sports => (9.0, 15.0),
+        Category::RetailCulture => (5.0, 14.0),
+        Category::Other => (3.0, 7.0),
+    };
+    fixed + per_factor * factor
+}
+
+/// A building with several categories gets their limits in proportion to their areas.
+fn weighted(project: &Project, limit: impl Fn(&Zone) -> f64) -> f64 {
+    project
+        .zones
+        .iter()
+        .map(|z| limit(z) * z.floor_area_m2)
+        .sum::<f64>()
+        / project.floor_area_m2()
+}
+
+fn mean_ventilation_share(project: &Project, zone: &Zone) -> f64 {
+    let total: f64 = (0..HOURS_PER_YEAR as usize)
+        .filter_map(|hour| project.operating_case(zone.case_at(hour)))
+        .map(|case| case.ventilation_share)
+        .sum();
+    total / HOURS_PER_YEAR
+}
+
+/// The same building with the typical use of each zone's category.
+pub fn with_typical_use(project: &Project) -> Project {
+    let mut typical = project.clone();
+    typical.operating_cases.clear();
+    for (id, zone) in (1..).zip(&mut typical.zones) {
+        let own = project.operating_case(zone.operating_case);
+        let building_electricity_w_m2 = own.map_or(0.0, |c| c.building_electricity_w_m2);
+        let use_ = typical_use(zone.category);
+        typical.operating_cases.push(OperatingCase {
+            id,
+            name: zone.name.clone(),
+            heat_to_c: use_.heat_to_c,
+            // A building without cooling isn't given any: it would then have to buy it.
+            cool_to_c: use_.cool_to_c.filter(|_| project.plant.cooling.is_some()),
+            // The regulation says nothing about opening windows, so the building's own is kept.
+            air_out_above_c: own.and_then(|c| c.air_out_above_c),
+            // The load includes everything that gives off heat in the zone.
+            activity_electricity_w_m2: (use_.internal_load_w_m2 - building_electricity_w_m2)
+                .max(0.0),
+            building_electricity_w_m2,
+            people_w_m2: 0.0,
+            hot_water_w_m2: use_.hot_water_kwh_m2 * 1000.0 / HOURS_PER_YEAR,
+            ventilation_share: 1.0,
+        });
+        zone.operating_case = id;
+        zone.schedule.clear();
+        // The balance between supply and exhaust is the building's own; the amount is typical.
+        let mean_share =
+            mean_ventilation_share(project, project_zone(project, zone.id).unwrap_or(zone));
+        let flow = zone.supply_air_l_s.max(zone.exhaust_air_l_s) * mean_share;
+        let wanted = use_.outdoor_air_l_sm2 * zone.floor_area_m2;
+        if flow > 0.0 {
+            zone.supply_air_l_s *= mean_share * wanted / flow;
+            zone.exhaust_air_l_s *= mean_share * wanted / flow;
+        } else {
+            zone.exhaust_air_l_s = wanted;
+        }
+    }
+    typical
+}
+
+fn project_zone(project: &Project, id: u32) -> Option<&Zone> {
+    project.zones.iter().find(|z| z.id == id)
+}
+
+/// Heat losses per degree through the envelope, and its inner area.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Envelope {
+    pub loss_w_k: f64,
+    pub area_m2: f64,
+}
+
+impl Envelope {
+    pub fn of(project: &Project, zones: &[Zone]) -> Self {
+        let mut envelope = Self {
+            loss_w_k: 0.0,
+            area_m2: 0.0,
+        };
+        for zone in zones {
+            for part in &zone.parts {
+                let Some(construction) = project.construction(part.construction) else {
+                    continue;
+                };
+                let slabs = construction.slabs();
+                let u = match part.exposure {
+                    Exposure::Internal => continue,
+                    Exposure::Outdoor(orientation) => u_value(
+                        &slabs,
+                        OUTER_SURFACE_M2K_W,
+                        inner_surface_m2k_w(orientation.tilt_deg),
+                    ),
+                    Exposure::Unheated { reduction } => {
+                        let inner = inner_surface_m2k_w(90.0);
+                        u_value(&slabs, inner, inner) * reduction
+                    }
+                    Exposure::Ground { perimeter_m } => {
+                        let layers: f64 = slabs.iter().map(|s| s.resistance_m2k_w()).sum();
+                        let surfaces = inner_surface_m2k_w(180.0) + OUTER_SURFACE_M2K_W;
+                        let conductivity = project.site.ground_conductivity_w_mk;
+                        GroundFloor::new(part.area_m2, perimeter_m, layers, surfaces, conductivity)
+                            .u_w_m2k
+                    }
+                };
+                envelope.loss_w_k += (u + construction.extra_u_w_m2k) * part.area_m2;
+                envelope.area_m2 += part.area_m2;
+            }
+            for window in &zone.windows {
+                let u = project
+                    .window_type(window.window_type)
+                    .map_or(0.0, |w| w.u_w_m2k);
+                envelope.loss_w_k += u * window.area_m2;
+                envelope.area_m2 += window.area_m2;
+            }
+            envelope.loss_w_k += zone
+                .thermal_bridges
+                .iter()
+                .map(|b| b.psi_w_mk * b.length_m)
+                .sum::<f64>();
+        }
+        envelope
+    }
+
+    pub fn mean_u_w_m2k(&self) -> f64 {
+        if self.area_m2 > 0.0 {
+            self.loss_w_k / self.area_m2
+        } else {
+            0.0
+        }
+    }
+}
+
+/// Heat stored per degree in the layers nearest the rooms, at most 10 cm and only inside the
+/// insulation (SS-EN ISO 13786, simplified).
+fn effective_capacity_wh_k(project: &Project) -> f64 {
+    const DEPTH_M: f64 = 0.1;
+    const INSULATION_W_MK: f64 = 0.06;
+    let mut total = 0.0;
+    for zone in &project.zones {
+        total += zone.floor_area_m2 * 10_000.0 / 3600.0;
+        for part in &zone.parts {
+            let Some(construction) = project.construction(part.construction) else {
+                continue;
+            };
+            let sides = if part.exposure == Exposure::Internal {
+                2.0
+            } else {
+                1.0
+            };
+            let thickness: f64 = construction.layers.iter().map(|l| l.thickness_m).sum();
+            let mut left = DEPTH_M.min(if sides > 1.0 {
+                thickness / 2.0
+            } else {
+                thickness
+            });
+            for slab in construction.slabs().iter().rev() {
+                if slab.conductivity_w_mk < INSULATION_W_MK || left <= 0.0 {
+                    break;
+                }
+                let used = slab.thickness_m.min(left);
+                left -= used;
+                total +=
+                    sides * part.area_m2 * used * slab.density_kg_m3 * slab.specific_heat_j_kgk
+                        / 3600.0;
+            }
+        }
+    }
+    total
+}
+
+/// Heat losses per degree through ventilation and leakage on the coldest days.
+fn air_loss_w_k(project: &Project) -> f64 {
+    let mut total = 0.0;
+    for zone in &project.zones {
+        let unit = zone
+            .air_handling_unit
+            .and_then(|id| project.air_handling_unit(id));
+        let recovery = unit.and_then(|u| u.heat_recovery).unwrap_or(0.0);
+        let recovered = recovery * zone.supply_air_l_s.min(zone.exhaust_air_l_s);
+        let through_unit = zone.supply_air_l_s.max(zone.exhaust_air_l_s) - recovered;
+        // A usual estimate: a twentieth of the leakage at 50 Pa passes in normal winter weather.
+        let parts = zone
+            .parts
+            .iter()
+            .filter(|p| matches!(p.exposure, Exposure::Outdoor(_)));
+        let leakage: f64 = parts
+            .filter_map(|p| {
+                Some(project.construction(p.construction)?.leakage_50pa_l_sm2 * p.area_m2)
+            })
+            .chain(zone.windows.iter().filter_map(|w| {
+                Some(project.window_type(w.window_type)?.leakage_50pa_l_sm2 * w.area_m2)
+            }))
+            .sum::<f64>()
+            / 20.0;
+        total += (through_unit + leakage) * 3.6 * AIR_WH_M3K;
+    }
+    total
+}
+
+/// Highest electric power for heating and hot water at the design temperature, in watts.
+fn electric_power_w(typical: &Project, loss_w_k: f64, design_c: f64) -> f64 {
+    let area_m2 = typical.floor_area_m2();
+    let indoor_c = weighted(typical, |z| typical_use(z.category).heat_to_c);
+    let internal_w = weighted(typical, |z| typical_use(z.category).internal_load_w_m2) * area_m2;
+    let water_w =
+        weighted(typical, |z| typical_use(z.category).hot_water_kwh_m2) * area_m2 * 1000.0
+            / HOURS_PER_YEAR
+            + typical.plant.circulation_loss_w;
+    let heating_w = (loss_w_k * (indoor_c - design_c) - internal_w).max(0.0);
+
+    let plant = &typical.plant;
+    let mut left_w = water_w + heating_w;
+    let mut electricity_w = 0.0;
+    if let Some(pump) = &plant.heat_pump {
+        let flow_l_s = typical.zones.iter().map(|z| z.exhaust_air_l_s).sum();
+        let exhaust = ExhaustAir {
+            flow_l_s,
+            temperature_c: indoor_c,
+        };
+        let supply_c = supply_temperature_c(plant, design_c, design_c);
+        let (water, heating, used) = run_heat_pump(
+            pump,
+            design_c,
+            exhaust,
+            (water_w, plant.hot_water_c),
+            (heating_w, supply_c),
+        );
+        left_w -= water + heating;
+        electricity_w += used;
+    }
+    if plant.boiler.carrier == EnergyCarrier::Electricity {
+        electricity_w += left_w.max(0.0) / plant.boiler.efficiency;
+    }
+    electricity_w
+}
+
+/// Compares the building with the rules. Needs a design temperature and a known municipality.
+pub fn check(
+    project: &Project,
+    climate: &Climate,
+    level: Level,
+) -> Result<Compliance, ComplianceError> {
+    let factor = geographic_factor(&project.site.municipality)
+        .ok_or_else(|| ComplianceError::UnknownMunicipality(project.site.municipality.clone()))?;
+    let design = climate
+        .design_temperatures_c
+        .ok_or(ComplianceError::NoDesignTemperature)?;
+
+    let typical_project = with_typical_use(project);
+    let typical = calculate(&typical_project, climate)?;
+    let area_m2 = project.floor_area_m2();
+    let weighted_energy: f64 = typical
+        .bought
+        .building
+        .iter()
+        .map(|(carrier, energy)| energy * weighting_factor(*carrier))
+        .sum();
+
+    let envelope = Envelope::of(project, &project.zones);
+    let loss_w_k = envelope.loss_w_k + air_loss_w_k(&typical_project);
+    let time_constant_h = effective_capacity_wh_k(project) / loss_w_k;
+    let days = (time_constant_h / 24.0).round().clamp(1.0, 12.0) as usize;
+    let design_temperature_c = design[days - 1];
+
+    Ok(Compliance {
+        energy_performance: Requirement {
+            value: weighted_energy / area_m2,
+            limit: weighted(project, |z| {
+                energy_limit(level, z.category, area_m2, factor)
+            }),
+        },
+        mean_u: Requirement {
+            value: envelope.mean_u_w_m2k(),
+            limit: weighted(project, |z| mean_u_limit(z.category, z.storeys)),
+        },
+        electric_power: Requirement {
+            value: electric_power_w(&typical_project, loss_w_k, design_temperature_c) / area_m2,
+            limit: weighted(project, |z| power_limit(z.category, area_m2, factor)),
+        },
+        fossil_free: project.plant.boiler.carrier != EnergyCarrier::FossilFuel,
+        geographic_factor: factor,
+        time_constant_h,
+        design_temperature_c,
+        typical,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::library::example_house;
+
+    fn climate() -> Climate {
+        Climate::from_library("goteborg").unwrap()
+    }
+
+    #[test]
+    fn has_a_factor_for_every_swedish_municipality() {
+        assert_eq!(municipalities().count(), 290);
+        assert_eq!(geographic_factor("Göteborg"), Some(0.9));
+        assert_eq!(geographic_factor("Kiruna"), Some(1.8));
+        assert_eq!(geographic_factor("goteborg"), None);
+    }
+
+    #[test]
+    fn limits_follow_the_tables() {
+        let new = |category, area| energy_limit(Level::NewNearlyZeroEnergy, category, area, 1.0);
+        assert_eq!(new(Category::SmallHouse, 89.9), 100.0);
+        assert_eq!(new(Category::SmallHouse, 90.0), 95.0);
+        assert_eq!(new(Category::SmallHouse, 130.0), 90.0);
+        assert_eq!(new(Category::Apartments, 1000.0), 75.0);
+        assert_eq!(
+            energy_limit(Level::NewZeroEmission, Category::Office, 1.0, 2.0),
+            109.0
+        );
+        assert_eq!(
+            energy_limit(Level::Existing, Category::Other, 1.0, 1.0),
+            77.0
+        );
+        assert_eq!(power_limit(Category::SmallHouse, 65.0, 1.0), 47.0);
+        assert_eq!(power_limit(Category::SmallHouse, 200.0, 1.0), 29.0);
+        assert_eq!(mean_u_limit(Category::SmallHouse, 1), 0.30);
+        assert_eq!(mean_u_limit(Category::SmallHouse, 2), 0.40);
+        assert_eq!(mean_u_limit(Category::Office, 1), 0.50);
+    }
+
+    #[test]
+    fn a_mixed_building_gets_a_limit_in_proportion_to_its_areas() {
+        let mut project = example_house();
+        let mut office = project.zones[0].clone();
+        office.category = Category::Office;
+        office.floor_area_m2 = project.zones[0].floor_area_m2 * 3.0;
+        project.zones.push(office);
+        assert_eq!(weighted(&project, |z| mean_u_limit(z.category, 2)), 0.475);
+    }
+
+    #[test]
+    fn typical_use_replaces_the_projects_own() {
+        let mut project = example_house();
+        project.operating_cases[0].heat_to_c = 25.0;
+        project.operating_cases[0].hot_water_w_m2 = 50.0;
+        let typical = with_typical_use(&project);
+        let case = typical
+            .operating_case(typical.zones[0].operating_case)
+            .unwrap();
+        assert_eq!((case.heat_to_c, case.cool_to_c), (21.0, None));
+        assert!((case.hot_water_w_m2 * 8.76 - 20.0).abs() < 1e-9);
+        let flow = typical.zones[0]
+            .supply_air_l_s
+            .max(typical.zones[0].exhaust_air_l_s);
+        assert!((flow / typical.zones[0].floor_area_m2 - 0.35).abs() < 1e-9);
+    }
+
+    #[test]
+    fn own_use_does_not_change_the_result() {
+        let project = example_house();
+        let mut wasteful = project.clone();
+        wasteful.operating_cases[0].heat_to_c = 25.0;
+        wasteful.operating_cases[0].hot_water_w_m2 = 9.0;
+        let value = |p: &Project| {
+            check(p, &climate(), Level::NewNearlyZeroEnergy)
+                .unwrap()
+                .energy_performance
+                .value
+        };
+        assert!((value(&project) - value(&wasteful)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn fossil_fuel_on_site_is_never_allowed() {
+        let mut project = example_house();
+        project.plant.boiler.carrier = EnergyCarrier::FossilFuel;
+        assert!(
+            !check(&project, &climate(), Level::Existing)
+                .unwrap()
+                .fossil_free
+        );
+    }
+
+    #[test]
+    fn says_what_is_missing_instead_of_guessing() {
+        let mut project = example_house();
+        let foreign = Climate {
+            design_temperatures_c: None,
+            ..climate()
+        };
+        assert!(matches!(
+            check(&project, &foreign, Level::Existing),
+            Err(ComplianceError::NoDesignTemperature)
+        ));
+        project.site.municipality = "Atlantis".to_owned();
+        assert!(matches!(
+            check(&project, &climate(), Level::Existing),
+            Err(ComplianceError::UnknownMunicipality(name)) if name == "Atlantis"
+        ));
+    }
+
+    #[test]
+    fn without_a_heat_pump_all_electric_heat_counts_as_power() {
+        let mut project = example_house();
+        let with_pump = check(&project, &climate(), Level::Existing)
+            .unwrap()
+            .electric_power
+            .value;
+        project.plant.heat_pump = None;
+        project.plant.boiler.carrier = EnergyCarrier::Electricity;
+        let direct = check(&project, &climate(), Level::Existing)
+            .unwrap()
+            .electric_power
+            .value;
+        project.plant.boiler.carrier = EnergyCarrier::DistrictHeating;
+        let district = check(&project, &climate(), Level::Existing)
+            .unwrap()
+            .electric_power
+            .value;
+        assert!(direct > 1.5 * with_pump, "{direct} {with_pump}");
+        assert_eq!(district, 0.0);
+    }
+}

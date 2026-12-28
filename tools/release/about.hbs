@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<title>Licenser för bibliotek i Dygn</title>
+<style>
+body { font: 1rem/1.5 "Segoe UI", system-ui, sans-serif; max-width: 50rem; margin: 2rem auto; padding: 0 1rem; color: #1d2433; }
+pre { white-space: pre-wrap; background: #f5f1e8; padding: 1rem; font-size: .8rem; }
+</style>
+</head>
+<body>
+<h1>Licenser för bibliotek i Dygn</h1>
+<p>Dygn är byggt med öppna bibliotek. Källkoden till vart och ett finns bakom länken. Klimatdata kommer från SMHI och är bearbetade.</p>
+{{#each licenses}}
+<h2>{{name}}</h2>
+<ul>
+{{#each used_by}}
+<li><a href="{{#if crate.repository}}{{crate.repository}}{{else}}https://crates.io/crates/{{crate.name}}{{/if}}">{{crate.name}} {{crate.version}}</a></li>
+{{/each}}
+</ul>
+<pre>{{text}}</pre>
+{{/each}}
+</body>
+</html>
