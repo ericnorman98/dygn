@@ -100,8 +100,10 @@ dem i projekteringen.
 ## Klimatdata
 
 Dygn innehåller typår för 16 svenska orter. Under **Redigera → Välj klimatfil (EPW)** kan du
-läsa in egna väderdata för energibalansen. Kravkontrollen kräver en inbyggd klimatort eftersom
-Dygn hämtar dimensionerande vinterutetemperatur därifrån.
+läsa in egna väderdata för energibalansen. Filen ska innehålla ett helt år i timordning.
+Vid skottår tar Dygn bort den 29 februari. Saknade mätvärden för temperatur, vind eller den
+solstrålning som används måste åtgärdas före beräkningen. Kravkontrollen kräver en inbyggd
+klimatort eftersom Dygn hämtar dimensionerande vinterutetemperatur därifrån.
 
 Dimensionerande vinterutetemperatur (DVUT) hämtas ur [Boverkets och SMHI:s öppna data för
 1991–2020](https://www.boverket.se/sv/om-boverket/oppna-data/dvut-1991-2020/).

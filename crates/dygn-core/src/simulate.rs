@@ -14,7 +14,7 @@ use crate::model::{
     AirHandlingUnit, Exposure, OperatingCase, Project, Shading, Window, WindowType, Zone,
 };
 use crate::solar::{Irradiance, Orientation, SunPosition};
-use crate::validate::{Finding, validate};
+use crate::validate::{self, Finding};
 use crate::{HOURS_PER_YEAR, SECONDS_PER_HOUR};
 
 const AIR_HEAT_J_KGK: f64 = 1006.0;
@@ -692,18 +692,7 @@ impl<'a> ZoneState<'a> {
 
 /// Calculates the whole year.
 pub fn simulate(project: &Project, climate: &Climate) -> Result<Simulation, SimulationError> {
-    let findings = validate(project);
-    if !findings.is_empty() {
-        return Err(SimulationError::InvalidProject(findings));
-    }
-    if climate.hours.len() != HOURS_PER_YEAR {
-        return Err(SimulationError::IncompleteClimate(climate.hours.len()));
-    }
-    crate::validate::climate_site(climate).map_err(SimulationError::InvalidClimate)?;
-    for (hour, weather) in climate.hours.iter().enumerate() {
-        crate::validate::weather(weather)
-            .map_err(|problem| SimulationError::InvalidWeather { hour, problem })?;
-    }
+    validate::for_simulation(project, climate)?;
     let swing = YearlySwing::fit(climate.hours.iter().map(|h| h.temperature_c));
     let useful_circulation_w =
         project.plant.circulation_loss_w * project.plant.circulation_loss_useful_share;

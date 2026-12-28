@@ -208,23 +208,14 @@ impl Climate {
         let calendar = validate::epw_calendar(count).ok_or(ClimateError::WrongLength(count))?;
         let mut ending = Vec::with_capacity(HOURS_PER_YEAR);
         let mut minute = None;
-        for ((line, row), (month, day, hour)) in rows.zip(calendar) {
+        for ((line, row), date) in rows.zip(calendar) {
             let cells: Vec<&str> = row.split(',').collect();
             if cells.len() < 22 {
                 return Err(malformed(line, "the row is too short"));
             }
-            let [m, d, h, min] = numbers(line, &cells[1..5])?;
-            // Hourly files use either 0 or 60 for the end of the hour.
-            if [m, d, h] != [month as f64, day as f64, hour as f64]
-                || !matches!(min, 0.0 | 60.0)
-                || min != *minute.get_or_insert(min)
-            {
-                return Err(malformed(
-                    line,
-                    format!("expected month {month}, day {day}, hour {hour} in hourly data"),
-                ));
-            }
-            if (month, day) == (2, 29) {
+            validate::epw_timestamp(numbers(line, &cells[1..5])?, date, &mut minute)
+                .map_err(|why| malformed(line, why))?;
+            if matches!(date, (2, 29, _)) {
                 continue;
             }
             let weather = Weather {
@@ -398,6 +389,23 @@ mod tests {
             Climate::from_epw(&text),
             Err(ClimateError::Malformed { line: 10, .. })
         ));
+    }
+
+    #[test]
+    fn hourly_end_minutes_must_be_consistent() {
+        let text = epw(HOURS_PER_YEAR);
+        for minute in [0, 30] {
+            let changed = text.replacen("2020,1,1,2,60", &format!("2020,1,1,2,{minute}"), 1);
+            assert!(matches!(
+                Climate::from_epw(&changed),
+                Err(ClimateError::Malformed { line: 10, .. })
+            ));
+        }
+        let zero = text.replace(",60,x,", ",0,x,");
+        assert_eq!(
+            Climate::from_epw(&text).unwrap(),
+            Climate::from_epw(&zero).unwrap()
+        );
     }
 
     #[test]

@@ -20,6 +20,24 @@ pub(crate) fn epw_calendar(rows: usize) -> Option<impl Iterator<Item = (usize, u
     }))
 }
 
+/// Hourly files use either 0 or 60 for the end of the hour, consistently within a file.
+pub(crate) fn epw_timestamp(
+    [month, day, hour, minute]: [f64; 4],
+    expected: (usize, usize, usize),
+    end_minute: &mut Option<f64>,
+) -> Result<(), String> {
+    let (m, d, h) = expected;
+    if [month, day, hour] != [m as f64, d as f64, h as f64] {
+        return Err(format!(
+            "expected month {m}, day {d}, hour {h} in hourly data"
+        ));
+    }
+    if !matches!(minute, 0.0 | 60.0) || minute != *end_minute.get_or_insert(minute) {
+        return Err("inconsistent or invalid end minute in hourly data".to_owned());
+    }
+    Ok(())
+}
+
 /// EPW data dictionary. Numeric missing codes (99.9, 999, 9999) are not observations.
 /// Check the raw row before averaging radiation, and also cover direct callers of simulate.
 pub(crate) fn weather(hour: &Weather) -> Result<(), &'static str> {
@@ -63,6 +81,23 @@ pub(crate) fn climate_site(climate: &Climate) -> Result<(), &'static str> {
         && (!design.is_sorted() || design.iter().any(|t| !(-70.0..20.0).contains(t)))
     {
         return Err("invalid winter design temperatures");
+    }
+    Ok(())
+}
+
+/// Public callers can construct or edit the climate after reading a file.
+pub(crate) fn for_simulation(project: &Project, climate: &Climate) -> Result<(), SimulationError> {
+    let findings = validate(project);
+    if !findings.is_empty() {
+        return Err(SimulationError::InvalidProject(findings));
+    }
+    if climate.hours.len() != HOURS_PER_YEAR {
+        return Err(SimulationError::IncompleteClimate(climate.hours.len()));
+    }
+    climate_site(climate).map_err(SimulationError::InvalidClimate)?;
+    for (hour, observation) in climate.hours.iter().enumerate() {
+        weather(observation)
+            .map_err(|problem| SimulationError::InvalidWeather { hour, problem })?;
     }
     Ok(())
 }
