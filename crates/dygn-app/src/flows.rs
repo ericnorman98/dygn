@@ -206,4 +206,41 @@ mod tests {
                 .all(|f| (f.value)(&month) >= 0.0)
         );
     }
+
+    #[test]
+    fn the_electricity_rows_reconcile_to_purchases_with_electric_heat_and_cooling() {
+        use dygn_core::model::{CoolingSource, EnergyCarrier, SolarCells};
+
+        let mut project = example_house();
+        project.plant.heat_pump = None;
+        project.plant.cooling = Some(CoolingSource::Chiller { cop: 3.0 });
+        project.operating_cases[0].cool_to_c = Some(23.0);
+        project.plant.solar_cells = Some(SolarCells {
+            orientation: project.zones[0].windows[0].orientation,
+            peak_power_w: 2000.0,
+            performance_ratio: 0.8,
+        });
+        let climate = Climate::from_library("goteborg").unwrap();
+        for district in [false, true] {
+            if district {
+                project.plant.cooling = Some(CoolingSource::DistrictCooling);
+                project.plant.boiler.carrier = EnergyCarrier::DistrictHeating;
+            }
+            let results = calculate(&project, &climate).unwrap();
+            let b = &results.year;
+            assert!(b.boiler_heat > 0.0 && b.cooling > 0.0 && b.solar_cells_used > 0.0);
+            let gross: f64 = ELECTRICITY
+                .iter()
+                .filter(|f| {
+                    !matches!(
+                        f.key,
+                        "solar_cells" | "solar_cells_used" | "activity_electricity"
+                    )
+                })
+                .map(|f| (f.value)(b))
+                .sum();
+            let purchased = results.bought.carrier(EnergyCarrier::Electricity);
+            assert!((gross - b.solar_cells_used - purchased).abs() < 1e-6);
+        }
+    }
 }
