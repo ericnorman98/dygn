@@ -553,10 +553,10 @@ fn work_that_a_crash_left_behind_is_offered_at_the_next_start(cx: &mut TestAppCo
         assert!(session.has_unsaved_changes());
         assert_eq!(session.path, None);
     });
-    // The recovered work is copied again until it is saved.
-    cx.executor().advance_clock(Duration::from_secs(10));
-    opened.settle(cx);
-    assert_eq!(names(directory.path()).len(), 1);
+    // The recovered work has a copy of its own at once, and keeps it until it is saved.
+    let copies = names(directory.path());
+    assert_eq!(copies.len(), 1);
+    assert_ne!(copies, ["1.dygn"]);
     let saved = directory.path().join("saved");
     std::fs::create_dir(&saved).expect("a folder");
     session.update(cx, |session, cx| {
@@ -643,4 +643,37 @@ fn every_kind_of_verdict_can_be_drawn(cx: &mut TestAppContext) {
     opened.act(cx, |window, cx| window.click("doubt-0", cx));
     let page = opened.view.read_with(cx, |view, _| view.page());
     assert_eq!(page, Page::Item(List::Zones, 1));
+}
+
+#[gpui_kit::test]
+fn work_left_behind_stays_until_the_user_has_decided_about_it(cx: &mut TestAppContext) {
+    use dygn_core::{file, library::example_house};
+
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    for name in ["a", "b"] {
+        let mut project = example_house();
+        project.info.name = name.to_owned();
+        let text = file::to_text(&project).expect("a project as text");
+        let path = directory.path().join(format!("{name}.dygn"));
+        std::fs::write(path, text).expect("a copy is left");
+    }
+    let opened = open(cx);
+    opened.act(cx, |window, cx| {
+        opened.view.update(cx, |view, cx| {
+            view.keep_copies_in(directory.path(), window, cx);
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        names(directory.path()),
+        ["a.dygn", "b.dygn"],
+        "not answered"
+    );
+    // Each one is asked about, and only what the user doesn't want goes.
+    cx.simulate_prompt_answer("Släng kopian");
+    cx.run_until_parked();
+    assert_eq!(names(directory.path()).len(), 1);
+    cx.simulate_prompt_answer("Släng kopian");
+    opened.settle(cx);
+    assert!(names(directory.path()).is_empty());
 }

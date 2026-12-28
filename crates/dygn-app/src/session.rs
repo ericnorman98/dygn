@@ -242,11 +242,12 @@ impl Session {
         self.start_with(example_house(), None, cx);
     }
 
-    /// Goes on with work that was never saved. It has no file, so saving asks for a place.
-    pub fn recover(&mut self, project: Project, cx: &mut Context<Self>) {
+    /// Opens work that a stopped program left behind. It counts as unsaved. Returns whether this
+    /// window has a copy of its own now, so that the old one isn't needed.
+    pub fn recover(&mut self, project: Project, cx: &mut Context<Self>) -> bool {
         self.start_with(project, None, cx);
         self.saved = example_house();
-        self.copy_unsaved_work(cx);
+        self.write_copy()
     }
 
     pub fn open(&mut self, path: &Path, cx: &mut Context<Self>) -> Result<(), FileError> {
@@ -290,15 +291,18 @@ impl Session {
                 cx.background_executor().timer(COPY_PAUSE).await;
                 let _ = this.update(cx, |session, _| {
                     session.copying = None;
-                    if let (Some(copy), Ok(text)) =
-                        (&mut session.copy, file::to_text(&session.project))
-                    {
-                        // The copy is a safety net. Without it, the program works as well.
-                        let _ = copy.write(&text);
-                    }
+                    // The copy is a safety net. Without it, the program works as well.
+                    session.write_copy();
                 });
             }));
         }
+    }
+
+    fn write_copy(&mut self) -> bool {
+        let Some(copy) = &mut self.copy else {
+            return false;
+        };
+        file::to_text(&self.project).is_ok_and(|text| copy.write(&text).is_ok())
     }
 
     /// The user has saved, or chosen not to.

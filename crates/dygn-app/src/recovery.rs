@@ -3,6 +3,7 @@
 use std::fs::{self, File, TryLockError};
 use std::io::{self, Read as _, Seek as _, Write as _};
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use dygn_core::file::{self, EXTENSION};
 use dygn_core::model::Project;
@@ -28,7 +29,11 @@ pub fn folder() -> Option<PathBuf> {
 
 impl Copy {
     pub fn new(folder: &Path) -> Self {
-        let name = format!("{}.{EXTENSION}", std::process::id());
+        // Windows and Linux use the number of a process again, so it isn't enough of a name.
+        let started = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default();
+        let name = format!("{}-{}.{EXTENSION}", started.as_millis(), std::process::id());
         Self {
             path: folder.join(name),
             file: None,
@@ -73,32 +78,56 @@ impl Drop for Copy {
     }
 }
 
-/// Takes the newest copy that a stopped program left behind, and removes them all.
-pub fn take_left_behind(folder: &Path) -> Option<Project> {
-    let mut found = Vec::new();
-    for entry in fs::read_dir(folder).ok()?.flatten() {
-        let path = entry.path();
-        if path.extension().is_none_or(|ending| ending != EXTENSION) {
-            continue;
-        }
-        let Ok(mut file) = File::options().read(true).write(true).open(&path) else {
-            continue;
-        };
-        if matches!(file.try_lock(), Err(TryLockError::WouldBlock)) {
-            continue;
-        }
-        let mut text = String::new();
-        let written = entry.metadata().and_then(|about| about.modified()).ok();
-        if file.read_to_string(&mut text).is_ok()
-            && let Ok(project) = file::from_text(&text)
-        {
-            found.push((written, project));
-        }
-        drop(file);
-        let _ = fs::remove_file(&path);
+/// Work that a stopped program left behind. Its file stays until somebody has decided about it, and
+/// is locked meanwhile so that another window doesn't offer it too.
+pub struct LeftBehind {
+    pub project: Project,
+    path: PathBuf,
+    file: File,
+}
+
+impl LeftBehind {
+    /// The work is safe somewhere else, or the user doesn't want it.
+    pub fn remove(self) {
+        drop(self.file);
+        // A copy that can't be removed is offered at the next start, which does no harm.
+        let _ = fs::remove_file(self.path);
     }
-    found.sort_by_key(|(written, _)| *written);
-    found.pop().map(|(_, project)| project)
+}
+
+/// Everything that stopped programs left behind, the newest first. A file that can't be read as a
+/// project is left alone.
+pub fn left_behind(folder: &Path) -> Vec<LeftBehind> {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return Vec::new();
+    };
+    let mut found: Vec<(Option<SystemTime>, LeftBehind)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            if path.extension()? != EXTENSION {
+                return None;
+            }
+            let mut file = File::options().read(true).write(true).open(&path).ok()?;
+            if matches!(file.try_lock(), Err(TryLockError::WouldBlock)) {
+                return None;
+            }
+            let mut text = String::new();
+            file.read_to_string(&mut text).ok()?;
+            let project = file::from_text(&text).ok()?;
+            let written = entry.metadata().and_then(|about| about.modified()).ok();
+            Some((
+                written,
+                LeftBehind {
+                    project,
+                    path,
+                    file,
+                },
+            ))
+        })
+        .collect();
+    found.sort_by_key(|(written, _)| std::cmp::Reverse(*written));
+    found.into_iter().map(|(_, work)| work).collect()
 }
 
 #[cfg(test)]
@@ -116,11 +145,19 @@ mod tests {
         copy.write("something longer that was there before, and must be gone")
             .unwrap();
         copy.write(&text).unwrap();
-        assert_eq!(take_left_behind(folder.path()), None, "still running");
+        assert!(left_behind(folder.path()).is_empty(), "still running");
         // A crash lets go of the lock without cleaning up.
         copy.file = None;
-        assert_eq!(take_left_behind(folder.path()), Some(project));
-        assert_eq!(take_left_behind(folder.path()), None, "offered once");
+        // Nobody answered: it is offered again, but not in two windows at once.
+        for _ in 0..2 {
+            let mut found = left_behind(folder.path());
+            assert_eq!(found.len(), 1);
+            assert_eq!(found.remove(0).project, project);
+        }
+        let mut found = left_behind(folder.path());
+        assert!(left_behind(folder.path()).is_empty(), "offered elsewhere");
+        found.remove(0).remove();
+        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 0);
     }
 
     #[test]
@@ -133,6 +170,7 @@ mod tests {
         assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 0);
         copy.write("damaged").unwrap();
         copy.file = None;
-        assert_eq!(take_left_behind(folder.path()), None);
+        assert!(left_behind(folder.path()).is_empty());
+        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
     }
 }

@@ -537,26 +537,39 @@ impl MainWindow {
     /// Keeps a copy of unsaved work in a folder, and offers what an earlier Dygn left there when
     /// it was stopped.
     pub fn keep_copies_in(&mut self, folder: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        let left_behind = recovery::take_left_behind(folder);
+        let left_behind = recovery::left_behind(folder);
         self.session
             .update(cx, |session, _| session.keep_copies_in(folder));
-        let Some(project) = left_behind else { return };
+        if left_behind.is_empty() {
+            return;
+        }
         self.run(window, cx, async move |this, cx| {
-            let answers = [tr("recovery.open"), tr("recovery.discard")];
-            let question = t!("recovery.question", name = project.info.name);
-            let Ok(answer) = cx.update(|window, cx| {
-                let answers = answers.each_ref().map(|answer| answer.as_ref());
-                let detail = tr("recovery.detail");
-                window.prompt(PromptLevel::Info, &question, Some(&detail), &answers, cx)
-            }) else {
-                return Ok(());
-            };
-            // Only a clear no throws the work away.
-            if !matches!(answer.await, Ok(1)) {
-                let _ = this.update(cx, |this, cx| {
-                    this.session
-                        .update(cx, |session, cx| session.recover(project, cx));
-                });
+            for work in left_behind {
+                let answers = [tr("recovery.open"), tr("recovery.discard")];
+                let question = t!("recovery.question", name = work.project.info.name);
+                let Ok(answer) = cx.update(|window, cx| {
+                    let answers = answers.each_ref().map(|answer| answer.as_ref());
+                    let detail = tr("recovery.detail");
+                    window.prompt(PromptLevel::Info, &question, Some(&detail), &answers, cx)
+                }) else {
+                    return Ok(());
+                };
+                match answer.await {
+                    Ok(1) => work.remove(),
+                    // The others are offered at the next start.
+                    Ok(_) => {
+                        let is_safe = this.update(cx, |this, cx| {
+                            this.session
+                                .update(cx, |session, cx| session.recover(work.project.clone(), cx))
+                        });
+                        if is_safe.unwrap_or(false) {
+                            work.remove();
+                        }
+                        return Ok(());
+                    }
+                    // The window closed without an answer.
+                    Err(_) => return Ok(()),
+                }
             }
             Ok(())
         });
