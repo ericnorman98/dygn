@@ -90,10 +90,21 @@ pub struct ZoneHour {
     pub infiltration_l_s: f64,
 }
 
+/// Ignore floating-point roundoff around the thermostat setpoint.
+pub(crate) const SETPOINT_EPSILON_K: f64 = 1e-6;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UnmetHours {
+    pub heating: usize,
+    pub cooling: usize,
+}
+
 #[derive(Clone, Debug)]
 pub struct Simulation {
     /// For each zone, every hour of the year.
     pub zones: Vec<Vec<ZoneHour>>,
+    /// Hours outside the active air-temperature setpoint, in the same order as `zones`.
+    pub unmet_hours: Vec<UnmetHours>,
 }
 
 enum Outside {
@@ -703,28 +714,42 @@ pub fn simulate(project: &Project, climate: &Climate) -> Result<Simulation, Simu
         })
         .collect();
 
-    let zones = project
+    let (zones, unmet_hours) = project
         .zones
         .iter()
         .map(|zone| {
             let cases: Vec<&OperatingCase> = (0..HOURS_PER_YEAR)
                 .filter_map(|hour| project.operating_case(zone.case_at(hour)))
                 .collect();
-            let start_c = cases.first().map_or(20.0, |case| case.heat_to_c);
+            // All case references have been validated, including schedule overrides.
+            let start_c = cases[HOURS_PER_YEAR - WARM_UP_HOURS].heat_to_c;
             let gain_w = useful_circulation_w * zone.floor_area_m2 / total_area_m2;
             let mut state = ZoneState::new(project, zone, gain_w, start_c);
-            let mut run = |hours: std::ops::Range<usize>| -> Vec<ZoneHour> {
-                cases[hours.clone()]
-                    .iter()
-                    .zip(&shared[hours])
-                    .map(|(case, hour)| state.step(case, hour))
-                    .collect()
-            };
-            run(HOURS_PER_YEAR - WARM_UP_HOURS..HOURS_PER_YEAR);
-            run(0..HOURS_PER_YEAR)
+            for hour in HOURS_PER_YEAR - WARM_UP_HOURS..HOURS_PER_YEAR {
+                state.step(cases[hour], &shared[hour]);
+            }
+            let mut unmet = UnmetHours::default();
+            let year = cases
+                .into_iter()
+                .zip(&shared)
+                .map(|(case, hour)| {
+                    let result = state.step(case, hour);
+                    if result.indoor_c < case.heat_to_c - SETPOINT_EPSILON_K {
+                        unmet.heating += 1;
+                    }
+                    if case
+                        .cool_to_c
+                        .is_some_and(|target| result.indoor_c > target + SETPOINT_EPSILON_K)
+                    {
+                        unmet.cooling += 1;
+                    }
+                    result
+                })
+                .collect();
+            (year, unmet)
         })
-        .collect();
-    Ok(Simulation { zones })
+        .unzip();
+    Ok(Simulation { zones, unmet_hours })
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use dygn_core::compliance::{Envelope, Level, Requirement};
+use dygn_core::compliance::{Envelope, Level, Requirement, weighting_factor};
 use dygn_core::model::Project;
 use dygn_core::results::{Balance, MONTH_DAYS};
 
@@ -192,7 +192,26 @@ fn rules(calculation: &Calculation) -> String {
         ],
     );
     let basis = escape(&tr("rule.typical_use_hint"));
-    format!("<p>{basis}</p>{requirements}{facts}")
+    let typical = &rules.typical;
+    let carriers = table(
+        &[
+            "table.carrier",
+            "table.bought_typical",
+            "table.weight",
+            "table.weighted",
+        ],
+        typical.bought.building.iter().map(|(carrier, kwh)| {
+            let weight = weighting_factor(*carrier);
+            let per_area = kwh / typical.floor_area_m2;
+            vec![
+                text::carrier(*carrier).to_string(),
+                format!("{} kWh/m²", number(per_area, 2)),
+                number(weight, 1),
+                format!("{} kWh/m²", number(weight * per_area, 2)),
+            ]
+        }),
+    );
+    format!("<p>{basis}</p>{requirements}{facts}{carriers}")
 }
 
 fn envelope(project: &Project) -> String {
@@ -272,6 +291,49 @@ fn envelope(project: &Project) -> String {
     html
 }
 
+fn comfort(project: &Project, calculation: &Calculation) -> String {
+    let simulation = &calculation.results.simulation;
+    let rows = project
+        .zones
+        .iter()
+        .zip(&simulation.zones)
+        .zip(&simulation.unmet_hours)
+        .map(|((zone, hours), unmet)| {
+            let min_c = hours
+                .iter()
+                .map(|h| h.indoor_c)
+                .fold(f64::INFINITY, f64::min);
+            let max_c = hours
+                .iter()
+                .map(|h| h.indoor_c)
+                .fold(f64::NEG_INFINITY, f64::max);
+            let peak_c = hours
+                .iter()
+                .map(|h| h.operative_c)
+                .fold(f64::NEG_INFINITY, f64::max);
+            vec![
+                zone.name.clone(),
+                format!("{} °C", number(min_c, 1)),
+                format!("{} °C", number(max_c, 1)),
+                format!("{} °C", number(peak_c, 1)),
+                format!("{} h", number(unmet.heating as f64, 0)),
+                format!("{} h", number(unmet.cooling as f64, 0)),
+            ]
+        });
+    let table = table(
+        &[
+            "table.zone",
+            "report.min_air",
+            "report.max_air",
+            "report.max_operative",
+            "report.unmet_heating",
+            "report.unmet_cooling",
+        ],
+        rows,
+    );
+    format!("<p>{}</p>{table}", escape(&tr("report.unmet_hint")))
+}
+
 /// A page that any browser shows and prints. It holds everything it needs, in one file.
 pub fn report(project: &Project, calculation: &Calculation, level: Level, date: &str) -> String {
     let results = &calculation.results;
@@ -327,6 +389,7 @@ pub fn report(project: &Project, calculation: &Calculation, level: Level, date: 
         ),
         heading("nav.rules") + &rules(calculation),
         heading("chart.bought") + &format!("<p>{}</p>", escape(&tr("chart.bought_hint"))) + &bought,
+        heading("report.comfort") + &comfort(project, calculation),
         heading("chart.months")
             + &months_chart(&results.months)
             + &format!(

@@ -92,6 +92,24 @@ fn figures(calculation: &Calculation, cx: &App) -> AnyElement {
         })
         .max()
         .unwrap_or(0);
+    let unmet = &results.simulation.unmet_hours;
+    let misses = [
+        (
+            "figure.unmet_heating",
+            unmet.iter().map(|u| u.heating).max().unwrap_or(0),
+        ),
+        (
+            "figure.unmet_cooling",
+            unmet.iter().map(|u| u.cooling).max().unwrap_or(0),
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, hours)| *hours > 0)
+    .map(|(key, hours)| {
+        div()
+            .text_color(palette(cx).bad)
+            .child(figure(tr(key), format!("{} h", number(hours as f64, 0))))
+    });
     let per_area = |energy: f64| format!("{} kWh/m²", number(energy / area_m2, 1));
     let rules = match &calculation.rules {
         Ok(rules) => v_flex()
@@ -150,7 +168,8 @@ fn figures(calculation: &Calculation, cx: &App) -> AnyElement {
                 .child(figure(
                     tr("figure.too_warm"),
                     format!("{} h", number(warmest_zone_h as f64, 0)),
-                )),
+                ))
+                .children(misses),
         )
         .into_any_element()
 }

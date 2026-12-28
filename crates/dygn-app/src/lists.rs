@@ -280,17 +280,30 @@ impl Render for ListView {
 
 #[cfg(test)]
 mod tests {
-    use dygn_core::validate::validate;
+    use dygn_core::validate::{Finding, Place, Problem, validate};
 
     use super::*;
 
     #[test]
-    fn what_is_added_or_copied_is_valid_and_can_be_removed_again() {
+    fn new_items_and_copies_can_be_completed_and_removed_again() {
         for list in List::ALL {
             let mut project = library::example_house();
             let before = project.clone();
             let id = next_id(list, &project);
             add(list, &mut project, id);
+            if list == List::Zones {
+                // Starting with invented walls would make an unfinished zone look usable.
+                assert_eq!(
+                    validate(&project),
+                    [Finding {
+                        place: Place::Zone(id),
+                        problem: Problem::NoEnvelope
+                    }]
+                );
+                project.zones[1]
+                    .parts
+                    .push(before.zones[0].parts[0].clone());
+            }
             assert_eq!(validate(&project), [], "{list:?}");
             copy(list, &mut project, id, id + 1);
             assert_eq!(validate(&project), [], "{list:?}");

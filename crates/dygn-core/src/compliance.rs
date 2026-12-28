@@ -10,7 +10,7 @@ use crate::conduction::u_value;
 use crate::ground::GroundFloor;
 use crate::model::{Category, EnergyCarrier, Exposure, Layer, OperatingCase, Part, Project, Zone};
 use crate::results::{Results, calculate};
-use crate::simulate::{SimulationError, inner_surface_m2k_w, supply_air};
+use crate::simulate::{SETPOINT_EPSILON_K, SimulationError, inner_surface_m2k_w, supply_air};
 use crate::systems::{ExhaustAir, run_heat_pump, supply_temperature_c};
 
 const MUNICIPALITIES: &str = include_str!("../data/municipalities.csv");
@@ -512,7 +512,10 @@ pub fn check(
     if project.plant.cooling.is_none() {
         for (zone, year) in project.zones.iter().zip(&typical.simulation.zones) {
             if let Some(limit_c) = typical_use(zone.category).cool_to_c {
-                let hours = year.iter().filter(|h| h.indoor_c > limit_c + 1e-6).count();
+                let hours = year
+                    .iter()
+                    .filter(|h| h.indoor_c > limit_c + SETPOINT_EPSILON_K)
+                    .count();
                 if hours > 0 {
                     return Err(ComplianceError::CoolingEstimate {
                         zone: zone.name.clone(),

@@ -312,3 +312,24 @@ fn an_exhaust_air_pump_without_a_source_must_leave_the_load_to_the_boiler() {
     );
     assert_eq!(loads, (0.0, 0.0, 0.0));
 }
+
+#[test]
+fn unmet_hours_follow_the_schedule_and_exclude_warmup_and_passive_hours() {
+    let mut project = example_house();
+    project.zones[0].schedule.push(daytime(2));
+    project.plant.cooling = Some(CoolingSource::DistrictCooling);
+    let mut climate = climate();
+    climate.hours.fill(Weather {
+        temperature_c: 30.0,
+        wind_speed_m_s: 0.0,
+        wind_direction_deg: 0.0,
+        global_horizontal_w_m2: 0.0,
+        direct_normal_w_m2: 0.0,
+    });
+    let full = calculate(&project, &climate).unwrap();
+    assert_eq!(full.simulation.unmet_hours[0], Default::default());
+    project.zones[0].max_cooling_w = Some(0.0);
+    let limited = calculate(&project, &climate).unwrap();
+    assert_eq!(limited.simulation.unmet_hours[0].cooling, 12 * 365);
+    assert_eq!(limited.simulation.unmet_hours[0].heating, 0);
+}

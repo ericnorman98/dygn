@@ -380,6 +380,8 @@ figure:
   cooling: Kyla
   peak_heating: Högsta värmeeffekt
   too_warm: Operativ temperatur över 26 °C
+  unmet_heating: Under värmebörvärdet, max per zon
+  unmet_cooling: Över kylbörvärdet, max per zon
 status:
   calculating: Beräknar…
   ready: Beräkning klar
@@ -440,6 +442,13 @@ unsaved:
 report:
   title: Energiberäkning
   date: Datum
+  comfort: Temperaturer vid projektets driftfall
+  min_air: Lägsta lufttemperatur
+  max_air: Högsta lufttemperatur
+  max_operative: Högsta operativa temperatur
+  unmet_heating: Under värmebörvärdet
+  unmet_cooling: Över kylbörvärdet
+  unmet_hint: Timmarna avser lufttemperatur utanför driftfallets börvärden. Timmar utan börvärde för kyla räknas inte som brist på kyla.
   flows: Energiflöden per månad och år, kWh
   envelope: Byggdelar, fönster och dörrar
   excluded: Ingår inte i Um
