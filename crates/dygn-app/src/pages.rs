@@ -95,7 +95,7 @@ fn project(b: &mut Builder) {
         b.text("company", |p| Some(&mut p.info.company)),
         b.text("notes", |p| Some(&mut p.info.notes)),
     ];
-    b.fields("project", cells);
+    b.fields_with_hint("project", cells);
 
     let mut climates: Vec<(SharedString, ClimateChoice)> = LIBRARY
         .iter()
@@ -271,7 +271,7 @@ fn window_type_page(b: &mut Builder, id: Id) {
             Some(&mut window_type(p, id)?.leakage_50pa_l_sm2)
         }),
     ];
-    b.fields("window_type", cells);
+    b.fields_with_hint("window_type", cells);
 
     let blind = Shading {
         transmitted_share: 0.35,
@@ -440,7 +440,7 @@ fn zone_page(b: &mut Builder, id: Id) {
         }),
         b.number("storeys", "", 1.0, move |p| Some(&mut zone(p, id)?.storeys)),
     ];
-    b.fields("zone", cells);
+    b.fields_with_hint("zone", cells);
 
     let units: Vec<(SharedString, Option<Id>)> = std::iter::once((tr("choice.no_unit"), None))
         .chain(
@@ -463,6 +463,7 @@ fn zone_page(b: &mut Builder, id: Id) {
             p.zones
                 .iter()
                 .find(|z| z.id == id)
+                .filter(|z| z.floor_area_m2 > 0.0)
                 .map_or_else(String::new, |z| {
                     let flow_l_s = z.supply_air_l_s.max(z.exhaust_air_l_s);
                     format!("{} l/s m²", number(flow_l_s / z.floor_area_m2, 2))
@@ -682,6 +683,21 @@ fn weekday_choices() -> Vec<(SharedString, [bool; 7])> {
     choices
 }
 
+pub fn weekdays(days: [bool; 7]) -> String {
+    let choices = weekday_choices();
+    let title = |wanted: [bool; 7]| {
+        let mut choices = choices.iter();
+        choices
+            .find(|(_, days)| *days == wanted)
+            .map(|(title, _)| title.to_string())
+    };
+    title(days).unwrap_or_else(|| {
+        let single = (0..7).filter(|day| days[*day]);
+        let names = single.filter_map(|day| title(std::array::from_fn(|other| other == day)));
+        names.collect::<Vec<_>>().join(", ")
+    })
+}
+
 fn schedule(b: &mut Builder, id: Id, count: usize) {
     let cases = references(b, List::OperatingCases);
     let last = cases.last().map_or(0, |(_, id)| *id);
@@ -722,8 +738,8 @@ fn schedule(b: &mut Builder, id: Id, count: usize) {
                 b.choice("weekdays", plain(weekday_choices()), move |p| {
                     Some(&mut rule(p)?.weekdays)
                 }),
-                b.number("from_hour", "", 1.0, move |p| Some(&mut rule(p)?.from_hour)),
-                b.number("to_hour", "", 1.0, move |p| Some(&mut rule(p)?.to_hour)),
+                b.hour("from_hour", move |p| Some(&mut rule(p)?.from_hour)),
+                b.hour("to_hour", move |p| Some(&mut rule(p)?.to_hour)),
             ],
             up: None,
             remove: remover(move |p| Some(&mut zone(p, id)?.schedule), i),
@@ -810,6 +826,32 @@ fn plant(b: &mut Builder) {
         current.solar_collector.is_some(),
         current.solar_cells.is_some(),
     );
+    let cells = vec![
+        b.number("outdoor_air_deduction", "%", PERCENT, |p| {
+            Some(&mut p.deductions.outdoor_air_share)
+        }),
+        b.number("hot_water_deduction", "%", PERCENT, |p| {
+            Some(&mut p.deductions.hot_water_share)
+        }),
+        b.text("deduction_reason", |p| Some(&mut p.deductions.reason)),
+    ];
+    b.fields_with_hint("deductions", cells);
+}
+
+/// A heat pump of another kind has a data sheet of its own, so its rating point comes along.
+fn rated_for(pump: &HeatPump, source: HeatSource) -> HeatPump {
+    let (rated_source_c, rated_cop) = match source {
+        HeatSource::Ground { .. } => (0.0, 4.5),
+        HeatSource::OutdoorAir => (7.0, 4.5),
+        HeatSource::ExhaustAir { .. } => (20.0, 4.0),
+    };
+    HeatPump {
+        source,
+        rated_source_c,
+        rated_cop,
+        rated_supply_c: 35.0,
+        ..pump.clone()
+    }
 }
 
 fn heat_pump(b: &mut Builder, current: Option<&HeatPump>) {
@@ -826,19 +868,19 @@ fn heat_pump(b: &mut Builder, current: Option<&HeatPump>) {
     };
     let mut cells = vec![b.optional("has_heat_pump", initial, |p| Some(&mut p.plant.heat_pump))];
     if let Some(current) = current {
+        let sources = [
+            HeatSource::Ground { brine_c: 0.0 },
+            HeatSource::OutdoorAir,
+            HeatSource::ExhaustAir { coldest_c: 2.0 },
+        ];
         let sources = Options {
-            values: vec![
-                (tr("source.ground"), HeatSource::Ground { brine_c: 0.0 }),
-                (tr("source.outdoor_air"), HeatSource::OutdoorAir),
-                (
-                    tr("source.exhaust_air"),
-                    HeatSource::ExhaustAir { coldest_c: 2.0 },
-                ),
-            ],
-            same: same_kind,
+            values: sources
+                .map(|source| (text::heat_source(source), rated_for(current, source)))
+                .into(),
+            same: |a: &HeatPump, b: &HeatPump| same_kind(&a.source, &b.source),
             rebuilds: true,
         };
-        cells.push(b.choice("heat_source", sources, |p| Some(&mut pump(p)?.source)));
+        cells.push(b.choice("heat_source", sources, pump));
         match current.source {
             HeatSource::Ground { .. } => {
                 cells.push(
@@ -944,4 +986,31 @@ fn solar(b: &mut Builder, has_collector: bool, has_cells: bool) {
         ]);
     }
     b.fields("solar_cells", cells);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_heat_pump_of_another_kind_brings_a_rating_point_of_its_own() {
+        let project = library::example_house();
+        let pump = project.plant.heat_pump.clone().unwrap();
+        for source in [
+            HeatSource::Ground { brine_c: 0.0 },
+            HeatSource::OutdoorAir,
+            HeatSource::ExhaustAir { coldest_c: 2.0 },
+        ] {
+            let mut project = project.clone();
+            project.plant.heat_pump = Some(rated_for(&pump, source));
+            assert_eq!(dygn_core::validate::validate(&project), [], "{source:?}");
+        }
+    }
+
+    #[test]
+    fn weekdays_are_named_as_in_the_form() {
+        assert_eq!(weekdays([true; 7]), "Alla dagar");
+        let some = [true, false, false, false, false, true, false];
+        assert_eq!(weekdays(some), "Måndag, Lördag");
+    }
 }

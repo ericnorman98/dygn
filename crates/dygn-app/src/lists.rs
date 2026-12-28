@@ -297,6 +297,7 @@ mod tests {
                     validate(&project),
                     [Finding {
                         place: Place::Zone(id),
+                        row: None,
                         problem: Problem::NoEnvelope
                     }]
                 );

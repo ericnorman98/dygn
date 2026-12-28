@@ -10,7 +10,11 @@ use thiserror::Error;
 use crate::model::Project;
 
 pub const EXTENSION: &str = "dygn";
-const VERSION: u32 = 1;
+/// Raise this with every new field or choice. An older Dygn then says that it is too old,
+/// instead of dropping what it doesn't know.
+const VERSION: u32 = 2;
+/// A project with thousands of surfaces takes a few megabytes. Anything larger is another file.
+const LARGEST_FILE_BYTES: u64 = 64 << 20;
 
 #[derive(Debug, Error)]
 pub enum FileError {
@@ -56,27 +60,36 @@ pub fn from_text(text: &str) -> Result<Project, FileError> {
         .map_err(FileError::NotAProject)
 }
 
-pub fn open(path: &Path) -> Result<Project, FileError> {
-    let text = fs::read_to_string(path).map_err(|source| FileError::Io {
+pub fn read(path: &Path) -> Result<String, FileError> {
+    let text = fs::metadata(path).and_then(|about| {
+        if about.len() > LARGEST_FILE_BYTES {
+            return Err(io::ErrorKind::FileTooLarge.into());
+        }
+        fs::read_to_string(path)
+    });
+    text.map_err(|source| FileError::Io {
         path: path.to_owned(),
         source,
-    })?;
-    from_text(&text)
+    })
 }
 
 /// Writes beside the old file and then swaps them, so that a crash never leaves half a project.
-pub fn save(project: &Project, path: &Path) -> Result<(), FileError> {
-    let text = to_text(project)?;
-    let failed = |source| FileError::Io {
-        path: path.to_owned(),
-        source,
-    };
+pub fn write(text: &str, path: &Path) -> Result<(), FileError> {
     let temporary = path.with_extension(format!("{EXTENSION}.tmp"));
-    let mut file = fs::File::create(&temporary).map_err(failed)?;
-    file.write_all(text.as_bytes())
-        .and_then(|()| file.sync_all())
-        .map_err(failed)?;
-    fs::rename(&temporary, path).map_err(failed)
+    let written = fs::File::create(&temporary)
+        .and_then(|mut file| {
+            file.write_all(text.as_bytes())?;
+            file.sync_all()
+        })
+        .and_then(|()| fs::rename(&temporary, path));
+    written.map_err(|source| {
+        // What went wrong is worth more to the user than a file that couldn't be cleaned up.
+        let _ = fs::remove_file(&temporary);
+        FileError::Io {
+            path: path.to_owned(),
+            source,
+        }
+    })
 }
 
 #[cfg(test)]
@@ -103,11 +116,27 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_save_leaves_neither_a_half_file_nor_a_trace() {
+        let folder = std::env::temp_dir().join(format!("dygn-save-{}", std::process::id()));
+        // A folder with the name of the project can't be replaced by a file.
+        let occupied = folder.join("a.dygn");
+        fs::create_dir_all(occupied.join("inside")).unwrap();
+        assert!(write("text", &occupied).is_err());
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+
+        let free = folder.join("b.dygn");
+        write("text", &free).unwrap();
+        assert_eq!(read(&free).unwrap(), "text");
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
     fn refuses_newer_files_and_other_files() {
         let newer = to_text(&example_house())
             .unwrap()
-            .replace("\"format\": 1", "\"format\": 2");
-        assert!(matches!(from_text(&newer), Err(FileError::TooNew(2))));
+            .replace("\"format\": 2", "\"format\": 3");
+        assert!(matches!(from_text(&newer), Err(FileError::TooNew(3))));
         assert!(matches!(from_text("{}"), Err(FileError::NotAProject(_))));
         assert!(matches!(
             from_text("not json"),

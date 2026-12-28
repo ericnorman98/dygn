@@ -1,12 +1,14 @@
 //! The panel with the most important figures, always beside the page.
 
-use dygn_core::compliance::Requirement;
+use dygn_core::compliance::{Compliance, Requirement};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FontWeight, IntoElement,
     ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div, px,
 };
+use rust_i18n::t;
 
 use crate::fields::label;
 use crate::format::{comparison, number};
@@ -25,8 +27,9 @@ pub struct Figures {
 impl EventEmitter<Open> for Figures {}
 
 /// Indoors above this counts as too warm.
-const TOO_WARM_C: f64 = 26.0;
-const MOST_FINDINGS: usize = 8;
+pub const TOO_WARM_C: f64 = 26.0;
+/// More than these are only counted. The panel scrolls to them.
+const MOST_FINDINGS: usize = 40;
 
 fn requirement(
     key: &str,
@@ -54,11 +57,79 @@ fn requirement(
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(actual),
                         )
-                        .child(label(format!("/ {limit} {unit}").into(), cx)),
+                        .child(label(
+                            limit
+                                .map_or_else(
+                                    || unit.to_owned(),
+                                    |limit| format!("/ {limit} {unit}"),
+                                )
+                                .into(),
+                            cx,
+                        )),
                 )
                 .child(div().text_size(px(12.0)).child(verdict(value.is_met(), cx))),
         )
-        .child(gauge(value, cx))
+        .children(gauge(value, cx))
+}
+
+fn requirements(rules: &Compliance, cx: &App) -> impl IntoElement {
+    let energy = match &rules.energy_performance {
+        Ok(energy) => requirement("energy_performance", energy, "kWh/m²", 1, cx).into_any_element(),
+        Err(missing) => v_flex()
+            .gap_1()
+            .child(label(tr("rule.energy_performance"), cx))
+            .child(
+                div()
+                    .text_size(px(13.0))
+                    .text_color(palette(cx).bad)
+                    .child(text::cooling_estimate(missing)),
+            )
+            .into_any_element(),
+    };
+    v_flex()
+        .gap_5()
+        .child(energy)
+        .child(requirement("mean_u", &rules.mean_u, "W/m²K", 2, cx))
+        .child(requirement(
+            "electric_power",
+            &rules.electric_power,
+            "W/m²",
+            1,
+            cx,
+        ))
+        .child(
+            h_flex()
+                .justify_between()
+                .gap_2()
+                .child(label(tr("rule.fossil_free"), cx))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .child(verdict(rules.is_fossil_rule_met(), cx)),
+                ),
+        )
+}
+
+/// A place the user can go to, and why.
+fn pointer(
+    id: String,
+    place: SharedString,
+    page: Page,
+    why: SharedString,
+    cx: &Context<Figures>,
+) -> impl IntoElement {
+    v_flex()
+        .gap_1()
+        .child(
+            h_flex().child(
+                Button::new(SharedString::from(id))
+                    .link()
+                    .small()
+                    .label(place)
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(Open(page)))),
+            ),
+        )
+        .child(div().text_size(px(13.0)).child(why))
 }
 
 fn figure(name: SharedString, value: String) -> impl IntoElement {
@@ -70,7 +141,7 @@ fn figure(name: SharedString, value: String) -> impl IntoElement {
         .child(div().font_weight(FontWeight::SEMIBOLD).child(value))
 }
 
-fn figures(calculation: &Calculation, cx: &App) -> AnyElement {
+fn figures(calculation: &Calculation, cx: &Context<Figures>) -> AnyElement {
     let results = &calculation.results;
     let area_m2 = results.floor_area_m2;
     let peak_w = |power: fn(&dygn_core::simulate::ZoneHour) -> f64| {
@@ -110,30 +181,21 @@ fn figures(calculation: &Calculation, cx: &App) -> AnyElement {
     });
     let per_area = |energy: f64| format!("{} kWh/m²", number(energy / area_m2, 1));
     let rules = match &calculation.rules {
-        Ok(rules) => v_flex()
-            .gap_5()
-            .child(requirement(
-                "energy_performance",
-                &rules.energy_performance,
-                "kWh/m²",
-                1,
-                cx,
-            ))
-            .child(requirement("mean_u", &rules.mean_u, "W/m²K", 2, cx))
-            .child(requirement(
-                "electric_power",
-                &rules.electric_power,
-                "W/m²",
-                1,
-                cx,
-            ))
-            .into_any_element(),
+        Ok(rules) => requirements(rules, cx).into_any_element(),
         Err(error) => div()
             .text_size(px(13.0))
             .text_color(palette(cx).bad)
             .child(text::compliance_help(error))
             .into_any_element(),
     };
+    let project = &calculation.project;
+    let doubts = calculation.doubts.iter().enumerate().map(|(i, doubt)| {
+        let (at, why) = text::doubt(project, doubt);
+        let place = text::place(project, at);
+        pointer(format!("doubt-{i}"), place, Page::of(at), why, cx)
+    });
+    let doubts: Vec<_> = doubts.collect();
+    let has_doubts = !doubts.is_empty();
     v_flex()
         .gap_6()
         .child(rules)
@@ -169,6 +231,20 @@ fn figures(calculation: &Calculation, cx: &App) -> AnyElement {
                 ))
                 .children(misses),
         )
+        .children(has_doubts.then(|| {
+            v_flex()
+                .gap_3()
+                .pt_4()
+                .border_t_1()
+                .border_color(palette(cx).line)
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(tr("doubt.title")),
+                )
+                .children(doubts)
+        }))
         .into_any_element()
 }
 
@@ -186,58 +262,49 @@ impl Render for Figures {
         let p = palette(cx);
         let session = self.session.read(cx);
         let project = session.project();
-        let content = match (&session.status, &session.calculation) {
-            (Status::Invalid(findings), _) => {
-                let buttons =
-                    findings
-                        .iter()
-                        .take(MOST_FINDINGS)
-                        .enumerate()
-                        .map(|(i, finding)| {
-                            let page = Page::of(finding.place);
-                            v_flex()
-                                .gap_1()
-                                .child(
-                                    h_flex().child(
-                                        Button::new(SharedString::from(format!("finding-{i}")))
-                                            .link()
-                                            .small()
-                                            .label(text::place(project, finding.place))
-                                            .on_click(
-                                                cx.listener(move |_, _, _, cx| cx.emit(Open(page))),
-                                            ),
-                                    ),
-                                )
-                                .child(div().text_size(px(13.0)).child(text::finding(finding)))
-                        });
-                let buttons: Vec<_> = buttons.collect();
-                v_flex()
-                    .gap_4()
-                    .child(
-                        div()
-                            .text_color(p.bad)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(tr("status.invalid")),
-                    )
-                    .children(buttons)
-                    .into_any_element()
-            }
-            (Status::Failed(message), _) => div()
-                .text_color(p.bad)
-                .child(message.clone())
-                .into_any_element(),
-            (_, Some(calculation)) if calculation.project.level == project.level => {
-                figures(calculation, cx)
-            }
-            _ => label(tr("status.calculating"), cx).into_any_element(),
-        };
-        v_flex()
-            .size_full()
+        let content =
+            match (&session.status, &session.calculation) {
+                (Status::Invalid(findings), _) => {
+                    let shown = findings.iter().take(MOST_FINDINGS).enumerate();
+                    let shown = shown.map(|(i, finding)| {
+                        let place = text::place(project, finding.place);
+                        let page = Page::of(finding.place);
+                        pointer(
+                            format!("finding-{i}"),
+                            place,
+                            page,
+                            text::finding(finding),
+                            cx,
+                        )
+                    });
+                    let shown: Vec<_> = shown.collect();
+                    let more = findings.len().saturating_sub(MOST_FINDINGS);
+                    v_flex()
+                        .gap_4()
+                        .child(
+                            div()
+                                .text_color(p.bad)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(tr("status.invalid")),
+                        )
+                        .children(shown)
+                        .children((more > 0).then(|| {
+                            label(t!("problem.more", count = more).into_owned().into(), cx)
+                        }))
+                        .into_any_element()
+                }
+                (Status::Failed(message), _) => div()
+                    .text_color(p.bad)
+                    .child(message.clone())
+                    .into_any_element(),
+                (_, Some(calculation)) if calculation.project.level == project.level => {
+                    figures(calculation, cx)
+                }
+                _ => label(tr("status.calculating"), cx).into_any_element(),
+            };
+        let content = v_flex()
             .p_4()
             .gap_4()
-            .bg(p.paper)
-            .border_l_1()
-            .border_color(p.line)
             .child(
                 div()
                     .text_size(px(15.0))
@@ -245,6 +312,13 @@ impl Render for Figures {
                     .child(tr("figure.title")),
             )
             .children(project.level.map(|level| label(text::level(level), cx)))
+            .child(content);
+        div()
+            .size_full()
+            .bg(p.paper)
+            .border_l_1()
+            .border_color(p.line)
+            .overflow_y_scrollbar()
             .child(content)
     }
 }

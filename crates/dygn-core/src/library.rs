@@ -4,9 +4,9 @@
 //! A real project replaces them with the declared values of the products used.
 
 use crate::model::{
-    AirHandlingUnit, Boiler, Category, ClimateChoice, Construction, EnergyCarrier, Exposure,
-    HeatPump, HeatSource, Id, Info, Layer, Level, Material, OperatingCase, Part, Plant, Project,
-    Shading, Site, ThermalBridge, Window, WindowType, Zone,
+    AirHandlingUnit, Boiler, Category, ClimateChoice, Construction, Deductions, EnergyCarrier,
+    Exposure, HeatPump, HeatSource, Id, Info, Layer, Level, Material, OperatingCase, Part, Plant,
+    Project, Shading, Site, ThermalBridge, Window, WindowType, Zone,
 };
 use crate::solar::Orientation;
 
@@ -205,29 +205,39 @@ pub fn operating_cases() -> Vec<OperatingCase> {
 }
 
 pub fn air_handling_units() -> Vec<AirHandlingUnit> {
-    let unit = |id, name: &str, heat_recovery, heat_supply_to_c, supply_fan, exhaust_fan| {
+    /// A plate exchanger freezes when the exhaust air does.
+    const PLATE_C: f64 = 1.0;
+    /// A rotary one hardly before -20 °C outdoors, when it cools the exhaust air to about this.
+    /// Grønbæk and Jenssen (2011), Frostsikker varmegjenvinning, osti.gov/etdeweb/biblio/1008065
+    const ROTARY_C: f64 = -12.0;
+    let unit = |id, name: &str, recovery: Option<(f64, f64)>, heat_supply_to_c, fans: [f64; 2]| {
         AirHandlingUnit {
             id,
             name: name.to_owned(),
-            heat_recovery,
-            coldest_exhaust_c: 1.0,
+            heat_recovery: recovery.map(|(share, _)| share),
+            coldest_exhaust_c: recovery.map_or(PLATE_C, |(_, coldest_c)| coldest_c),
             heat_supply_to_c,
             cool_supply_to_c: None,
-            supply_fan_kw_per_m3_s: supply_fan,
-            exhaust_fan_kw_per_m3_s: exhaust_fan,
+            supply_fan_kw_per_m3_s: fans[0],
+            exhaust_fan_kw_per_m3_s: fans[1],
         }
     };
     vec![
         unit(
             1,
             "FTX, roterande växlare",
-            Some(0.82),
+            Some((0.82, ROTARY_C)),
             Some(17.0),
-            0.75,
-            0.75,
+            [0.75; 2],
         ),
-        unit(2, "FTX, plattväxlare", Some(0.75), Some(17.0), 0.8, 0.8),
-        unit(3, "Frånluft", None, None, 0.0, 0.6),
+        unit(
+            2,
+            "FTX, plattväxlare",
+            Some((0.75, PLATE_C)),
+            Some(17.0),
+            [0.8; 2],
+        ),
+        unit(3, "Frånluft", None, None, [0.0, 0.6]),
     ]
 }
 
@@ -332,6 +342,7 @@ pub fn example_house() -> Project {
         operating_cases: operating_cases(),
         air_handling_units: air_handling_units(),
         zones: vec![zone],
+        deductions: Deductions::default(),
         plant: Plant {
             heat_pump: Some(HeatPump {
                 source: HeatSource::Ground { brine_c: 0.0 },

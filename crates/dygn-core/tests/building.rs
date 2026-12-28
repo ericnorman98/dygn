@@ -199,7 +199,7 @@ fn open_windows_keep_the_house_cool_without_costing_more_heat() {
     for (hour, weather) in aired.simulation.zones[0].iter().zip(&climate.hours) {
         assert!(hour.airing_w >= 0.0, "windows never let heat in");
         if hour.airing_w > 0.0 {
-            assert!(weather.temperature_c < limit_c && hour.indoor_c > limit_c - 1e-6);
+            assert!(hour.indoor_c > weather.temperature_c.max(limit_c) - 1e-6);
         }
     }
 }

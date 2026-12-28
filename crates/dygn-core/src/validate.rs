@@ -1,7 +1,7 @@
 //! Checks a project before it is calculated. Past this point the engine relies on its values.
 
-use crate::climate::{Climate, Weather};
-use crate::compliance::{ComplianceError, Envelope, typical_use};
+use crate::climate::{Climate, Reading, Weather};
+use crate::compliance::{COLDEST_COUNTED_C, ComplianceError, Envelope, typical_use};
 use crate::model::{CoolingSource, EnergyCarrier, Exposure, HeatSource, Id, Level, Project, Zone};
 use crate::simulate::SimulationError;
 use crate::solar::Orientation;
@@ -40,35 +40,38 @@ pub(crate) fn epw_timestamp(
 
 /// EPW data dictionary. Numeric missing codes (99.9, 999, 9999) are not observations.
 /// Check the raw row before averaging radiation, and also cover direct callers of simulate.
-pub(crate) fn weather(hour: &Weather) -> Result<(), &'static str> {
-    for (valid, problem) in [
+pub(crate) fn weather(hour: &Weather) -> Result<(), Reading> {
+    const RADIATION_W_M2: std::ops::Range<f64> = 0.0..9999.0;
+    let checks = [
         (
+            Reading::Temperature,
             (-70.0..=70.0).contains(&hour.temperature_c),
-            "invalid dry bulb temperature",
         ),
         (
+            Reading::WindSpeed,
             (0.0..=40.0).contains(&hour.wind_speed_m_s),
-            "invalid wind speed",
         ),
         (
+            Reading::WindDirection,
             (0.0..=360.0).contains(&hour.wind_direction_deg),
-            "invalid wind direction",
         ),
         (
-            (0.0..9999.0).contains(&hour.global_horizontal_w_m2),
-            "invalid global radiation",
+            Reading::GlobalRadiation,
+            RADIATION_W_M2.contains(&hour.global_horizontal_w_m2),
         ),
         (
-            (0.0..9999.0).contains(&hour.direct_normal_w_m2),
-            "invalid direct radiation",
+            Reading::DirectRadiation,
+            RADIATION_W_M2.contains(&hour.direct_normal_w_m2),
         ),
-    ] {
-        if !valid {
-            return Err(problem);
-        }
+    ];
+    match checks.into_iter().find(|(_, is_possible)| !is_possible) {
+        Some((reading, _)) => Err(reading),
+        None => Ok(()),
     }
-    Ok(())
 }
+
+/// No country keeps its clocks further than this from the sun.
+const LARGEST_SOLAR_OFFSET_H: f64 = 3.5;
 
 pub(crate) fn climate_site(climate: &Climate) -> Result<(), &'static str> {
     if !(-90.0..=90.0).contains(&climate.latitude_deg)
@@ -76,6 +79,12 @@ pub(crate) fn climate_site(climate: &Climate) -> Result<(), &'static str> {
         || !(-12.0..=14.0).contains(&climate.utc_offset_h)
     {
         return Err("invalid location or UTC offset");
+    }
+    // The sun would stand in the wrong place: a minus sign is missing, or the zone is another's.
+    let ahead_h = climate.utc_offset_h - climate.longitude_deg / 15.0;
+    let ahead_h = (ahead_h + 12.0).rem_euclid(24.0) - 12.0;
+    if ahead_h.abs() > LARGEST_SOLAR_OFFSET_H {
+        return Err("the UTC offset doesn't belong to the longitude");
     }
     Ok(())
 }
@@ -92,7 +101,7 @@ pub(crate) fn for_simulation(project: &Project, climate: &Climate) -> Result<(),
     climate_site(climate).map_err(SimulationError::InvalidClimate)?;
     for (hour, observation) in climate.hours.iter().enumerate() {
         weather(observation)
-            .map_err(|problem| SimulationError::InvalidWeather { hour, problem })?;
+            .map_err(|reading| SimulationError::InvalidWeather { hour, reading })?;
     }
     Ok(())
 }
@@ -110,10 +119,14 @@ pub enum Place {
     Project,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Problem {
-    /// The value of the named field is outside what is possible.
-    OutOfRange(&'static str),
+    /// The value of the named field is outside what is possible, in the unit of the model.
+    OutOfRange {
+        field: &'static str,
+        min: f64,
+        max: f64,
+    },
     /// The named reference points to something that doesn't exist.
     Missing(&'static str),
     NoZones,
@@ -123,33 +136,63 @@ pub enum Problem {
     InvalidSchedule,
     InvalidRating,
     ImpossibleCop,
+    /// The radiators would get colder water in colder weather.
+    ReversedSupplyCurve,
     NoLayers,
     DuplicateId,
     HeatsAboveCooling,
     HeatsAboveAiring,
 }
 
+/// A row in one of the tables of a place: a layer, a surface, a window or a time.
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Row {
+    pub index: usize,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Finding {
     pub place: Place,
+    pub row: Option<Row>,
     pub problem: Problem,
 }
 
 #[derive(Default)]
-struct Findings(Vec<Finding>);
+struct Findings {
+    found: Vec<Finding>,
+    /// The row that is being checked now.
+    row: Option<Row>,
+}
 
 impl Findings {
     fn add(&mut self, place: Place, problem: Problem) {
-        let finding = Finding { place, problem };
-        if !self.0.contains(&finding) {
-            self.0.push(finding);
+        let finding = Finding {
+            place,
+            row: self.row.clone(),
+            problem,
+        };
+        if !self.found.contains(&finding) {
+            self.found.push(finding);
         }
+    }
+
+    /// Checks each row of a table, so that what is found says which row it is in.
+    fn rows<T>(&mut self, rows: &[T], name: fn(&T) -> &str, mut check: impl FnMut(&mut Self, &T)) {
+        for (index, row) in rows.iter().enumerate() {
+            self.row = Some(Row {
+                index,
+                name: name(row).to_owned(),
+            });
+            check(self, row);
+        }
+        self.row = None;
     }
 
     /// `NaN` is never within a range, so it is reported too.
     fn range(&mut self, place: Place, field: &'static str, value: f64, min: f64, max: f64) {
         if !(min..=max).contains(&value) {
-            self.add(place, Problem::OutOfRange(field));
+            self.add(place, Problem::OutOfRange { field, min, max });
         }
     }
 
@@ -185,36 +228,48 @@ fn check_zone(project: &Project, zone: &Zone, findings: &mut Findings) {
     {
         findings.range(at, "max_power", limit, 0.0, 1e9);
     }
-    for part in &zone.parts {
-        findings.range(at, "area", part.area_m2, SMALLEST, ANY_AREA);
-        findings.range(at, "height", part.height_m, -50.0, 1000.0);
-        match part.exposure {
-            Exposure::Ground { perimeter_m } => {
-                findings.range(at, "perimeter", perimeter_m, SMALLEST, 1e5);
+    findings.rows(
+        &zone.parts,
+        |part| &part.name,
+        |findings, part| {
+            findings.range(at, "area", part.area_m2, SMALLEST, ANY_AREA);
+            findings.range(at, "height", part.height_m, -50.0, 1000.0);
+            match part.exposure {
+                Exposure::Ground { perimeter_m } => {
+                    findings.range(at, "perimeter", perimeter_m, SMALLEST, 1e5);
+                }
+                Exposure::Unheated { reduction } => {
+                    findings.range(at, "reduction", reduction, 0.0, 1.0);
+                }
+                Exposure::Outdoor(orientation) => findings.orientation(at, orientation),
+                Exposure::Internal => {}
             }
-            Exposure::Unheated { reduction } => {
-                findings.range(at, "reduction", reduction, 0.0, 1.0);
+            if project.construction(part.construction).is_none() {
+                findings.add(at, Problem::Missing("construction"));
             }
-            Exposure::Outdoor(orientation) => findings.orientation(at, orientation),
-            Exposure::Internal => {}
-        }
-        if project.construction(part.construction).is_none() {
-            findings.add(at, Problem::Missing("construction"));
-        }
-    }
-    for window in &zone.windows {
-        findings.orientation(at, window.orientation);
-        findings.range(at, "area", window.area_m2, SMALLEST, ANY_AREA);
-        findings.range(at, "height", window.height_m, -50.0, 1000.0);
-        findings.range(at, "horizon", window.horizon_deg, 0.0, 89.0);
-        if project.window_type(window.window_type).is_none() {
-            findings.add(at, Problem::Missing("window_type"));
-        }
-    }
-    for bridge in &zone.thermal_bridges {
-        findings.range(at, "psi", bridge.psi_w_mk, -2.0, 10.0);
-        findings.range(at, "length", bridge.length_m, 0.0, 1e6);
-    }
+        },
+    );
+    findings.rows(
+        &zone.windows,
+        |window| &window.name,
+        |findings, window| {
+            findings.orientation(at, window.orientation);
+            findings.range(at, "area", window.area_m2, SMALLEST, ANY_AREA);
+            findings.range(at, "height", window.height_m, -50.0, 1000.0);
+            findings.range(at, "horizon", window.horizon_deg, 0.0, 89.0);
+            if project.window_type(window.window_type).is_none() {
+                findings.add(at, Problem::Missing("window_type"));
+            }
+        },
+    );
+    findings.rows(
+        &zone.thermal_bridges,
+        |bridge| &bridge.name,
+        |findings, bridge| {
+            findings.range(at, "psi", bridge.psi_w_mk, -2.0, 10.0);
+            findings.range(at, "length", bridge.length_m, 0.0, 1e6);
+        },
+    );
     let cases = zone
         .schedule
         .iter()
@@ -230,15 +285,20 @@ fn check_zone(project: &Project, zone: &Zone, findings: &mut Findings) {
             Some(_) => {}
         }
     }
-    if zone.schedule.iter().any(|r| {
-        !(1..=365).contains(&r.first_day)
-            || !(1..=365).contains(&r.last_day)
-            || r.from_hour >= r.to_hour
-            || r.to_hour > 24
-            || !(0..365).any(|day| r.applies_in_typical_year(day, r.from_hour))
-    }) {
-        findings.add(at, Problem::InvalidSchedule);
-    }
+    findings.rows(
+        &zone.schedule,
+        |_| "",
+        |findings, r| {
+            if !(1..=365).contains(&r.first_day)
+                || !(1..=365).contains(&r.last_day)
+                || r.from_hour >= r.to_hour
+                || r.to_hour > 24
+                || !(0..365).any(|day| r.applies_in_typical_year(day, r.from_hour))
+            {
+                findings.add(at, Problem::InvalidSchedule);
+            }
+        },
+    );
     if let Some(id) = zone.air_handling_unit {
         match project.air_handling_unit(id) {
             None => findings.add(at, Problem::Missing("air_handling_unit")),
@@ -260,24 +320,28 @@ fn check_library(project: &Project, findings: &mut Findings) {
         if construction.layers.is_empty() {
             findings.add(at, Problem::NoLayers);
         }
-        for layer in &construction.layers {
-            findings.range(at, "thickness", layer.thickness_m, SMALLEST, 20.0);
-            findings.range(
-                at,
-                "conductivity",
-                layer.material.conductivity_w_mk,
-                1e-3,
-                500.0,
-            );
-            findings.range(at, "density", layer.material.density_kg_m3, 0.0, 25_000.0);
-            findings.range(
-                at,
-                "specific_heat",
-                layer.material.specific_heat_j_kgk,
-                0.0,
-                10_000.0,
-            );
-        }
+        findings.rows(
+            &construction.layers,
+            |layer| &layer.material.name,
+            |findings, layer| {
+                findings.range(at, "thickness", layer.thickness_m, SMALLEST, 20.0);
+                findings.range(
+                    at,
+                    "conductivity",
+                    layer.material.conductivity_w_mk,
+                    1e-3,
+                    500.0,
+                );
+                findings.range(at, "density", layer.material.density_kg_m3, 0.0, 25_000.0);
+                findings.range(
+                    at,
+                    "specific_heat",
+                    layer.material.specific_heat_j_kgk,
+                    0.0,
+                    10_000.0,
+                );
+            },
+        );
         findings.range(at, "extra_u", construction.extra_u_w_m2k, 0.0, 5.0);
         findings.range(at, "absorptance", construction.solar_absorptance, 0.0, 1.0);
         findings.range(at, "leakage", construction.leakage_50pa_l_sm2, 0.0, 100.0);
@@ -295,7 +359,7 @@ fn check_library(project: &Project, findings: &mut Findings) {
                 "above_irradiance",
                 shading.above_irradiance_w_m2,
                 0.0,
-                f64::MAX,
+                10_000.0,
             );
             findings.range(at, "above_indoor", shading.above_indoor_c, -70.0, 95.0);
         }
@@ -355,10 +419,10 @@ fn check_plant(project: &Project, findings: &mut Findings) {
     let plant = &project.plant;
     let at = Place::Plant;
     if plant.boiler.carrier == EnergyCarrier::DistrictCooling {
-        findings.add(at, Problem::OutOfRange("boiler_carrier"));
+        findings.add(at, Problem::Missing("boiler_carrier"));
     }
     if let Some(CoolingSource::Chiller { cop }) = plant.cooling {
-        findings.range(at, "chiller_cop", cop, SMALLEST, f64::MAX);
+        findings.range(at, "chiller_cop", cop, 0.1, 30.0);
     }
     let max_efficiency = match plant.boiler.carrier {
         // A condensing boiler can be rated against the lower heating value of the fuel.
@@ -389,6 +453,9 @@ fn check_plant(project: &Project, findings: &mut Findings) {
     );
     findings.range(at, "supply_temperature", plant.supply_c_coldest, 15.0, 95.0);
     findings.range(at, "supply_temperature", plant.supply_c_warmest, 15.0, 95.0);
+    if plant.supply_c_warmest > plant.supply_c_coldest {
+        findings.add(at, Problem::ReversedSupplyCurve);
+    }
     findings.range(at, "hot_water_temperature", plant.hot_water_c, 30.0, 95.0);
     if let Some(pump) = &plant.heat_pump {
         findings.range(at, "heat_pump_power", pump.rated_heat_w, 1.0, 1e8);
@@ -468,10 +535,19 @@ pub fn validate(project: &Project) -> Vec<Finding> {
         check_zone(project, zone, &mut findings);
     }
     check_plant(project, &mut findings);
+    for (field, share) in [
+        (
+            "outdoor_air_deduction",
+            project.deductions.outdoor_air_share,
+        ),
+        ("hot_water_deduction", project.deductions.hot_water_share),
+    ] {
+        findings.range(Place::Plant, field, share, 0.0, 0.9);
+    }
     // Only form U-values after validating layers, areas and references. An internal zone can
     // have no external surfaces, or only border on space as warm as itself. The building as a
     // whole must have an envelope that loses heat.
-    if findings.0.is_empty() {
+    if findings.found.is_empty() {
         for zone in &project.zones {
             let envelope = Envelope::of(project, std::slice::from_ref(zone));
             if zone.parts.is_empty() && zone.windows.is_empty() {
@@ -481,7 +557,7 @@ pub fn validate(project: &Project) -> Vec<Finding> {
             }
         }
         let building = Envelope::of(project, &project.zones);
-        if findings.0.is_empty() && building.loss_w_k <= 0.0 {
+        if findings.found.is_empty() && building.loss_w_k <= 0.0 {
             let problem = if building.area_m2 > 0.0 {
                 Problem::NonPositiveLoss
             } else {
@@ -490,7 +566,7 @@ pub fn validate(project: &Project) -> Vec<Finding> {
             findings.add(Place::Zone(project.zones[0].id), problem);
         }
     }
-    findings.0
+    findings.found
 }
 
 /// Check the original references and schedules before a typical-use run can replace them.
@@ -508,14 +584,29 @@ pub(crate) fn for_compliance(
     if project.floor_area_m2() < 50.0 {
         return Err(ComplianceError::BelowMinimumArea);
     }
+    let mut any_counted = false;
     for zone in &project.zones {
+        let cases = std::iter::once(zone.operating_case)
+            .chain(zone.schedule.iter().map(|rule| rule.operating_case));
+        let warmest_c = cases
+            .filter_map(|id| Some(project.operating_case(id)?.heat_to_c))
+            .fold(f64::NEG_INFINITY, f64::max);
+        if warmest_c <= COLDEST_COUNTED_C {
+            return Err(ComplianceError::TooColdToCount(zone.name.clone()));
+        }
+        let Some(use_) = typical_use(zone.category) else {
+            continue;
+        };
+        any_counted = true;
         if zone.supply_air_l_s == 0.0 && zone.exhaust_air_l_s == 0.0 {
             return Err(ComplianceError::NoAirFlow(zone.name.clone()));
         }
-        let gains = typical_use(zone.category).internal_load_w_m2;
-        if zone.mean_building_electricity_w_m2(project) > gains + 1e-9 {
+        if zone.mean_building_electricity_w_m2(project) > use_.internal_load_w_m2 + 1e-9 {
             return Err(ComplianceError::ExcessBuildingGains(zone.name.clone()));
         }
+    }
+    if !any_counted {
+        return Err(ComplianceError::NothingCounted);
     }
     Ok(level)
 }
@@ -525,6 +616,42 @@ mod tests {
     use super::*;
     use crate::library::example_house;
     use crate::model::{CoolingSource, EnergyCarrier, ScheduleRule};
+
+    fn is_out_of_range(project: &Project, at: Place, name: &str) -> bool {
+        validate(project).iter().any(|finding| {
+            finding.place == at
+                && matches!(finding.problem, Problem::OutOfRange { field, .. } if field == name)
+        })
+    }
+
+    #[test]
+    fn a_finding_names_its_row_and_what_is_possible() {
+        let mut project = example_house();
+        project.zones[0].windows[2].area_m2 = -3.0;
+        let name = project.zones[0].windows[2].name.clone();
+        assert_eq!(
+            validate(&project),
+            [Finding {
+                place: Place::Zone(1),
+                row: Some(Row { index: 2, name }),
+                problem: Problem::OutOfRange {
+                    field: "area",
+                    min: SMALLEST,
+                    max: ANY_AREA,
+                },
+            }]
+        );
+    }
+
+    #[test]
+    fn radiators_must_not_get_colder_water_in_colder_weather() {
+        let mut project = example_house();
+        project.plant.supply_c_coldest = 25.0;
+        project.plant.supply_c_warmest = 35.0;
+        assert_eq!(validate(&project)[0].problem, Problem::ReversedSupplyCurve);
+        project.plant.supply_c_warmest = 25.0;
+        assert!(validate(&project).is_empty());
+    }
 
     #[test]
     fn cooling_needs_a_source_only_when_used() {
@@ -556,13 +683,10 @@ mod tests {
     #[test]
     fn only_a_finite_positive_chiller_cop_can_be_used_as_a_divisor() {
         let mut project = example_house();
-        for cop in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        for cop in [0.0, -1.0, 350.0, f64::NAN, f64::INFINITY] {
             project.plant.cooling = Some(CoolingSource::Chiller { cop });
             assert!(
-                validate(&project).contains(&Finding {
-                    place: Place::Plant,
-                    problem: Problem::OutOfRange("chiller_cop"),
-                }),
+                is_out_of_range(&project, Place::Plant, "chiller_cop"),
                 "{cop}"
             );
         }
@@ -609,10 +733,7 @@ mod tests {
                 from_hour: 8,
                 to_hour: 18,
             }];
-            assert!(validate(&project).contains(&Finding {
-                place: Place::Zone(1),
-                problem: Problem::InvalidSchedule,
-            }));
+            assert_eq!(validate(&project)[0].problem, Problem::InvalidSchedule);
             // Including 2 January gives the rule ten hours in either period.
             project.zones[0].schedule[0].last_day = 2;
             assert!(validate(&project).is_empty());
@@ -637,20 +758,13 @@ mod tests {
             .above_irradiance_w_m2 = -1.0;
         project.plant.heat_pump.as_mut().unwrap().rated_source_c = f64::NAN;
         project.air_handling_units[0].heat_supply_to_c = Some(f64::INFINITY);
-        let problems = validate(&project);
         for (place, field) in [
             (Place::Zone(1), "tilt"),
             (Place::WindowType(2), "above_irradiance"),
             (Place::Plant, "rated_source"),
             (Place::AirHandlingUnit(1), "heat_supply_to"),
         ] {
-            assert!(
-                problems.contains(&Finding {
-                    place,
-                    problem: Problem::OutOfRange(field)
-                }),
-                "{field}"
-            );
+            assert!(is_out_of_range(&project, place, field), "{field}");
         }
     }
 
@@ -690,6 +804,7 @@ mod tests {
         project.zones.remove(0);
         assert!(validate(&project).contains(&Finding {
             place: Place::Zone(2),
+            row: None,
             problem: Problem::NonPositiveLoss,
         }));
     }
@@ -703,10 +818,7 @@ mod tests {
             project.plant.boiler.efficiency = 1.0;
             assert!(validate(&project).is_empty());
             project.plant.boiler.efficiency = 1.2;
-            assert!(validate(&project).contains(&Finding {
-                place: Place::Plant,
-                problem: Problem::OutOfRange("boiler_efficiency"),
-            }));
+            assert!(is_out_of_range(&project, Place::Plant, "boiler_efficiency"));
         }
     }
 

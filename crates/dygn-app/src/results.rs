@@ -3,8 +3,11 @@
 use std::sync::Arc;
 
 use dygn_core::HOURS_PER_YEAR;
-use dygn_core::compliance::{Compliance, Requirement, typical_use, weighting_factor};
-use dygn_core::results::{Balance, MONTH_DAYS};
+use dygn_core::compliance::{
+    AIRING_ABOVE_C, Compliance, Level, Requirement, TypicalUse, typical_use_in, weighting_factor,
+};
+use dygn_core::model::{Project, Zone};
+use dygn_core::results::{Balance, MONTH_DAYS, Results};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::chart::PieChart;
 use gpui_kit::component::tab::{Tab, TabBar};
@@ -14,12 +17,13 @@ use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FontWeight, IntoElement, ParentElement as _,
     Render, SharedString, Styled as _, Subscription, Window, div, px, relative,
 };
+use rust_i18n::t;
 
-use crate::charts::{Curve, curves, legend_entry, months};
+use crate::charts::{Curve, Mark, curves, legend_entry, months};
 use crate::fields::label;
 use crate::flows::{ELECTRICITY, EMITTED, Flow, SUPPLIED, total};
 use crate::form::heading;
-use crate::format::{comparison, number};
+use crate::format::{EnergyUnit, comparison, number};
 use crate::nav::Page;
 use crate::session::{Calculation, Session, Status};
 use crate::text::{self, tr};
@@ -218,8 +222,19 @@ fn table_row(
         )
 }
 
+/// The unit that keeps the widest figure in the flow tables readable.
+pub fn flow_unit(results: &Results) -> EnergyUnit {
+    let year = &results.year;
+    EnergyUnit::for_largest(total(SUPPLIED, year).max(total(EMITTED, year)))
+}
+
+pub fn flows_hint(unit: EnergyUnit) -> SharedString {
+    t!("table.flows_hint", unit = unit.name).into_owned().into()
+}
+
 fn flows_page(calculation: &Calculation, cx: &App) -> AnyElement {
     let results = &calculation.results;
+    let unit = flow_unit(results);
     let periods = || results.months.iter().chain([&results.year]);
     let names: Vec<SharedString> = std::iter::once(tr("table.flow"))
         .chain((1..=12).map(|month| tr(&format!("month.short_{month}"))))
@@ -237,7 +252,7 @@ fn flows_page(calculation: &Calculation, cx: &App) -> AnyElement {
                     .map(|flow| {
                         table_row(
                             flow.name(),
-                            periods().map(|b| number((flow.value)(b), 0)),
+                            periods().map(|b| unit.show((flow.value)(b))),
                             false,
                             cx,
                         )
@@ -246,7 +261,7 @@ fn flows_page(calculation: &Calculation, cx: &App) -> AnyElement {
             .when(has_total, |table| {
                 table.child(table_row(
                     tr("chart.total"),
-                    periods().map(|b| number(total(flows, b), 0)),
+                    periods().map(|b| unit.show(total(flows, b))),
                     true,
                     cx,
                 ))
@@ -254,7 +269,7 @@ fn flows_page(calculation: &Calculation, cx: &App) -> AnyElement {
     };
     v_flex()
         .gap_8()
-        .child(label(tr("table.flows_hint"), cx))
+        .child(label(flows_hint(unit), cx))
         .child(section("table.supplied", SUPPLIED, true))
         .child(section("table.emitted", EMITTED, true))
         .child(section("table.electricity", ELECTRICITY, false))
@@ -275,6 +290,33 @@ fn duration(values: impl Iterator<Item = f64>) -> Vec<f64> {
     sorted.sort_by(|a, b| b.total_cmp(a));
     let lowest = sorted.last().copied();
     sorted.into_iter().step_by(24).chain(lowest).collect()
+}
+
+/// The months of the year, or every fifth day of a month, where they are along the chart.
+fn time_marks(period: usize) -> Vec<Mark> {
+    let mut before = 0;
+    if period == 0 {
+        return MONTH_DAYS
+            .iter()
+            .enumerate()
+            .map(|(month, days)| {
+                let middle = before as f64 + *days as f64 / 2.0;
+                before += days;
+                Mark {
+                    at: middle / 365.0,
+                    text: tr(&format!("month.short_{}", month + 1)),
+                }
+            })
+            .collect();
+    }
+    let days = MONTH_DAYS[period - 1];
+    (0..days)
+        .step_by(5)
+        .map(|day| Mark {
+            at: day as f64 / days as f64,
+            text: format!("{}/{period}", day + 1).into(),
+        })
+        .collect()
 }
 
 /// Why there is no comparison with the chosen level yet. With mistakes in the input nothing is
@@ -302,17 +344,7 @@ impl ResultView {
                 1,
             )
         };
-        let below: Vec<SharedString> = if self.period == 0 {
-            (1..=12)
-                .map(|month| tr(&format!("month.short_{month}")))
-                .collect()
-        } else {
-            let last = MONTH_DAYS[self.period - 1];
-            (1..=last)
-                .step_by(5)
-                .map(|day| format!("{day}/{}", self.period).into())
-                .collect()
-        };
+        let below = || time_marks(self.period);
         let values = |value: &dyn Fn(usize) -> f64| -> Vec<f64> {
             means(&range.clone().map(value).collect::<Vec<_>>(), step)
         };
@@ -353,9 +385,12 @@ impl ResultView {
             0x00C2_5A1C,
             duration(hours.iter().map(|h| h.operative_c)),
         )];
-        let share = || -> Vec<SharedString> {
-            [0, 2000, 4000, 6000, 8760]
-                .map(|hours| format!("{} h", number(f64::from(hours), 0)).into())
+        let share = || -> Vec<Mark> {
+            [0, 2000, 4000, 6000, HOURS_PER_YEAR]
+                .map(|hours| Mark {
+                    at: hours as f64 / HOURS_PER_YEAR as f64,
+                    text: format!("{} h", number(hours as f64, 0)).into(),
+                })
                 .into()
         };
         let part = |title: &str, hint: &str, chart: AnyElement| {
@@ -373,12 +408,12 @@ impl ResultView {
                 } else {
                     "chart.hourly_values"
                 },
-                curves(temperatures, below.clone(), 220.0, cx).into_any_element(),
+                curves(temperatures, below(), 220.0, cx).into_any_element(),
             ))
             .child(part(
                 "chart.powers",
                 "chart.powers_hint",
-                curves(powers, below, 200.0, cx).into_any_element(),
+                curves(powers, below(), 200.0, cx).into_any_element(),
             ))
             .child(
                 h_flex()
@@ -420,7 +455,7 @@ impl ResultView {
             .gap_6()
             .child(h_flex().gap_4().child(periods))
             .when(project.zones.len() > 1, |page| {
-                page.child(h_flex().gap_1().children(zone_buttons))
+                page.child(h_flex().flex_wrap().gap_1().children(zone_buttons))
             })
             .child(content)
             .into_any_element()
@@ -459,8 +494,7 @@ impl ResultView {
     fn rules(&self, calculation: &Calculation, rules: &Compliance, cx: &App) -> impl IntoElement {
         let p = palette(cx);
         let project = &calculation.project;
-        let requirement = |key: &str, requirement: &Requirement, unit: &str, decimals: usize| {
-            let (actual, limit) = comparison(requirement, decimals);
+        let card = |key: &str| {
             v_flex()
                 .flex_1()
                 .min_w(px(0.0))
@@ -474,6 +508,10 @@ impl ResultView {
                         .flex_grow_1()
                         .child(label(tr(&format!("rule.{key}")), cx)),
                 )
+        };
+        let requirement = |key: &str, requirement: &Requirement, unit: &str, decimals: usize| {
+            let (actual, limit) = comparison(requirement, decimals);
+            card(key)
                 .child(
                     h_flex()
                         .items_end()
@@ -487,18 +525,26 @@ impl ResultView {
                         )
                         .child(label(unit.to_owned().into(), cx)),
                 )
-                .child(gauge(requirement, cx))
+                .children(gauge(requirement, cx))
                 .child(
                     h_flex()
                         .justify_between()
                         .text_size(px(12.0))
                         .child(verdict(requirement.is_met(), cx))
-                        .child(div().text_color(p.quiet).child(format!(
-                            "{} {}",
-                            tr("rule.at_most"),
-                            limit
-                        ))),
+                        .children(limit.map(|limit| {
+                            let text = format!("{} {limit}", tr("rule.at_most"));
+                            div().text_color(p.quiet).child(text)
+                        })),
                 )
+        };
+        let energy = match &rules.energy_performance {
+            Ok(energy) => requirement("energy_performance", energy, "kWh/m²", 1),
+            Err(missing) => card("energy_performance").child(
+                div()
+                    .text_size(px(13.0))
+                    .text_color(p.bad)
+                    .child(text::cooling_estimate(missing)),
+            ),
         };
         let fact = |key: &str, value: String| {
             h_flex()
@@ -527,51 +573,20 @@ impl ResultView {
             )
         });
         let uses = project.zones.iter().map(|zone| {
-            let typical = typical_use(zone.category);
-            let cooling = if let Some(target) = typical.cool_to_c {
-                format!("{} °C", number(target, 0))
-            } else if std::iter::once(zone.operating_case)
-                .chain(zone.schedule.iter().map(|rule| rule.operating_case))
-                .any(|id| {
-                    project
-                        .operating_case(id)
-                        .is_some_and(|c| c.cool_to_c.is_some())
-                })
-            {
-                tr("rule.scheduled_cooling").to_string()
-            } else {
-                "–".to_owned()
-            };
             table_row(
                 zone.name.clone().into(),
-                [
-                    format!("{} °C", number(typical.heat_to_c, 0)),
-                    cooling,
-                    format!("{} l/s m²", number(typical.outdoor_air_l_sm2, 2)),
-                    format!("{} W/m²", number(typical.internal_load_w_m2, 1)),
-                    format!("{} kWh/m²", number(typical.hot_water_kwh_m2, 0)),
-                ],
+                typical_cells(project, zone),
                 false,
                 cx,
             )
         });
-        let headers = |keys: &[&str]| {
-            keys.iter()
-                .map(|key| tr(&format!("table.{key}")))
-                .collect::<Vec<_>>()
-        };
         v_flex()
             .gap_8()
             .child(
                 h_flex()
                     .items_stretch()
                     .gap_4()
-                    .child(requirement(
-                        "energy_performance",
-                        &rules.energy_performance,
-                        "kWh/m²",
-                        1,
-                    ))
+                    .child(energy)
                     .child(requirement("mean_u", &rules.mean_u, "W/m²K", 2))
                     .child(requirement(
                         "electric_power",
@@ -580,6 +595,14 @@ impl ResultView {
                         1,
                     )),
             )
+            .child(
+                h_flex()
+                    .gap_4()
+                    .text_size(px(13.0))
+                    .child(tr("rule.fossil_free"))
+                    .child(verdict(rules.is_fossil_rule_met(), cx)),
+            )
+            .children((rules.level == Level::Existing).then(|| label(tr("rule.existing_hint"), cx)))
             .child(
                 v_flex()
                     .child(heading(tr("rule.basis"), None, cx))
@@ -606,55 +629,106 @@ impl ResultView {
                         format!("{} m²", number(calculation.results.floor_area_m2, 0)),
                     )),
             )
-            .child(
+            // Without the cooling, the parts would add up to a number that isn't the answer.
+            .children(rules.energy_performance.is_ok().then(|| {
                 v_flex()
                     .child(heading(tr("rule.weighting"), None, cx))
                     .child(div().h_2())
                     .child(table_header(
-                        &headers(&["carrier", "bought_typical", "weight", "weighted"]),
+                        &[
+                            "table.carrier",
+                            "table.bought_typical",
+                            "table.weight",
+                            "table.weighted",
+                        ]
+                        .map(tr),
                         cx,
                     ))
-                    .children(carriers),
-            )
+                    .children(carriers)
+            }))
             .child(
                 v_flex()
                     .child(heading(
                         tr("rule.typical_use"),
-                        Some(tr("rule.typical_use_hint")),
+                        Some(typical_use_hint()),
                         cx,
                     ))
                     .child(div().h_2())
-                    .child(table_header(
-                        &headers(&[
-                            "zone",
-                            "heated_to",
-                            "cooled_to",
-                            "outdoor_air",
-                            "internal_load",
-                            "hot_water",
-                        ]),
-                        cx,
-                    ))
+                    .child(table_header(&TYPICAL_USE.map(tr), cx))
                     .children(uses),
             )
     }
 }
 
-pub fn verdict(is_met: bool, cx: &App) -> impl IntoElement {
+pub fn typical_use_hint() -> SharedString {
+    t!("rule.typical_use_hint", airing = number(AIRING_ABOVE_C, 0))
+        .into_owned()
+        .into()
+}
+
+pub const TYPICAL_USE: [&str; 6] = [
+    "table.zone",
+    "table.heated_to",
+    "table.cooled_to",
+    "table.outdoor_air",
+    "table.internal_load",
+    "table.hot_water",
+];
+
+/// The typical use of a zone, for the columns after its name.
+pub fn typical_cells(project: &Project, zone: &Zone) -> Vec<String> {
+    let Some(typical) = typical_use_in(project, zone) else {
+        let mut cells = vec![String::new(); TYPICAL_USE.len() - 1];
+        cells[0] = tr("rule.not_counted").to_string();
+        return cells;
+    };
+    let TypicalUse {
+        heat_to_c,
+        cool_to_c,
+        outdoor_air_l_sm2,
+        internal_load_w_m2,
+        hot_water_kwh_m2,
+    } = typical;
+    let is_cooled = std::iter::once(zone.operating_case)
+        .chain(zone.schedule.iter().map(|rule| rule.operating_case))
+        .filter_map(|id| project.operating_case(id))
+        .any(|case| case.cool_to_c.is_some());
+    let cooling = match cool_to_c {
+        Some(target) => format!("{} °C", number(target, 0)),
+        None if is_cooled => tr("rule.scheduled_cooling").to_string(),
+        None => "–".to_owned(),
+    };
+    vec![
+        format!("{} °C", number(heat_to_c, 0)),
+        cooling,
+        format!("{} l/s m²", number(outdoor_air_l_sm2, 2)),
+        format!("{} W/m²", number(internal_load_w_m2, 1)),
+        format!("{} kWh/m²", number(hot_water_kwh_m2, 1)),
+    ]
+}
+
+pub fn verdict(is_met: Option<bool>, cx: &App) -> impl IntoElement {
     let p = palette(cx);
     div()
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(if is_met { p.good } else { p.bad })
-        .child(tr(if is_met { "rule.met" } else { "rule.not_met" }))
+        .text_color(match is_met {
+            Some(true) => p.good,
+            Some(false) => p.bad,
+            None => p.quiet,
+        })
+        .child(text::verdict(is_met))
 }
 
 /// Where the limit sits on a gauge, so that there is room to show a value above it.
 const LIMIT_AT: f64 = 0.8;
 
-pub fn gauge(requirement: &Requirement, cx: &App) -> impl IntoElement {
+/// How far a value reaches towards its limit. Nothing without a limit.
+pub fn gauge(requirement: &Requirement, cx: &App) -> Option<impl IntoElement + use<>> {
     let p = palette(cx);
-    let filled = (requirement.value / requirement.limit * LIMIT_AT).clamp(0.0, 1.0);
-    div()
+    let limit = requirement.limit?;
+    let is_met = requirement.value <= limit;
+    let filled = (requirement.value / limit * LIMIT_AT).clamp(0.0, 1.0);
+    let gauge = div()
         .relative()
         .w_full()
         .h(px(8.0))
@@ -665,7 +739,7 @@ pub fn gauge(requirement: &Requirement, cx: &App) -> impl IntoElement {
                 .h_full()
                 .w(relative(filled as f32))
                 .rounded(px(4.0))
-                .bg(if requirement.is_met() { p.good } else { p.bad }),
+                .bg(if is_met { p.good } else { p.bad }),
         )
         .child(
             div()
@@ -675,7 +749,8 @@ pub fn gauge(requirement: &Requirement, cx: &App) -> impl IntoElement {
                 .w(px(2.0))
                 .h(px(14.0))
                 .bg(p.ink),
-        )
+        );
+    Some(gauge)
 }
 
 impl Render for ResultView {
@@ -703,6 +778,17 @@ mod tests {
         assert_eq!(curve.first(), Some(&8759.0));
         assert_eq!(curve.last(), Some(&0.0));
         assert!(curve.is_sorted_by(|a, b| a >= b));
+    }
+
+    #[test]
+    fn times_are_marked_where_they_are_along_the_chart() {
+        let year = time_marks(0);
+        assert_eq!(year.len(), 12);
+        assert!((year[0].at - 15.5 / 365.0).abs() < 1e-9);
+        assert!((year[11].at - 349.5 / 365.0).abs() < 1e-9);
+        let february = time_marks(2);
+        let last = february.last().unwrap();
+        assert_eq!((last.at, last.text.as_ref()), (25.0 / 28.0, "26/2"));
     }
 
     #[test]

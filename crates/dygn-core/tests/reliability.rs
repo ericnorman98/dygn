@@ -44,7 +44,8 @@ fn undersizing_the_radiators_cannot_turn_a_failure_into_a_pass() {
     project.plant.heat_pump = None;
     let climate = climate();
     let full = check(&project, &climate, LEVEL).unwrap();
-    assert!(!full.energy_performance.is_met());
+    let energy = full.energy_performance.as_ref().unwrap();
+    assert_eq!(energy.is_met(), Some(false));
     project.zones[0].max_heating_w = Some(500.0);
     let actual = calculate(&project, &climate).unwrap();
     assert!(actual.simulation.zones[0].iter().any(|h| h.indoor_c < 15.0));
@@ -64,7 +65,11 @@ fn a_hot_office_with_no_cooling_estimate_cannot_pass_as_if_it_were_at_23_c() {
     project.operating_cases[0].air_out_above_c = None;
     let climate = climate();
     assert!(calculate(&project, &climate).is_ok());
-    assert!(check(&project, &climate, LEVEL).is_err());
+    let uncooled = check(&project, &climate, LEVEL).unwrap();
+    assert_eq!(uncooled.energy_performance.unwrap_err().limit_c, 23.0);
+    // The envelope and the power for heating don't depend on the cooling.
+    assert!(uncooled.mean_u.is_met().is_some());
+    assert!(uncooled.electric_power.is_met().is_some());
     project.plant.cooling = Some(CoolingSource::Chiller { cop: 3.0 });
     project.zones[0].max_cooling_w = Some(0.0);
     let rules = check(&project, &climate, LEVEL).unwrap();
@@ -137,6 +142,7 @@ fn balanced_house() -> Project {
 fn design_power_respects_the_frost_limit_on_recovery() {
     let (climate, winter) = (climate(), cold_winter());
     let mut project = balanced_house();
+    project.air_handling_units[0].coldest_exhaust_c = 1.0;
     project.plant.heat_pump = None;
     let power = |p: &Project| {
         check_in_winter(p, &climate, &winter, LEVEL)

@@ -339,6 +339,8 @@ fn the_saved_comparison_level_follows_the_project(cx: &mut TestAppContext) {
                 .as_ref()
                 .expect("applicable")
                 .energy_performance
+                .as_ref()
+                .expect("no cooling is missing")
                 .limit
         })
     };
@@ -418,14 +420,227 @@ fn the_weather_follows_the_building_to_its_municipality(cx: &mut TestAppContext)
     assert_eq!(site(cx), at_first);
 
     // The engineer's own choices stay: another town, and a weather file.
+    let field = opened.view.entity_id();
     session.update(cx, |session, cx| {
-        session.edit_field("climate", |p| p.site.climate = library("uppsala"), cx);
+        session.edit_field(field, |p| p.site.climate = library("uppsala"), cx);
     });
     assert_eq!(site(cx).1, library("uppsala"));
     let file = ClimateChoice::File("normalår.epw".to_owned());
     session.update(cx, |session, cx| {
-        session.edit_field("climate", |p| p.site.climate = file.clone(), cx);
+        session.edit_field(field, |p| p.site.climate = file.clone(), cx);
     });
     move_to("Sala", cx);
     assert_eq!(site(cx), ("Sala".to_owned(), file));
+}
+
+#[gpui_kit::test]
+fn half_a_number_is_no_choice_of_value(cx: &mut TestAppContext) {
+    let opened = open(cx);
+    let session = opened.view.read_with(cx, |view, _| view.session().clone());
+    let heated_to = |cx: &mut TestAppContext| {
+        session.read_with(cx, |session, _| {
+            session.project().operating_cases[0].heat_to_c
+        })
+    };
+    opened.show(Page::Item(List::OperatingCases, 1), cx);
+    // On the way to the text there is a number.
+    opened.fill("heat_to", "2", cx);
+    assert_eq!(heated_to(cx), 2.0);
+    opened.act(cx, |window, cx| window.input("x", cx));
+    opened.settle(cx);
+    assert_eq!(heated_to(cx), 21.0);
+    // Leaving the field keeps what was typed, so that the user sees that it didn't count.
+    opened.act(cx, |window, cx| window.click("people", cx));
+    opened.settle(cx);
+    let shown = opened.act(cx, |window, _| {
+        window.find("heat_to").value().map(str::to_owned)
+    });
+    assert_eq!(shown.as_deref(), Some("2x"));
+    opened.fill("heat_to", "22 °C", cx);
+    assert_eq!(heated_to(cx), 22.0);
+}
+
+#[gpui_kit::test]
+fn edits_in_two_items_are_undone_one_at_a_time(cx: &mut TestAppContext) {
+    let opened = open(cx);
+    let session = opened.view.read_with(cx, |view, _| view.session().clone());
+    let heated_to = |cx: &mut TestAppContext| {
+        session.read_with(cx, |session, _| {
+            let cases = &session.project().operating_cases;
+            [cases[0].heat_to_c, cases[1].heat_to_c]
+        })
+    };
+    let before = heated_to(cx);
+    for (case, value) in [(1, "19"), (2, "18")] {
+        opened.show(Page::Item(List::OperatingCases, case), cx);
+        opened.fill("heat_to", value, cx);
+    }
+    assert_eq!(heated_to(cx), [19.0, 18.0]);
+    session.update(cx, |session, cx| session.undo(cx));
+    assert_eq!(heated_to(cx), [19.0, before[1]]);
+    session.update(cx, |session, cx| session.undo(cx));
+    assert_eq!(heated_to(cx), before);
+}
+
+/// The names of the files in a folder.
+fn names(folder: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(folder)
+        .expect("the folder exists")
+        .map(|entry| {
+            let entry = entry.expect("a readable entry");
+            entry.file_name().to_string_lossy().into_owned()
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+#[gpui_kit::test]
+fn another_file_is_never_replaced_without_asking(cx: &mut TestAppContext) {
+    let opened = open(cx);
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let theirs = directory.path().join("Kv. Eken 1.2.dygn");
+    std::fs::write(&theirs, "something else").expect("the file is written");
+    let content = || std::fs::read_to_string(&theirs).expect("the file is there");
+    let save_as = |cx: &mut TestAppContext| {
+        opened.act(cx, |window, cx| window.press("ctrl-shift-s", cx));
+        cx.run_until_parked();
+        cx.simulate_new_path_selection(|_| Some(directory.path().join("Kv. Eken 1.2")));
+        cx.run_until_parked();
+    };
+    save_as(cx);
+    cx.simulate_prompt_answer("Avbryt");
+    opened.settle(cx);
+    assert_eq!(content(), "something else");
+    save_as(cx);
+    cx.simulate_prompt_answer("Ersätt");
+    opened.settle(cx);
+    assert!(content().contains("Exempelvilla"));
+    assert_eq!(names(directory.path()), ["Kv. Eken 1.2.dygn"]);
+
+    // Somebody else saves the same file from another computer.
+    std::fs::write(&theirs, "a colleague's work").expect("the file is written");
+    opened.act(cx, |window, cx| window.press("ctrl-s", cx));
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Avbryt");
+    opened.settle(cx);
+    assert_eq!(content(), "a colleague's work");
+}
+
+#[gpui_kit::test]
+fn work_that_a_crash_left_behind_is_offered_at_the_next_start(cx: &mut TestAppContext) {
+    use dygn_core::{file, library::example_house};
+
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let mut project = example_house();
+    project.info.name = "Rönnen 4".to_owned();
+    project.site.municipality = "Sala".to_owned();
+    let text = file::to_text(&project).expect("a project as text");
+    std::fs::write(directory.path().join("1.dygn"), text).expect("a copy is left");
+
+    let opened = open(cx);
+    opened.act(cx, |window, cx| {
+        opened.view.update(cx, |view, cx| {
+            view.keep_copies_in(directory.path(), window, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Öppna kopian");
+    opened.settle(cx);
+    let session = opened.view.read_with(cx, |view, _| view.session().clone());
+    session.read_with(cx, |session, _| {
+        assert_eq!(session.project(), &project);
+        assert!(session.has_unsaved_changes());
+        assert_eq!(session.path, None);
+    });
+    // The recovered work is copied again until it is saved.
+    cx.executor().advance_clock(Duration::from_secs(10));
+    opened.settle(cx);
+    assert_eq!(names(directory.path()).len(), 1);
+    let saved = directory.path().join("saved");
+    std::fs::create_dir(&saved).expect("a folder");
+    session.update(cx, |session, cx| {
+        session.save(&saved.join("a.dygn"), cx).expect("saved");
+    });
+    assert_eq!(names(directory.path()), ["saved"]);
+}
+
+#[gpui_kit::test]
+fn a_weather_file_is_found_beside_a_project_that_was_moved(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let mut weather = String::from("LOCATION,Köping,-,SWE,Src,1,59.5,16.0,1.0,5\n");
+    weather.push_str(&"HEADER\n".repeat(7));
+    for (month, days) in dygn_core::MONTH_DAYS.into_iter().enumerate() {
+        for day in 1..=days {
+            for hour in 1..=24 {
+                weather.push_str(&format!(
+                    "2020,{},{day},{hour},60,x,7.0,0,80,0,0,0,0,0,0,0,0,0,0,0,180,3.0\n",
+                    month + 1
+                ));
+            }
+        }
+    }
+    std::fs::write(directory.path().join("ort.epw"), weather).expect("a weather file");
+    let opened = open(cx);
+    let session = opened.view.read_with(cx, |view, _| view.session().clone());
+    let path = directory.path().join("villa.dygn");
+    session.update(cx, |session, cx| {
+        let elsewhere = r"C:\Projekt\Köping\ort.epw".to_owned();
+        session.edit_layout(|p| p.site.climate = ClimateChoice::File(elsewhere), cx);
+        session.save(&path, cx).expect("saved");
+        session.open(&path, cx).expect("opened");
+    });
+    opened.settle(cx);
+    session.read_with(cx, |session, _| {
+        let calculation = session.calculation.as_ref().expect("calculated");
+        assert_eq!(calculation.climate.name, "Köping");
+    });
+}
+
+#[gpui_kit::test]
+fn the_keyboard_reaches_the_navigation_and_leaves_it_again(cx: &mut TestAppContext) {
+    let opened = open(cx);
+    opened.act(cx, |window, cx| {
+        window.press("f6", cx);
+        window.render_frame(cx);
+        window.press("down", cx);
+        window.render_frame(cx);
+    });
+    opened.settle(cx);
+    let page = |cx: &mut TestAppContext| opened.view.read_with(cx, |view, _| view.page());
+    assert_eq!(page(cx), Page::List(List::Constructions));
+}
+
+#[gpui_kit::test]
+fn every_kind_of_verdict_can_be_drawn(cx: &mut TestAppContext) {
+    use dygn_core::compliance::Level;
+    use dygn_core::model::{Category, EnergyCarrier};
+
+    let opened = open(cx);
+    opened.show(Page::Rules, cx);
+    let session = opened.view.read_with(cx, |view, _| view.session().clone());
+    for category in [Category::Office, Category::NotCounted] {
+        for level in [Level::NewZeroEmission, Level::Existing] {
+            session.update(cx, |session, cx| {
+                session.edit_layout(
+                    |project| {
+                        project.level = Some(level);
+                        project.plant.boiler.carrier = EnergyCarrier::FossilFuel;
+                        project.zones[0].category = category;
+                        project.zones[0].exhaust_air_l_s = 300.0;
+                    },
+                    cx,
+                );
+            });
+            opened.settle(cx);
+            session.read_with(cx, |session, _| {
+                let calculation = session.calculation.as_ref().expect("calculated");
+                assert_eq!(calculation.rules.is_ok(), category == Category::Office);
+                assert_eq!(calculation.doubts.len(), 1);
+            });
+        }
+    }
+    opened.act(cx, |window, cx| window.click("doubt-0", cx));
+    let page = opened.view.read_with(cx, |view, _| view.page());
+    assert_eq!(page, Page::Item(List::Zones, 1));
 }

@@ -9,6 +9,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     use std::time::Duration;
 
     use dygn_app::{ExportReport, List, MainWindow, Page, init, toggle_theme};
+    use dygn_core::compliance::Level;
+    use dygn_core::model::Category;
     use gpui_kit::assets::Assets;
     use gpui_kit::{Bounds, HeadlessAppContext, WindowBounds, WindowOptions, px, size};
 
@@ -80,8 +82,35 @@ fn main() -> Result<(), Box<dyn Error>> {
         cx.update(toggle_theme);
     }
 
-    // What a mistake looks like: the findings, an older result and a refused export.
     let session = cx.update(|cx| view.read(cx).session().clone());
+
+    // What can't be judged or looks doubtful: an existing office without cooling.
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.edit_layout(
+                |project| {
+                    project.level = Some(Level::Existing);
+                    project.zones[0].category = Category::Office;
+                    project.zones[0].exhaust_air_l_s *= 2.0;
+                },
+                cx,
+            );
+        });
+    });
+    cx.advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |view, cx| view.show(Page::Rules, window, cx));
+    })?;
+    for _ in 0..3 {
+        cx.advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| window.draw(cx).clear(cx))?;
+    }
+    cx.capture_screenshot(handle)?
+        .save(directory.join("office.png"))?;
+
+    // What a mistake looks like: the findings, an older result and a refused export.
     cx.update(|cx| {
         session.update(cx, |session, cx| {
             session.edit_layout(|project| project.window_types[0].u_w_m2k = 99.0, cx);

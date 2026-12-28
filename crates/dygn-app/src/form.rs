@@ -8,8 +8,9 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::{Disableable as _, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, AnyView, App, AppContext as _, Context, Entity, FontWeight, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div, px,
+    AnyElement, AnyView, App, AppContext as _, Context, Entity, FocusHandle, Focusable, FontWeight,
+    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div,
+    px,
 };
 
 use crate::fields::{ChoiceField, Description, Lens, Numeric, Options, TextField, label, lens};
@@ -71,6 +72,8 @@ pub struct Builder<'a> {
     pub window: &'a mut Window,
     pub cx: &'a mut App,
     pub sections: Vec<Section>,
+    /// What can have the focus, so that it can be given back when the form is built again.
+    pub focusable: Vec<(SharedString, FocusHandle)>,
     /// Set while making a table row. Rows have no labels, and their fields need keys of their own.
     row: Option<String>,
 }
@@ -82,6 +85,7 @@ impl<'a> Builder<'a> {
             window,
             cx,
             sections: Vec::new(),
+            focusable: Vec::new(),
             row: None,
         }
     }
@@ -99,12 +103,18 @@ impl<'a> Builder<'a> {
         }
     }
 
+    fn field<V: Focusable + Render>(&mut self, key: SharedString, field: &Entity<V>) -> Cell {
+        self.focusable.push((key, field.focus_handle(self.cx)));
+        Cell::View(field.clone().into())
+    }
+
     pub fn number<N, F>(&mut self, key: &str, unit: &str, scale: f64, find: F) -> Cell
     where
         N: Numeric,
         F: for<'x> Fn(&'x mut Project) -> Option<&'x mut N> + 'static,
     {
         let description = self.describe(key, unit);
+        let key = description.key.clone();
         let field = TextField::number(
             description,
             scale,
@@ -113,7 +123,7 @@ impl<'a> Builder<'a> {
             self.window,
             self.cx,
         );
-        Cell::View(field.into())
+        self.field(key, &field)
     }
 
     pub fn text<F>(&mut self, key: &str, find: F) -> Cell
@@ -121,8 +131,9 @@ impl<'a> Builder<'a> {
         F: for<'x> Fn(&'x mut Project) -> Option<&'x mut String> + 'static,
     {
         let description = self.describe(key, "");
+        let key = description.key.clone();
         let field = TextField::text(description, lens(find), self.session, self.window, self.cx);
-        Cell::View(field.into())
+        self.field(key, &field)
     }
 
     pub fn day<F>(&mut self, key: &str, find: F) -> Cell
@@ -130,8 +141,19 @@ impl<'a> Builder<'a> {
         F: for<'x> Fn(&'x mut Project) -> Option<&'x mut u16> + 'static,
     {
         let description = self.describe(key, "");
+        let key = description.key.clone();
         let field = TextField::day(description, lens(find), self.session, self.window, self.cx);
-        Cell::View(field.into())
+        self.field(key, &field)
+    }
+
+    pub fn hour<F>(&mut self, key: &str, find: F) -> Cell
+    where
+        F: for<'x> Fn(&'x mut Project) -> Option<&'x mut u8> + 'static,
+    {
+        let description = self.describe(key, "");
+        let key = description.key.clone();
+        let field = TextField::hour(description, lens(find), self.session, self.window, self.cx);
+        self.field(key, &field)
     }
 
     pub fn choice<T, F>(&mut self, key: &str, options: Options<T>, find: F) -> Cell
@@ -140,6 +162,7 @@ impl<'a> Builder<'a> {
         F: for<'x> Fn(&'x mut Project) -> Option<&'x mut T> + 'static,
     {
         let description = self.describe(key, "");
+        let key = description.key.clone();
         let field = ChoiceField::build(
             description,
             options,
@@ -148,7 +171,7 @@ impl<'a> Builder<'a> {
             self.window,
             self.cx,
         );
-        Cell::View(field.into())
+        self.field(key, &field)
     }
 
     pub fn computed(&self, key: &str, value: impl Fn(&Project) -> String + 'static) -> Cell {

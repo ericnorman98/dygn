@@ -3,13 +3,16 @@
 use std::io;
 use std::path::Path;
 
-use dygn_core::climate::ClimateError;
-use dygn_core::compliance::{Compliance, ComplianceError, Level};
+use dygn_core::climate::{ClimateError, Reading};
+use dygn_core::compliance::{Compliance, ComplianceError, CoolingEstimate, Level};
+use dygn_core::doubts::{Doubt, Side};
 use dygn_core::file::FileError;
-use dygn_core::model::{Category, EnergyCarrier};
+use dygn_core::model::{Category, EnergyCarrier, HeatSource, Project};
 use dygn_core::validate::{Finding, Place, Problem};
 use gpui_kit::SharedString;
 use rust_i18n::t;
+
+use crate::format::{editable, number};
 
 pub fn tr(key: &str) -> SharedString {
     debug_assert!(
@@ -30,10 +33,11 @@ pub fn category(category: Category) -> SharedString {
         Category::Sports => "category.sports",
         Category::RetailCulture => "category.retail",
         Category::Other => "category.other",
+        Category::NotCounted => "category.not_counted",
     })
 }
 
-pub const CATEGORIES: [Category; 9] = [
+pub const CATEGORIES: [Category; 10] = [
     Category::SmallHouse,
     Category::Apartments,
     Category::Office,
@@ -43,6 +47,7 @@ pub const CATEGORIES: [Category; 9] = [
     Category::Sports,
     Category::RetailCulture,
     Category::Other,
+    Category::NotCounted,
 ];
 
 pub fn carrier(carrier: EnergyCarrier) -> SharedString {
@@ -52,6 +57,14 @@ pub fn carrier(carrier: EnergyCarrier) -> SharedString {
         EnergyCarrier::DistrictCooling => "carrier.district_cooling",
         EnergyCarrier::RenewableFuel => "carrier.renewable_fuel",
         EnergyCarrier::FossilFuel => "carrier.fossil_fuel",
+    })
+}
+
+pub fn heat_source(source: HeatSource) -> SharedString {
+    tr(match source {
+        HeatSource::Ground { .. } => "source.ground",
+        HeatSource::OutdoorAir => "source.outdoor_air",
+        HeatSource::ExhaustAir { .. } => "source.exhaust_air",
     })
 }
 
@@ -69,10 +82,96 @@ pub fn level(level: Level) -> SharedString {
     })
 }
 
+/// How a value in a finding is written in its field: the factor from the unit of the model, and
+/// the unit on screen.
+fn shown_in(field: &str) -> (f64, &'static str) {
+    match field {
+        "absorptance"
+        | "boiler_efficiency"
+        | "collector_efficiency"
+        | "glazed_share"
+        | "ground_reflectance"
+        | "heat_recovery"
+        | "hot_water_deduction"
+        | "outdoor_air_deduction"
+        | "performance_ratio"
+        | "reduction"
+        | "solar_factor"
+        | "transmitted_share"
+        | "useful_share"
+        | "ventilation_share"
+        | "wind_share" => (100.0, "%"),
+        "azimuth" | "tilt" | "horizon" => (1.0, "°"),
+        "above_indoor"
+        | "air_out_above"
+        | "brine"
+        | "coldest_exhaust"
+        | "cool_supply_to"
+        | "cool_to"
+        | "heat_supply_to"
+        | "heat_to"
+        | "hot_water_temperature"
+        | "rated_source"
+        | "rated_supply"
+        | "supply_temperature" => (1.0, "°C"),
+        "area" | "collector_area" | "floor_area" => (1.0, "m²"),
+        "air_volume" => (1.0, "m³"),
+        "height" | "length" | "perimeter" => (1.0, "m"),
+        "thickness" => (1000.0, "mm"),
+        "supply_air" | "exhaust_air" => (1.0, "l/s"),
+        "leakage" => (1.0, "l/s m²"),
+        "cell_power" | "heat_pump_power" | "max_power" => (0.001, "kW"),
+        "auxiliary_electricity" | "circulation_loss" => (1.0, "W"),
+        "above_irradiance"
+        | "activity_electricity"
+        | "building_electricity"
+        | "hot_water"
+        | "people" => (1.0, "W/m²"),
+        "conductivity" | "ground_conductivity" | "psi" => (1.0, "W/mK"),
+        "collector_loss" | "extra_u" | "u_value" => (1.0, "W/m²K"),
+        "density" => (1.0, "kg/m³"),
+        "specific_heat" => (1.0, "J/kgK"),
+        "supply_fan" | "exhaust_fan" => (1.0, "kW/(m³/s)"),
+        "tank" => (1.0, "l"),
+        // Coefficients of performance and numbers of storeys have no unit.
+        _ => (1.0, ""),
+    }
+}
+
+fn limits(field: &str, min: f64, max: f64) -> String {
+    /// A lower limit this small only keeps zero out.
+    const ABOVE_ZERO: f64 = 1e-5;
+    let (factor, unit) = shown_in(field);
+    let plain = |value: f64| {
+        let value = value * factor;
+        if value.abs() < 1000.0 {
+            editable(value).replace('-', "\u{2212}")
+        } else {
+            number(value, 0)
+        }
+    };
+    let max = plain(max);
+    let text = if min > 0.0 && min < ABOVE_ZERO {
+        t!("problem.above_zero", max = max)
+    } else {
+        t!("problem.between", min = plain(min), max = max)
+    };
+    format!("{text} {unit}").trim_end().to_owned()
+}
+
+/// What is wrong, beginning with the row it is in.
 pub fn finding(finding: &Finding) -> SharedString {
     let field = |name: &str| tr(&format!("field.{name}"));
-    match finding.problem {
-        Problem::OutOfRange(name) => t!("problem.out_of_range", field = field(name)),
+    let problem = match finding.problem {
+        Problem::OutOfRange {
+            field: name,
+            min,
+            max,
+        } => t!(
+            "problem.out_of_range",
+            field = field(name),
+            limits = limits(name, min, max)
+        ),
         Problem::Missing(name) => t!("problem.missing", field = field(name)),
         Problem::NoZones => t!("problem.no_zones"),
         Problem::NoEnvelope => t!("problem.no_envelope"),
@@ -81,17 +180,28 @@ pub fn finding(finding: &Finding) -> SharedString {
         Problem::InvalidSchedule => t!("problem.invalid_schedule"),
         Problem::InvalidRating => t!("problem.invalid_rating"),
         Problem::ImpossibleCop => t!("problem.impossible_cop"),
+        Problem::ReversedSupplyCurve => t!("problem.reversed_supply_curve"),
         Problem::NoLayers => t!("problem.no_layers"),
         Problem::DuplicateId => t!("problem.duplicate_id"),
         Problem::HeatsAboveAiring => t!("problem.heats_above_airing"),
         Problem::HeatsAboveCooling => t!("problem.heats_above_cooling"),
-    }
-    .into_owned()
-    .into()
+    };
+    let Some(row) = &finding.row else {
+        return problem.into_owned().into();
+    };
+    let row = if row.name.trim().is_empty() {
+        t!("problem.row", number = row.index + 1).into_owned()
+    } else {
+        row.name.clone()
+    };
+    format!("{row}: {problem}").into()
 }
 
-pub fn place(project: &dygn_core::model::Project, place: Place) -> SharedString {
-    let named = |name: Option<&str>| name.unwrap_or_default().to_owned().into();
+pub fn place(project: &Project, place: Place) -> SharedString {
+    let named = |name: Option<&str>| match name.map(str::trim) {
+        None | Some("") => tr("problem.unnamed"),
+        Some(name) => name.to_owned().into(),
+    };
     match place {
         Place::Site | Place::Project => tr("nav.project"),
         Place::Plant => tr("nav.plant"),
@@ -109,6 +219,51 @@ pub fn place(project: &dygn_core::model::Project, place: Place) -> SharedString 
     }
 }
 
+/// Where to look, when something is doubtful, and why.
+pub fn doubt(project: &Project, doubt: &Doubt) -> (Place, SharedString) {
+    let first_zone = project
+        .zones
+        .first()
+        .map_or(Place::Project, |z| Place::Zone(z.id));
+    let (at, text) = match doubt {
+        Doubt::RoomHeight { zone, height_m } => (
+            Place::Zone(*zone),
+            t!("doubt.room_height", height = number(*height_m, 1)),
+        ),
+        Doubt::Without(Side::Wall) => (first_zone, t!("doubt.no_wall")),
+        Doubt::Without(Side::Roof) => (first_zone, t!("doubt.no_roof")),
+        Doubt::Without(Side::Floor) => (first_zone, t!("doubt.no_floor")),
+        Doubt::MostlyWindows { window_m2, wall_m2 } => (
+            first_zone,
+            t!(
+                "doubt.mostly_windows",
+                window = number(*window_m2, 0),
+                wall = number(*wall_m2, 0)
+            ),
+        ),
+        Doubt::UnevenAir {
+            supply_l_s,
+            exhaust_l_s,
+        } => (
+            first_zone,
+            t!(
+                "doubt.uneven_air",
+                supply = number(*supply_l_s, 0),
+                exhaust = number(*exhaust_l_s, 0)
+            ),
+        ),
+        Doubt::TooHot { zone, warmest_c } => (
+            Place::Zone(*zone),
+            t!("doubt.too_hot", warmest = number(*warmest_c, 0)),
+        ),
+        Doubt::WeatherFromElsewhere { nearest } => (
+            Place::Site,
+            t!("doubt.weather_from_elsewhere", nearest = nearest),
+        ),
+    };
+    (at, text.into_owned().into())
+}
+
 pub fn io_error(key: &str, path: &Path, error: &io::Error) -> SharedString {
     let cause = match error.kind() {
         io::ErrorKind::NotFound => tr("error.not_found"),
@@ -116,6 +271,7 @@ pub fn io_error(key: &str, path: &Path, error: &io::Error) -> SharedString {
         io::ErrorKind::IsADirectory => tr("error.is_directory"),
         io::ErrorKind::ReadOnlyFilesystem => tr("error.read_only"),
         io::ErrorKind::StorageFull => tr("error.storage_full"),
+        io::ErrorKind::FileTooLarge | io::ErrorKind::InvalidData => tr("error.not_a_project"),
         _ => error.to_string().into(),
     };
     t!(key, path = path.display(), cause = cause)
@@ -135,6 +291,16 @@ pub fn climate_error(error: &ClimateError) -> SharedString {
     match error {
         ClimateError::UnknownPlace(id) => t!("error.unknown_place", id = id),
         ClimateError::Malformed { line, .. } => t!("error.malformed_climate", line = line),
+        ClimateError::BadReading { line, reading } => {
+            let reading = tr(match reading {
+                Reading::Temperature => "reading.temperature",
+                Reading::WindSpeed => "reading.wind_speed",
+                Reading::WindDirection => "reading.wind_direction",
+                Reading::GlobalRadiation => "reading.global_radiation",
+                Reading::DirectRadiation => "reading.direct_radiation",
+            });
+            t!("error.bad_reading", line = line, reading = reading)
+        }
         ClimateError::WrongLength(hours) => t!("error.climate_length", hours = hours),
     }
     .into_owned()
@@ -143,34 +309,22 @@ pub fn climate_error(error: &ClimateError) -> SharedString {
 
 pub fn compliance_error(error: &ComplianceError) -> SharedString {
     match error {
-        ComplianceError::NoLevel => tr("error.no_level"),
-        ComplianceError::UnknownMunicipality(name) => t!("error.unknown_municipality", name = name)
-            .into_owned()
-            .into(),
-        ComplianceError::ForeignClimate => tr("error.foreign_climate"),
-        ComplianceError::BelowMinimumArea => tr("error.below_minimum_area"),
-        ComplianceError::NoAirFlow(zone) => {
-            t!("error.no_air_flow", zone = zone).into_owned().into()
+        ComplianceError::NoLevel => t!("error.no_level"),
+        ComplianceError::UnknownMunicipality(name) => {
+            t!("error.unknown_municipality", name = name)
         }
+        ComplianceError::ForeignClimate => t!("error.foreign_climate"),
+        ComplianceError::BelowMinimumArea => t!("error.below_minimum_area"),
+        ComplianceError::NothingCounted => t!("error.nothing_counted"),
+        ComplianceError::TooColdToCount(zone) => t!("error.too_cold_to_count", zone = zone),
+        ComplianceError::NoAirFlow(zone) => t!("error.no_air_flow", zone = zone),
         ComplianceError::ExcessBuildingGains(zone) => {
             t!("error.excess_building_gains", zone = zone)
-                .into_owned()
-                .into()
         }
-        ComplianceError::CoolingEstimate {
-            zone,
-            limit_c,
-            hours,
-        } => t!(
-            "error.cooling_estimate",
-            zone = zone,
-            limit = crate::format::number(*limit_c, 0),
-            hours = crate::format::number(*hours as f64, 0)
-        )
-        .into_owned()
-        .into(),
-        ComplianceError::Simulation(_) => tr("error.rule_simulation"),
+        ComplianceError::Simulation(_) => t!("error.rule_simulation"),
     }
+    .into_owned()
+    .into()
 }
 
 pub fn compliance_help(error: &ComplianceError) -> SharedString {
@@ -179,18 +333,37 @@ pub fn compliance_help(error: &ComplianceError) -> SharedString {
         ComplianceError::NoLevel => tr("error.select_level"),
         ComplianceError::UnknownMunicipality(_) => tr("error.select_municipality"),
         ComplianceError::ForeignClimate => tr("error.select_place"),
-        ComplianceError::CoolingEstimate { .. } => tr("error.select_cooling"),
         ComplianceError::NoAirFlow(_) => tr("error.enter_air_flow"),
         _ => return message,
     };
     format!("{message} {action}").into()
 }
 
+/// Why there is no figure for the energy of a building that needs cooling but has none.
+pub fn cooling_estimate(missing: &CoolingEstimate) -> SharedString {
+    t!(
+        "error.cooling_estimate",
+        zone = missing.zone,
+        limit = number(missing.limit_c, 0),
+        hours = number(missing.hours as f64, 0)
+    )
+    .into_owned()
+    .into()
+}
+
+pub fn verdict(is_met: Option<bool>) -> SharedString {
+    tr(match is_met {
+        Some(true) => "rule.met",
+        Some(false) => "rule.not_met",
+        None => "rule.no_limit",
+    })
+}
+
 /// The temperature and the place that Boverket gives it for.
 pub fn design_temperature(rules: &Compliance) -> String {
     format!(
         "{} °C ({})",
-        crate::format::number(rules.design_temperature_c, 1),
+        number(rules.design_temperature_c, 1),
         rules.design_place
     )
 }
@@ -223,6 +396,35 @@ mod tests {
             assert!(message.contains("test.dygn"));
             assert!(message.contains(super::tr("error.permission_denied").as_ref()));
         }
+    }
+
+    #[test]
+    fn a_finding_says_which_row_and_what_is_allowed() {
+        use dygn_core::validate::validate;
+
+        let mut project = dygn_core::library::example_house();
+        project.zones[0].windows[0].area_m2 = 0.0;
+        project.zones[0].windows[0].name = " ".to_owned();
+        project.constructions[0].layers[1].thickness_m = 30.0;
+        project.air_handling_units[0].heat_recovery = Some(1.2);
+        project.operating_cases[0].heat_to_c = 90.0;
+        let texts: Vec<String> = validate(&project)
+            .iter()
+            .map(|finding| super::finding(finding).to_string())
+            .collect();
+        for expected in [
+            "Rad 1: ”Yta” ska vara större än 0 och högst 1\u{a0}000\u{a0}000 m².",
+            "”Tjocklek” ska vara större än 0 och högst 20\u{a0}000 mm.",
+            "”Temperaturverkningsgrad” ska vara mellan 0 och 100 %.",
+            "”Börvärde för värme” ska vara mellan \u{2212}30 och 40 °C.",
+        ] {
+            assert!(
+                texts.iter().any(|text| text.ends_with(expected)),
+                "{texts:#?}"
+            );
+        }
+        project.zones[0].name.clear();
+        assert_eq!(super::place(&project, super::Place::Zone(1)), "Utan namn");
     }
 
     /// Every string literal in a source file, up to its tests.

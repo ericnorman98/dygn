@@ -11,9 +11,11 @@ use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::{IndexPath, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, Subscription, Window, div, px,
+    App, AppContext as _, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement as _,
+    Render, SharedString, Styled as _, Subscription, Window, div, px,
 };
+
+use rust_i18n::t;
 
 use crate::format;
 use crate::session::Session;
@@ -75,13 +77,34 @@ macro_rules! whole_number {
 }
 whole_number!(u8, u16);
 
-type Change = Box<dyn FnOnce(&mut Project)>;
+type Change = Box<dyn Fn(&mut Project)>;
 type Read = Box<dyn Fn(&str) -> Option<Change>>;
 
 /// How a value is shown as text, and what a typed text changes. `None` means the text is no value.
 struct Conversion {
     show: Box<dyn Fn(&Project) -> String>,
     change: Read,
+}
+
+impl Conversion {
+    fn simple<T: Clone + 'static>(
+        find: Lens<T>,
+        show: fn(T) -> String,
+        parse: fn(&str) -> Option<T>,
+    ) -> Self {
+        let shown = find.clone();
+        Self {
+            show: Box::new(move |project| read(&shown, project).map_or_else(String::new, show)),
+            change: Box::new(move |text| {
+                let (new, find) = (parse(text)?, find.clone());
+                Some(Box::new(move |project: &mut Project| {
+                    if let Some(value) = find(project) {
+                        *value = new.clone();
+                    }
+                }))
+            }),
+        }
+    }
 }
 
 pub struct TextField {
@@ -92,6 +115,8 @@ pub struct TextField {
     input: Entity<InputState>,
     session: Entity<Session>,
     conversion: Conversion,
+    /// What the field held when the user came to it.
+    before: String,
     wrong: bool,
     _events: Subscription,
 }
@@ -121,6 +146,7 @@ impl TextField {
             unit,
         } = description;
         cx.new(|cx| {
+            let before = shown.clone();
             let input = cx.new(|cx| InputState::new(window, cx).default_value(shown));
             let events = cx.subscribe_in(&input, window, Self::on_input);
             Self {
@@ -131,6 +157,7 @@ impl TextField {
                 input,
                 session: session.clone(),
                 conversion,
+                before,
                 wrong: false,
                 _events: events,
             }
@@ -151,7 +178,7 @@ impl TextField {
                 let (find, text) = (find.clone(), text.to_owned());
                 Some(Box::new(move |project: &mut Project| {
                     if let Some(value) = find(project) {
-                        *value = text;
+                        value.clone_from(&text);
                     }
                 }))
             }),
@@ -169,6 +196,7 @@ impl TextField {
         cx: &mut App,
     ) -> Entity<Self> {
         let shown = find.clone();
+        let unit = description.unit.clone().unwrap_or_default();
         let conversion = Conversion {
             show: Box::new(move |project| {
                 read(&shown, project)
@@ -176,7 +204,7 @@ impl TextField {
                     .map_or_else(String::new, |number| format::editable(number * scale))
             }),
             change: Box::new(move |text| {
-                let number = format::parse(text).map(|number| number / scale);
+                let number = format::parse_with_unit(text, &unit).map(|number| number / scale);
                 if number.is_none() && !text.trim().is_empty() {
                     return None;
                 }
@@ -184,7 +212,7 @@ impl TextField {
                 let find = find.clone();
                 Some(Box::new(move |project: &mut Project| {
                     if let Some(value) = find(project) {
-                        *value = new;
+                        *value = new.clone();
                     }
                 }))
             }),
@@ -200,50 +228,75 @@ impl TextField {
         window: &mut Window,
         cx: &mut App,
     ) -> Entity<Self> {
-        let shown = find.clone();
-        let conversion = Conversion {
-            show: Box::new(move |project| {
-                read(&shown, project).map_or_else(String::new, format::day)
-            }),
-            change: Box::new(move |text| {
-                let (day, find) = (format::parse_day(text)?, find.clone());
-                Some(Box::new(move |project: &mut Project| {
-                    if let Some(value) = find(project) {
-                        *value = day;
-                    }
-                }))
-            }),
-        };
+        let conversion = Conversion::simple(find, format::day, format::parse_day);
         Self::build(description, conversion, session, window, cx)
+    }
+
+    /// A whole hour of the day.
+    pub fn hour(
+        description: Description,
+        find: Lens<u8>,
+        session: &Entity<Session>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Entity<Self> {
+        let conversion = Conversion::simple(find, |hour| hour.to_string(), format::parse_hour);
+        Self::build(description, conversion, session, window, cx)
+    }
+
+    fn apply(&self, text: &str, cx: &mut Context<Self>) -> bool {
+        let Some(change) = (self.conversion.change)(text) else {
+            return false;
+        };
+        let field = cx.entity_id();
+        self.session
+            .update(cx, |session, cx| session.edit_field(field, change, cx));
+        true
     }
 
     fn on_input(
         &mut self,
         input: &Entity<InputState>,
         event: &InputEvent,
-        window: &mut Window,
+        _: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match event {
+            InputEvent::Focus if !self.wrong => {
+                self.before = (self.conversion.show)(self.session.read(cx).project());
+            }
             InputEvent::Change => {
-                let change = (self.conversion.change)(&input.read(cx).value());
-                self.wrong = change.is_none();
-                if let Some(change) = change {
-                    let key = self.key.clone();
-                    self.session
-                        .update(cx, |session, cx| session.edit_field(&key, change, cx));
+                let text = input.read(cx).value();
+                self.wrong = !self.apply(&text, cx);
+                if self.wrong {
+                    // Half a number on the way here was no choice of value. What the user typed
+                    // stays in the field, with a note about what counts instead.
+                    let before = self.before.clone();
+                    self.apply(&before, cx);
                 }
                 cx.notify();
             }
-            // Leaving a field that holds no value brings back the one the project has.
-            InputEvent::Blur if self.wrong => {
-                let shown = (self.conversion.show)(self.session.read(cx).project());
-                input.update(cx, |input, cx| input.set_value(shown, window, cx));
-                self.wrong = false;
-                cx.notify();
-            }
-            InputEvent::Blur | InputEvent::Focus | InputEvent::PressEnter { .. } => {}
+            InputEvent::Blur => self.session.update(cx, |session, _| session.leave_field()),
+            InputEvent::Focus | InputEvent::PressEnter { .. } => {}
         }
+    }
+
+    /// What the project counts with while the field holds something else.
+    fn note(&self, cx: &App) -> Option<SharedString> {
+        self.wrong.then(|| {
+            let value = (self.conversion.show)(self.session.read(cx).project());
+            let unit = self.unit.clone().unwrap_or_default();
+            let value = format!("{value} {unit}");
+            t!("problem.unreadable", value = value.trim())
+                .into_owned()
+                .into()
+        })
+    }
+}
+
+impl Focusable for TextField {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.input.focus_handle(cx)
     }
 }
 
@@ -279,6 +332,10 @@ impl Render for TextField {
                                 )
                             }),
                     ),
+            )
+            .children(
+                self.note(cx)
+                    .map(|note| div().text_size(px(12.0)).text_color(p.bad).child(note)),
             )
     }
 }
@@ -354,8 +411,8 @@ impl ChoiceField {
             ..
         } = description;
         let session = session.clone();
-        let field = key.clone();
-        cx.new(|cx| {
+        cx.new(|cx: &mut Context<Self>| {
+            let field = cx.entity_id();
             let searchable = lines.len() > MOST_WITHOUT_SEARCH;
             let select =
                 cx.new(|cx| SelectState::new(lines, selected, window, cx).searchable(searchable));
@@ -366,6 +423,11 @@ impl ChoiceField {
                 let Some((_, new)) = values.get(*index) else {
                     return;
                 };
+                // Choosing what is chosen already must not undo what was changed in it since.
+                let current = read(&find, session.read(cx).project());
+                if current.is_some_and(|current| same(new, &current)) {
+                    return;
+                }
                 let (find, new) = (find.clone(), new.clone());
                 let change = move |project: &mut Project| {
                     if let Some(value) = find(project) {
@@ -376,7 +438,7 @@ impl ChoiceField {
                     if rebuilds {
                         session.edit_layout(change, cx);
                     } else {
-                        session.edit_field(&field, change, cx);
+                        session.edit_field(field, change, cx);
                     }
                 });
             });
@@ -388,6 +450,12 @@ impl ChoiceField {
                 _events: events,
             }
         })
+    }
+}
+
+impl Focusable for ChoiceField {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.select.focus_handle(cx)
     }
 }
 

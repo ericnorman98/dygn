@@ -37,47 +37,68 @@ fn wind_coefficient(facing_deg: Option<f64>, wind_from_deg: f64) -> f64 {
     }
 }
 
-/// Outdoor air that enters through the openings, in l/s.
-pub fn infiltration_l_s(
-    openings: &[Opening],
-    indoor_c: f64,
+/// The openings of one zone, and its temperature.
+#[derive(Clone, Copy, Debug)]
+pub struct Leaking<'a> {
+    pub openings: &'a [Opening],
+    pub indoor_c: f64,
+}
+
+/// Air through the openings of one zone, in l/s of outdoor air.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Leakage {
+    pub in_l_s: f64,
+    pub out_l_s: f64,
+}
+
+/// Leakage of each zone. Air moves freely between the zones, so they share one pressure at the
+/// ground: air can enter through one of them and leave through another.
+pub fn leakage(
+    zones: &[Leaking],
     outdoor_c: f64,
     wind_speed_m_s: f64,
     wind_from_deg: f64,
     mechanical_surplus_l_s: f64,
-) -> f64 {
+) -> Vec<Leakage> {
     let outdoor_density = air_density_kg_m3(outdoor_c);
-    let buoyancy_pa_m = (outdoor_density - air_density_kg_m3(indoor_c)) * GRAVITY_M_S2;
     let dynamic_pa = 0.5 * outdoor_density * wind_speed_m_s * wind_speed_m_s;
-    let drives: Vec<(f64, f64)> = openings
+    // The zone, the flow coefficient and the outdoor pressure of each opening.
+    let drives: Vec<(usize, f64, f64)> = zones
         .iter()
-        .filter(|o| o.leakage_50pa_l_s > 0.0)
-        .map(|o| {
-            let outside_pa = wind_coefficient(o.facing_deg, wind_from_deg) * dynamic_pa
-                - buoyancy_pa_m * o.height_m;
-            (
-                o.leakage_50pa_l_s / TEST_PRESSURE_PA.powf(FLOW_EXPONENT),
-                outside_pa,
-            )
+        .enumerate()
+        .flat_map(|(zone, leaking)| {
+            let buoyancy_pa_m =
+                (outdoor_density - air_density_kg_m3(leaking.indoor_c)) * GRAVITY_M_S2;
+            leaking
+                .openings
+                .iter()
+                .filter(|o| o.leakage_50pa_l_s > 0.0)
+                .map(move |o| {
+                    let outside_pa = wind_coefficient(o.facing_deg, wind_from_deg) * dynamic_pa
+                        - buoyancy_pa_m * o.height_m;
+                    let coefficient = o.leakage_50pa_l_s / TEST_PRESSURE_PA.powf(FLOW_EXPONENT);
+                    (zone, coefficient, outside_pa)
+                })
         })
         .collect();
+    let mut result = vec![Leakage::default(); zones.len()];
     if drives.is_empty() {
-        return 0.0;
+        return result;
     }
     let flow = |coefficient: f64, dp: f64| coefficient * dp.abs().powf(FLOW_EXPONENT) * dp.signum();
     let net_in = |indoor_pa: f64| -> f64 {
         mechanical_surplus_l_s
             + drives
                 .iter()
-                .map(|(c, out)| flow(*c, out - indoor_pa))
+                .map(|(_, c, out)| flow(*c, out - indoor_pa))
                 .sum::<f64>()
     };
 
     // The net flow falls steadily with the indoor pressure, so halving an interval always ends.
-    let total: f64 = drives.iter().map(|(c, _)| c).sum();
+    let total: f64 = drives.iter().map(|(_, c, _)| c).sum();
     let reach = (mechanical_surplus_l_s.abs() / total).powf(1.0 / FLOW_EXPONENT) + 1.0;
-    let mut low = drives.iter().map(|d| d.1).fold(f64::INFINITY, f64::min) - reach;
-    let mut high = drives.iter().map(|d| d.1).fold(f64::NEG_INFINITY, f64::max) + reach;
+    let mut low = drives.iter().map(|d| d.2).fold(f64::INFINITY, f64::min) - reach;
+    let mut high = drives.iter().map(|d| d.2).fold(f64::NEG_INFINITY, f64::max) + reach;
     let mut indoor_pa = f64::midpoint(low, high);
     for _ in 0..MAX_ITERATIONS {
         let surplus = net_in(indoor_pa);
@@ -91,15 +112,30 @@ pub fn infiltration_l_s(
         }
         indoor_pa = f64::midpoint(low, high);
     }
-    drives
-        .iter()
-        .map(|(c, out)| flow(*c, out - indoor_pa).max(0.0))
-        .sum()
+    for (zone, coefficient, outside_pa) in drives {
+        let entering = flow(coefficient, outside_pa - indoor_pa);
+        result[zone].in_l_s += entering.max(0.0);
+        result[zone].out_l_s += (-entering).max(0.0);
+    }
+    result
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn infiltration_l_s(
+        openings: &[Opening],
+        indoor_c: f64,
+        outdoor_c: f64,
+        wind_speed_m_s: f64,
+        wind_from_deg: f64,
+        mechanical_surplus_l_s: f64,
+    ) -> f64 {
+        let zone = Leaking { openings, indoor_c };
+        let wind = (wind_speed_m_s, wind_from_deg);
+        leakage(&[zone], outdoor_c, wind.0, wind.1, mechanical_surplus_l_s)[0].in_l_s
+    }
 
     fn openings() -> Vec<Opening> {
         let side = |facing: f64, height_m: f64| Opening {
@@ -160,5 +196,23 @@ mod tests {
     #[test]
     fn an_airtight_building_has_none() {
         assert_eq!(infiltration_l_s(&[], 20.0, -10.0, 8.0, 0.0, -30.0), 0.0);
+    }
+
+    #[test]
+    fn a_building_leaks_as_much_however_it_is_divided_into_zones() {
+        let all = openings();
+        let whole = infiltration_l_s(&all, 20.0, -5.0, 4.0, 30.0, -10.0);
+        let zones: Vec<Leaking> = all
+            .iter()
+            .map(|opening| Leaking {
+                openings: std::slice::from_ref(opening),
+                indoor_c: 20.0,
+            })
+            .collect();
+        let parts = leakage(&zones, -5.0, 4.0, 30.0, -10.0);
+        let entering: f64 = parts.iter().map(|p| p.in_l_s).sum();
+        let leaving: f64 = parts.iter().map(|p| p.out_l_s).sum();
+        assert!((entering - whole).abs() < 1e-9, "{entering} {whole}");
+        assert!((entering - leaving - 10.0).abs() < 1e-3);
     }
 }

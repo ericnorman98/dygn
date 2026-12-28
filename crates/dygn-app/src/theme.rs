@@ -1,5 +1,6 @@
 //! Dygn's own look: ink on warm paper, amber for heat and sun, blue-green for cold.
 
+use gpui_kit::component::scroll::ScrollbarMode;
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
 use gpui_kit::{App, Hsla, px, rgb};
 
@@ -69,6 +70,8 @@ pub fn apply(mode: ThemeMode, cx: &mut App) {
     Theme::update(cx, |theme| {
         theme.font_size = px(14.0);
         theme.radius = px(4.0);
+        // What lies outside the window must be seen to be there.
+        theme.scrollbar_mode = ScrollbarMode::Always;
         let c = &mut theme.colors;
         c.background = p.surface;
         c.foreground = p.ink;

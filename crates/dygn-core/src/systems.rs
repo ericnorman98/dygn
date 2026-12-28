@@ -5,13 +5,12 @@ use crate::climate::{Climate, DesignWinter};
 use crate::model::{
     CoolingSource, EnergyCarrier, HeatPump, HeatSource, Plant, Project, SolarCollector,
 };
-use crate::simulate::{Simulation, ZoneHour};
+use crate::simulate::{AIR_HEAT_J_KGK, FAN_AIR_C, Simulation, ZoneHour};
 use crate::solar::SunPosition;
 
 const WATER_WH_LK: f64 = 1.163;
 const COLD_WATER_C: f64 = 8.0;
 const HOTTEST_TANK_C: f64 = 90.0;
-const AIR_HEAT_J_KGK: f64 = 1006.0;
 const KELVIN: f64 = 273.15;
 /// Heat output changes by about this much per degree at the source.
 const CAPACITY_PER_K: f64 = 0.025;
@@ -77,14 +76,23 @@ pub(crate) fn carnot(source_c: f64, sink_c: f64) -> f64 {
 }
 
 impl HeatPump {
+    /// What the pump takes heat from at the rating point. Exhaust air cools as it gives off its
+    /// heat, so the pump works at the mean of the air's first and last temperature.
+    fn rated_mean_source_c(&self) -> f64 {
+        match self.source {
+            HeatSource::ExhaustAir { coldest_c } => f64::midpoint(self.rated_source_c, coldest_c),
+            HeatSource::OutdoorAir | HeatSource::Ground { .. } => self.rated_source_c,
+        }
+    }
+
     /// The share of the ideal process reached at the rating point is kept at other temperatures.
     pub fn cop(&self, source_c: f64, sink_c: f64) -> f64 {
-        let share = self.rated_cop / carnot(self.rated_source_c, self.rated_supply_c);
+        let share = self.rated_cop / carnot(self.rated_mean_source_c(), self.rated_supply_c);
         (share * carnot(source_c, sink_c)).max(1.0)
     }
 
     pub fn capacity_w(&self, source_c: f64) -> f64 {
-        let change = 1.0 + CAPACITY_PER_K * (source_c - self.rated_source_c);
+        let change = 1.0 + CAPACITY_PER_K * (source_c - self.rated_mean_source_c());
         self.rated_heat_w * change.clamp(0.3, 1.5)
     }
 }
@@ -128,9 +136,8 @@ pub fn run_heat_pump(
         HeatSource::OutdoorAir => (outdoor_c, f64::INFINITY),
         HeatSource::Ground { brine_c } => (brine_c, f64::INFINITY),
         HeatSource::ExhaustAir { coldest_c } => {
-            let heat_w_k = exhaust.flow_l_s / 1000.0
-                * air_density_kg_m3(exhaust.temperature_c)
-                * AIR_HEAT_J_KGK;
+            let heat_w_k =
+                exhaust.flow_l_s / 1000.0 * air_density_kg_m3(FAN_AIR_C) * AIR_HEAT_J_KGK;
             let source_c = f64::midpoint(exhaust.temperature_c, coldest_c);
             (
                 source_c,
@@ -348,7 +355,7 @@ mod tests {
         };
         assert_eq!(run(0.0).1, 0.0);
         let (_, heat, electricity) = run(50.0);
-        let from_air = 0.050 * air_density_kg_m3(21.0) * AIR_HEAT_J_KGK * 16.0;
+        let from_air = 0.050 * air_density_kg_m3(FAN_AIR_C) * AIR_HEAT_J_KGK * 16.0;
         assert!((heat - electricity - from_air).abs() < 1e-6);
     }
 

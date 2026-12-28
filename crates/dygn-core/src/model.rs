@@ -17,6 +17,7 @@ pub enum Level {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Project {
     /// Older projects did not record the level. Never inherit it from another building.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -29,9 +30,22 @@ pub struct Project {
     pub air_handling_units: Vec<AirHandlingUnit>,
     pub zones: Vec<Zone>,
     pub plant: Plant,
+    #[serde(default)]
+    pub deductions: Deductions,
+}
+
+/// What efficient installations save of the air and hot water in typical use. The rules allow it,
+/// but give no figures (BFS 2026:9, chapter 1, sections 10 and 17).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Deductions {
+    pub outdoor_air_share: f64,
+    pub hot_water_share: f64,
+    pub reason: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Info {
     pub name: String,
     pub property: String,
@@ -50,6 +64,7 @@ pub enum ClimateChoice {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Site {
     pub climate: ClimateChoice,
     pub municipality: String,
@@ -60,6 +75,7 @@ pub struct Site {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Material {
     pub name: String,
     pub conductivity_w_mk: f64,
@@ -68,12 +84,14 @@ pub struct Material {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Layer {
     pub material: Material,
     pub thickness_m: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Construction {
     pub id: Id,
     pub name: String,
@@ -87,6 +105,7 @@ pub struct Construction {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct WindowType {
     pub id: Id,
     pub name: String,
@@ -101,6 +120,7 @@ pub struct WindowType {
 
 /// A blind or awning that is lowered when both limits are passed.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Shading {
     /// Share of the solar heat that still gets in.
     pub transmitted_share: f64,
@@ -125,6 +145,7 @@ pub enum Exposure {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Part {
     pub name: String,
     pub construction: Id,
@@ -135,6 +156,7 @@ pub struct Part {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Window {
     pub name: String,
     pub window_type: Id,
@@ -146,6 +168,7 @@ pub struct Window {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ThermalBridge {
     pub name: String,
     pub psi_w_mk: f64,
@@ -163,10 +186,14 @@ pub enum Category {
     Sports,
     RetailCulture,
     Other,
+    /// Worship, industry, workshops and farming. The rules leave them out of the energy and
+    /// power figures, but not out of the envelope's (chapter 1, sections 7, 14 and 15).
+    NotCounted,
 }
 
 /// How a zone is used during some of its hours.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct OperatingCase {
     pub id: Id,
     pub name: String,
@@ -187,6 +214,7 @@ pub struct OperatingCase {
 
 /// Uses another operating case at certain times. Later rules win over earlier ones.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ScheduleRule {
     pub operating_case: Id,
     /// Days of the year from 1 to 365, both included. A first day after the last spans New Year.
@@ -200,6 +228,7 @@ pub struct ScheduleRule {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Zone {
     pub id: Id,
     pub name: String,
@@ -207,6 +236,7 @@ pub struct Zone {
     /// Area heated to more than 10 °C, measured to the inside of the envelope.
     pub floor_area_m2: f64,
     pub air_volume_m3: f64,
+    /// Of the whole building, which sets the limit for a small house.
     pub storeys: u16,
     pub parts: Vec<Part>,
     pub windows: Vec<Window>,
@@ -222,6 +252,7 @@ pub struct Zone {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AirHandlingUnit {
     pub id: Id,
     pub name: String,
@@ -257,6 +288,7 @@ pub enum HeatSource {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct HeatPump {
     pub source: HeatSource,
     /// Heat output and coefficient of performance at the rated temperatures.
@@ -268,6 +300,7 @@ pub struct HeatPump {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Boiler {
     pub carrier: EnergyCarrier,
     /// Heat delivered per unit of bought energy.
@@ -281,6 +314,7 @@ pub enum CoolingSource {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SolarCollector {
     pub area_m2: f64,
     pub orientation: Orientation,
@@ -290,6 +324,7 @@ pub struct SolarCollector {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SolarCells {
     pub peak_power_w: f64,
     pub orientation: Orientation,
@@ -298,6 +333,7 @@ pub struct SolarCells {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Plant {
     /// Used first, up to its capacity.
     pub heat_pump: Option<HeatPump>,
@@ -401,7 +437,9 @@ impl Project {
     }
 
     pub fn floor_area_m2(&self) -> f64 {
-        self.zones.iter().map(|z| z.floor_area_m2).sum()
+        let sum: f64 = self.zones.iter().map(|z| z.floor_area_m2).sum();
+        // Areas such as 10.2 + 21.9 + 17.9 must reach a limit of 50 exactly.
+        (sum * 1e6).round() / 1e6
     }
 }
 

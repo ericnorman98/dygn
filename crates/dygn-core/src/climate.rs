@@ -31,12 +31,24 @@ pub struct Climate {
     pub hours: Vec<Weather>,
 }
 
+/// What a value in a weather file tells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reading {
+    Temperature,
+    WindSpeed,
+    WindDirection,
+    GlobalRadiation,
+    DirectRadiation,
+}
+
 #[derive(Debug, Error, PartialEq)]
 pub enum ClimateError {
     #[error("the climate library has no place with id {0}")]
     UnknownPlace(String),
     #[error("line {line}: {problem}")]
     Malformed { line: usize, problem: String },
+    #[error("line {line}: {reading:?} is missing or impossible")]
+    BadReading { line: usize, reading: Reading },
     #[error("the file has {0} hours, a year has {HOURS_PER_YEAR}")]
     WrongLength(usize),
 }
@@ -91,6 +103,13 @@ fn malformed(line: usize, problem: impl Into<String>) -> ClimateError {
     ClimateError::Malformed {
         line: line + 1,
         problem: problem.into(),
+    }
+}
+
+fn bad(line: usize, reading: Reading) -> ClimateError {
+    ClimateError::BadReading {
+        line: line + 1,
+        reading,
     }
 }
 
@@ -227,7 +246,7 @@ impl Climate {
                 global_horizontal_w_m2,
                 direct_normal_w_m2,
             };
-            validate::weather(&hour).map_err(|why| malformed(line, why))?;
+            validate::weather(&hour).map_err(|reading| bad(line, reading))?;
             hours.push(hour);
         }
         Self {
@@ -241,11 +260,19 @@ impl Climate {
         .checked()
     }
 
+    /// Opens a weather file from its bytes. Older programs write names such as Växjö in Latin-1.
+    pub fn from_epw_file(content: &[u8]) -> Result<Self, ClimateError> {
+        match std::str::from_utf8(content) {
+            Ok(text) => Self::from_epw(text.trim_start_matches('\u{feff}')),
+            Err(_) => Self::from_epw(&content.iter().copied().map(char::from).collect::<String>()),
+        }
+    }
+
     /// Reads an EnergyPlus weather file. Its rows describe the hour that ends at their time, so
     /// each value is moved half an hour to the centre used here.
     pub fn from_epw(text: &str) -> Result<Self, ClimateError> {
         const HEADER_LINES: usize = 8;
-        let mut lines = text.lines().enumerate();
+        let mut lines = text.trim_end().lines().enumerate();
         let (line, location) = lines
             .next()
             .ok_or_else(|| malformed(0, "the file is empty"))?;
@@ -271,14 +298,17 @@ impl Climate {
             if matches!(date, (2, 29, _)) {
                 continue;
             }
-            let weather = Weather {
-                temperature_c: number(line, cells[6])?,
-                global_horizontal_w_m2: number(line, cells[13])?,
-                direct_normal_w_m2: number(line, cells[14])?,
-                wind_direction_deg: number(line, cells[20])?,
-                wind_speed_m_s: number(line, cells[21])?,
+            let value = |column: usize, reading| {
+                number(line, cells[column]).map_err(|_| bad(line, reading))
             };
-            validate::weather(&weather).map_err(|why| malformed(line, why))?;
+            let weather = Weather {
+                temperature_c: value(6, Reading::Temperature)?,
+                global_horizontal_w_m2: value(13, Reading::GlobalRadiation)?,
+                direct_normal_w_m2: value(14, Reading::DirectRadiation)?,
+                wind_direction_deg: value(20, Reading::WindDirection)?,
+                wind_speed_m_s: value(21, Reading::WindSpeed)?,
+            };
+            validate::weather(&weather).map_err(|reading| bad(line, reading))?;
             ending.push(weather);
         }
         let hours = (0..ending.len())
@@ -391,6 +421,31 @@ mod tests {
     }
 
     #[test]
+    fn opens_files_from_older_programs_and_with_blank_lines_at_the_end() {
+        let text = epw(HOURS_PER_YEAR).replacen("Test", "Växjö", 1);
+        let expected = Climate::from_epw(&text).unwrap();
+        assert_eq!(expected.name, "Växjö");
+        let latin: Vec<u8> = text.chars().map(|c| c as u32 as u8).collect();
+        for content in [
+            latin,
+            format!("\u{feff}{text}").into_bytes(),
+            format!("{text}\r\n \r\n").into_bytes(),
+        ] {
+            assert_eq!(Climate::from_epw_file(&content).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn a_time_zone_from_another_part_of_the_world_is_refused() {
+        // Without its minus sign, Boston would have the sun up at night.
+        let of = |place: &str| epw(HOURS_PER_YEAR).replacen("57.7,12.0,1.0", place, 1);
+        assert!(Climate::from_epw(&of("42.4,71.0,-5.0")).is_err());
+        assert!(Climate::from_epw(&of("42.4,-71.0,-5.0")).is_ok());
+        // Kiritimati lies on the other side of the date line from its clocks.
+        assert!(Climate::from_epw(&of("1.9,-157.4,14.0")).is_ok());
+    }
+
+    #[test]
     fn rejects_an_epw_file_that_is_not_a_whole_year() {
         assert_eq!(
             Climate::from_epw(&epw(100)),
@@ -399,13 +454,13 @@ mod tests {
     }
 
     #[test]
-    fn names_the_line_with_a_value_that_is_not_a_number() {
+    fn names_the_line_and_the_value_that_is_not_a_number() {
         let text = epw(HOURS_PER_YEAR).replace(",5.0,0,80", ",warm,0,80");
         assert_eq!(
             Climate::from_epw(&text),
-            Err(ClimateError::Malformed {
+            Err(ClimateError::BadReading {
                 line: 14,
-                problem: "\"warm\" is not a number".to_owned()
+                reading: Reading::Temperature
             })
         );
     }
@@ -414,22 +469,19 @@ mod tests {
     fn missing_weather_codes_are_rejected_before_shifting_or_averaging() {
         let text = epw(HOURS_PER_YEAR);
         let first = text.lines().nth(8).unwrap();
-        for (index, missing) in [
-            (6, "99.9"),
-            (13, "9999"),
-            (14, "9999"),
-            (20, "999"),
-            (21, "999"),
+        for (index, missing, reading) in [
+            (6, "99.9", Reading::Temperature),
+            (13, "9999", Reading::GlobalRadiation),
+            (14, "9999", Reading::DirectRadiation),
+            (20, "999", Reading::WindDirection),
+            (21, "999", Reading::WindSpeed),
         ] {
             let mut cells: Vec<_> = first.split(',').collect();
             cells[index] = missing;
             let file = text.replacen(first, &cells.join(","), 1);
-            assert!(
-                matches!(
-                    Climate::from_epw(&file),
-                    Err(ClimateError::Malformed { line: 9, .. })
-                ),
-                "column {index}"
+            assert_eq!(
+                Climate::from_epw(&file),
+                Err(ClimateError::BadReading { line: 9, reading })
             );
         }
     }

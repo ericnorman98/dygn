@@ -15,6 +15,7 @@ use crate::text::tr;
 use crate::theme::palette;
 
 const AXIS_WIDTH: f32 = 56.0;
+const MARK_WIDTH: f32 = 60.0;
 const TICKS: f64 = 5.0;
 
 /// A round step that divides `range` into about five.
@@ -28,22 +29,25 @@ fn nice_step(range: f64) -> f64 {
     factor * power
 }
 
-/// The values to mark on an axis that covers `min` to `max`.
+/// The values to mark on an axis that covers `min` to `max`. Without anything to show, 0 to 1.
 pub fn axis(min: f64, max: f64) -> Vec<f64> {
-    let step = nice_step((max - min).max(1e-6));
+    let max = if max - min < 1e-6 { min + 1.0 } else { max };
+    let step = nice_step(max - min);
     let (first, last) = ((min / step).floor() as i64, (max / step).ceil() as i64);
     (first..=last.max(first + 1))
         .map(|i| i as f64 * step)
         .collect()
 }
 
+/// As many as it takes to tell the marks apart: 0, 0,25 and 0,5.
 fn decimals(ticks: &[f64]) -> usize {
     let step = ticks.get(1).unwrap_or(&1.0) - ticks.first().unwrap_or(&0.0);
-    if step >= 1.0 && step.fract() == 0.0 {
-        0
-    } else {
-        1
-    }
+    (0..6)
+        .find(|decimals| {
+            let scaled = step * 10_f64.powi(*decimals);
+            (scaled - scaled.round()).abs() < 1e-6
+        })
+        .unwrap_or(6) as usize
 }
 
 /// Grid lines with their values, filling the parent. `child` is drawn on top of them.
@@ -176,13 +180,14 @@ pub struct Curve {
     pub values: Vec<f64>,
 }
 
-/// Curves over the same steps, with labels spread evenly below.
-pub fn curves(
-    curves: Vec<Curve>,
-    below: Vec<SharedString>,
-    height: f32,
-    cx: &App,
-) -> impl IntoElement {
+/// Text below a chart, at this share of its width.
+pub struct Mark {
+    pub at: f64,
+    pub text: SharedString,
+}
+
+/// Curves over the same steps.
+pub fn curves(curves: Vec<Curve>, below: Vec<Mark>, height: f32, cx: &App) -> impl IntoElement {
     let all = || curves.iter().flat_map(|curve| curve.values.iter().copied());
     let ticks = axis(all().fold(0.0, f64::min), all().fold(0.0, f64::max));
     let (low, high) = (ticks[0], ticks[ticks.len() - 1]);
@@ -223,15 +228,28 @@ pub fn curves(
         .child(legend)
         .child(with_axis(&ticks, height, drawing, cx))
         .child(
-            h_flex()
-                .pl(px(AXIS_WIDTH))
-                .justify_between()
-                .children(below.into_iter().map(|text| {
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(palette(cx).quiet)
-                        .child(text)
-                })),
+            h_flex().h(px(16.0)).child(div().w(px(AXIS_WIDTH))).child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .h_full()
+                    .children(below.into_iter().map(|mark| {
+                        div()
+                            .absolute()
+                            .left(relative(mark.at as f32))
+                            // Centred on its time, and still inside the page at both ends.
+                            .ml(px(-MARK_WIDTH * mark.at as f32))
+                            .w(px(MARK_WIDTH))
+                            .map(|text| match mark.at {
+                                at if at <= 0.0 => text.text_left(),
+                                at if at >= 1.0 => text.text_right(),
+                                _ => text.text_center().ml(px(-MARK_WIDTH / 2.0)),
+                            })
+                            .text_size(px(11.0))
+                            .text_color(palette(cx).quiet)
+                            .child(mark.text)
+                    })),
+            ),
         )
 }
 
@@ -274,7 +292,19 @@ mod tests {
     fn an_axis_has_round_steps_and_covers_the_values() {
         assert_eq!(axis(0.0, 1870.0), [0.0, 500.0, 1000.0, 1500.0, 2000.0]);
         assert_eq!(axis(-12.0, 28.0), [-20.0, -10.0, 0.0, 10.0, 20.0, 30.0]);
-        let flat = axis(0.0, 0.0);
-        assert!(flat.len() >= 2 && flat[1] > flat[0]);
+        assert_eq!(axis(0.0, 0.0).last(), Some(&1.0));
+    }
+
+    #[test]
+    fn the_marks_on_an_axis_can_be_told_apart() {
+        for (highest, expected) in [(2000.0, 0), (12.0, 1), (1.2, 2), (0.9, 1), (0.05, 2)] {
+            let ticks = axis(0.0, highest);
+            let marks: Vec<String> = ticks.iter().map(|t| number(*t, decimals(&ticks))).collect();
+            assert_eq!(decimals(&ticks), expected, "{marks:?}");
+            for (mark, value) in marks.iter().zip(&ticks) {
+                let shown = crate::format::parse(mark).unwrap();
+                assert!((shown - value).abs() < 1e-9, "{mark} for {value}");
+            }
+        }
     }
 }

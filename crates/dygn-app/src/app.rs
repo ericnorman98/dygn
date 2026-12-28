@@ -16,7 +16,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     Action, AnyView, App, AppContext as _, AsyncWindowContext, Context, Entity, FocusHandle,
-    FontWeight, InteractiveElement as _, IntoElement, KeyBinding, Menu, MenuItem,
+    Focusable as _, FontWeight, InteractiveElement as _, IntoElement, KeyBinding, Menu, MenuItem,
     ParentElement as _, PathPromptOptions, PromptLevel, Render, SharedString, Styled as _,
     Subscription, WeakEntity, Window, WindowOptions, actions, div, px, size,
 };
@@ -30,6 +30,7 @@ use crate::format::number;
 use crate::lists::{ListView, Open};
 use crate::nav::{self, List, Page};
 use crate::pages;
+use crate::recovery;
 use crate::results::ResultView;
 use crate::session::{Session, Status};
 use crate::text::{self, tr};
@@ -48,6 +49,8 @@ actions!(
         Undo,
         Redo,
         ToggleTheme,
+        FocusNavigation,
+        About,
         Quit
     ]
 );
@@ -70,6 +73,12 @@ pub struct MainWindow {
     /// The version of the project's layout that the page was built for.
     built_for: u64,
     focus: FocusHandle,
+    /// Where Tab enters the navigation. The tree itself can't be a stop.
+    navigation_focus: FocusHandle,
+    /// The fields of the page that is shown.
+    focusable: Vec<(SharedString, FocusHandle)>,
+    /// A file is being chosen, read or written. One at a time.
+    is_busy: bool,
     _subscriptions: Vec<Subscription>,
     page_subscription: Option<Subscription>,
 }
@@ -88,6 +97,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-z", Undo, Some(CONTEXT)),
         KeyBinding::new("ctrl-y", Redo, Some(CONTEXT)),
         KeyBinding::new("ctrl-q", Quit, Some(CONTEXT)),
+        KeyBinding::new("f6", FocusNavigation, Some(CONTEXT)),
     ]);
     let menu = |name: &str, items: Vec<MenuItem>| Menu {
         name: tr(name),
@@ -122,8 +132,12 @@ pub fn init(cx: &mut App) {
             ),
             menu(
                 "menu.view",
-                vec![MenuItem::action(tr("menu.theme"), ToggleTheme)],
+                vec![
+                    MenuItem::action(tr("menu.navigation"), FocusNavigation),
+                    MenuItem::action(tr("menu.theme"), ToggleTheme),
+                ],
             ),
+            menu("menu.help", vec![MenuItem::action(tr("menu.about"), About)]),
         ]
     };
     cx.set_menus(menus());
@@ -136,6 +150,21 @@ pub fn window_options() -> WindowOptions {
         window_min_size: Some(size(px(1100.0), px(640.0))),
         ..TitleBar::window_options()
     }
+}
+
+/// The path with the ending, unless it has it already. Some dialogs leave that to the program, and
+/// in a name such as "Kv. Eken 1.2" the last part is no ending.
+fn with_ending(path: PathBuf, ending: &str) -> PathBuf {
+    let has_ending = path
+        .extension()
+        .is_some_and(|other| other.eq_ignore_ascii_case(ending));
+    if has_ending {
+        return path;
+    }
+    let mut name = path.into_os_string();
+    name.push(".");
+    name.push(ending);
+    name.into()
 }
 
 /// What the user picked in a file dialog. A dialog that couldn't open is reported.
@@ -156,7 +185,11 @@ impl MainWindow {
             let session = cx.new(Session::new);
             let figures = Figures::new(session.clone(), cx);
             let tree = cx.new(|cx| TreeState::new(cx));
+            let navigation_focus = cx.focus_handle();
             let subscriptions = vec![
+                cx.on_focus(&navigation_focus, window, |this: &mut Self, window, cx| {
+                    this.focus_navigation(window, cx);
+                }),
                 cx.observe_in(&session, window, Self::on_session_changed),
                 cx.observe_in(&tree, window, Self::on_tree_changed),
                 cx.subscribe_in(&figures, window, |this, _, Open(page), window, cx| {
@@ -173,6 +206,9 @@ impl MainWindow {
                 open_lists: vec![List::Constructions, List::Zones],
                 built_for: 0,
                 focus: cx.focus_handle(),
+                navigation_focus,
+                focusable: Vec::new(),
+                is_busy: false,
                 _subscriptions: subscriptions,
                 page_subscription: None,
                 session,
@@ -203,6 +239,7 @@ impl MainWindow {
         self.built_for = session.read(cx).layout_version;
         self.page = page;
         self.page_subscription = None;
+        self.focusable.clear();
         self.view = match page {
             Page::List(list) => {
                 let view = ListView::new(session, list, cx);
@@ -219,6 +256,7 @@ impl MainWindow {
                 let mut builder = Builder::new(&session, window, cx);
                 pages::build(page, &mut builder);
                 let sections = builder.sections;
+                self.focusable = builder.focusable;
                 FormView::new(session.clone(), sections, cx).into()
             }
         };
@@ -257,7 +295,15 @@ impl MainWindow {
         };
         if version != self.built_for {
             let page = if exists { self.page } else { Page::Project };
+            let mut fields = self.focusable.iter();
+            let focused = fields.find(|(_, field)| field.contains_focused(window, cx));
+            let focused = focused.map(|(key, _)| key.clone());
             self.show(page, window, cx);
+            // The form was built anew. Go on in the same field.
+            let mut fields = self.focusable.iter();
+            if let Some((_, field)) = fields.find(|(key, _)| Some(key) == focused.as_ref()) {
+                window.focus(field, cx);
+            }
         } else {
             // A name may have changed.
             self.update_tree(cx);
@@ -301,24 +347,54 @@ impl MainWindow {
         window.push_notification(Notification::error(message).autohide(false), cx);
     }
 
+    fn focus_navigation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tree.update(cx, |tree, cx| tree.focus(window, cx));
+        cx.notify();
+    }
+
     /// Runs a file operation that may ask the user something, and shows what went wrong.
-    fn run<F>(&self, window: &mut Window, cx: &mut Context<Self>, work: F)
+    fn run<F>(&mut self, window: &mut Window, cx: &mut Context<Self>, work: F)
     where
         F: AsyncFnOnce(WeakEntity<Self>, &mut AsyncWindowContext) -> Result<(), SharedString>
             + 'static,
     {
+        if std::mem::replace(&mut self.is_busy, true) {
+            return;
+        }
         cx.spawn_in(window, async move |this, cx| {
-            if let Err(message) = work(this, cx).await {
-                // Nobody is left to tell when the window has closed.
-                let _ = cx.update(|window, cx| Self::report_error(message, window, cx));
-            }
+            let outcome = work(this.clone(), cx).await;
+            // Nobody is left to tell when the window has closed.
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.is_busy = false;
+                if let Err(message) = outcome {
+                    Self::report_error(message, window, cx);
+                }
+            });
         })
         .detach();
     }
 
+    /// Asks a question with a safe answer first. Returns whether the user chose the other one.
+    async fn confirms(
+        question: SharedString,
+        detail: SharedString,
+        yes: &str,
+        cx: &mut AsyncWindowContext,
+    ) -> bool {
+        let answers = [tr("unsaved.cancel"), tr(yes)];
+        let Ok(answer) = cx.update(|window, cx| {
+            let answers = answers.each_ref().map(|answer| answer.as_ref());
+            window.prompt(PromptLevel::Warning, &question, Some(&detail), &answers, cx)
+        }) else {
+            return false;
+        };
+        matches!(answer.await, Ok(1))
+    }
+
+    /// Asks where a new file should be. `None` when the user changes their mind.
     async fn ask_where(
         this: &WeakEntity<Self>,
-        name_end: &str,
+        ending: &str,
         cx: &mut AsyncWindowContext,
     ) -> Result<Option<PathBuf>, SharedString> {
         let Ok(answer) = this.update(cx, |this, cx| {
@@ -342,11 +418,27 @@ impl MainWindow {
                     }
                 })
                 .collect();
-            cx.prompt_for_new_path(&directory, Some(&format!("{}{name_end}", name.trim())))
+            let name = match name.trim() {
+                "" => tr("section.project").to_string(),
+                name => name.to_owned(),
+            };
+            cx.prompt_for_new_path(&directory, Some(&format!("{name}.{ending}")))
         }) else {
             return Ok(None);
         };
-        picked(answer.await)
+        let Some(chosen) = picked(answer.await)? else {
+            return Ok(None);
+        };
+        let path = with_ending(chosen.clone(), ending);
+        // The dialog has asked about the name it was given, but not about the one with an ending.
+        if path != chosen && path.exists() {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let question = t!("replace.exists", name = name).into_owned().into();
+            if !Self::confirms(question, tr("replace.exists_detail"), "replace.replace", cx).await {
+                return Ok(None);
+            }
+        }
+        Ok(Some(path))
     }
 
     /// Returns whether the project was saved.
@@ -356,13 +448,22 @@ impl MainWindow {
         cx: &mut AsyncWindowContext,
     ) -> Result<bool, SharedString> {
         let known = this
-            .update(cx, |this, cx| this.session.read(cx).path.clone())
+            .update(cx, |this, cx| {
+                let session = this.session.read(cx);
+                let path = session.path.clone().filter(|_| !asks)?;
+                Some((path, session.is_changed_on_disk()))
+            })
             .unwrap_or(None);
         let path = match known {
-            Some(path) if !asks => path,
-            _ => match Self::ask_where(this, &format!(".{EXTENSION}"), cx).await? {
-                // Some dialogs leave the ending to the program.
-                Some(path) if path.extension().is_none() => path.with_extension(EXTENSION),
+            Some((path, is_changed)) => {
+                let question = tr("replace.changed");
+                let detail = tr("replace.changed_detail");
+                if is_changed && !Self::confirms(question, detail, "replace.replace", cx).await {
+                    return Ok(false);
+                }
+                path
+            }
+            None => match Self::ask_where(this, EXTENSION, cx).await? {
                 Some(path) => path,
                 None => return Ok(false),
             },
@@ -401,7 +502,12 @@ impl MainWindow {
         };
         match answer.await {
             Ok(0) => Self::save(this, false, cx).await,
-            Ok(1) => Ok(true),
+            Ok(1) => {
+                let _ = this.update(cx, |this, cx| {
+                    this.session.update(cx, |session, _| session.discard_copy());
+                });
+                Ok(true)
+            }
             _ => Ok(false),
         }
     }
@@ -426,6 +532,47 @@ impl MainWindow {
             }
             Ok(())
         });
+    }
+
+    /// Keeps a copy of unsaved work in a folder, and offers what an earlier Dygn left there when
+    /// it was stopped.
+    pub fn keep_copies_in(&mut self, folder: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let left_behind = recovery::take_left_behind(folder);
+        self.session
+            .update(cx, |session, _| session.keep_copies_in(folder));
+        let Some(project) = left_behind else { return };
+        self.run(window, cx, async move |this, cx| {
+            let answers = [tr("recovery.open"), tr("recovery.discard")];
+            let question = t!("recovery.question", name = project.info.name);
+            let Ok(answer) = cx.update(|window, cx| {
+                let answers = answers.each_ref().map(|answer| answer.as_ref());
+                let detail = tr("recovery.detail");
+                window.prompt(PromptLevel::Info, &question, Some(&detail), &answers, cx)
+            }) else {
+                return Ok(());
+            };
+            // Only a clear no throws the work away.
+            if !matches!(answer.await, Ok(1)) {
+                let _ = this.update(cx, |this, cx| {
+                    this.session
+                        .update(cx, |session, cx| session.recover(project, cx));
+                });
+            }
+            Ok(())
+        });
+    }
+
+    fn on_about(&mut self, _: &About, window: &mut Window, cx: &mut Context<Self>) {
+        let title = t!("about.title", version = env!("CARGO_PKG_VERSION"));
+        let (detail, close) = (tr("about.detail"), tr("about.close"));
+        // There is one answer, so nobody needs to wait for it.
+        drop(window.prompt(
+            PromptLevel::Info,
+            &title,
+            Some(&detail),
+            &[close.as_ref()],
+            cx,
+        ));
     }
 
     fn pick_file(
@@ -499,7 +646,7 @@ impl MainWindow {
     /// Writes a file made from the finished calculation and opens it.
     fn export(
         &mut self,
-        name_end: &'static str,
+        ending: &'static str,
         make: fn(&crate::session::Calculation) -> String,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -521,7 +668,7 @@ impl MainWindow {
             }
         };
         self.run(window, cx, async move |this, cx| {
-            let Some(path) = Self::ask_where(&this, name_end, cx).await? else {
+            let Some(path) = Self::ask_where(&this, ending, cx).await? else {
                 return Ok(());
             };
             std::fs::write(&path, content)
@@ -533,7 +680,7 @@ impl MainWindow {
 
     fn on_export_report(&mut self, _: &ExportReport, window: &mut Window, cx: &mut Context<Self>) {
         self.export(
-            ".html",
+            "html",
             |calculation| {
                 let date = jiff::Zoned::now().strftime("%Y-%m-%d").to_string();
                 export::report(calculation, &date)
@@ -544,7 +691,7 @@ impl MainWindow {
     }
 
     fn on_export_hours(&mut self, _: &ExportHours, window: &mut Window, cx: &mut Context<Self>) {
-        self.export(".csv", export::hours, window, cx);
+        self.export("csv", export::hours, window, cx);
     }
 
     fn title_bar(&self, cx: &App) -> impl IntoElement {
@@ -579,6 +726,8 @@ impl MainWindow {
                 .child(
                     div()
                         .flex_1()
+                        .min_w(px(0.0))
+                        .truncate()
                         .text_center()
                         .child(format!("{name}{marker}")),
                 )
@@ -607,7 +756,10 @@ impl MainWindow {
         )
     }
 
-    fn navigation(&self, cx: &App) -> impl IntoElement {
+    fn navigation(&self, window: &Window, cx: &App) -> impl IntoElement {
+        // Inside the tree, Shift+Tab goes on to what comes before the navigation.
+        let is_inside = self.tree.read(cx).focus_handle(cx).is_focused(window);
+        let focus = self.navigation_focus.clone().tab_stop(!is_inside);
         let p = palette(cx);
         let rows = tree(&self.tree, move |index, entry, is_selected, _, _| {
             let item = entry.item();
@@ -645,6 +797,9 @@ impl MainWindow {
             .h_full()
             .flex_shrink_0()
             .p_2()
+            .track_focus(&focus)
+            .border_2()
+            .border_color(if is_inside { p.accent } else { p.night })
             .bg(p.night)
             .child(rows)
     }
@@ -707,9 +862,15 @@ impl Render for MainWindow {
         let page = div().flex_1().min_w(px(0.0)).h_full();
         let room = window.viewport_size().width - px(NAVIGATION_WIDTH + FIGURES_WIDTH);
         let page = if has_wide_table && room < px(WIDE_TABLE) {
-            page.overflow_scrollbar().child(content.w(px(WIDE_TABLE)))
+            page.overflow_scrollbar()
+                .id(self.page.id())
+                .child(content.w(px(WIDE_TABLE)))
+                .into_any_element()
         } else {
-            page.overflow_y_scrollbar().child(content)
+            page.overflow_y_scrollbar()
+                .id(self.page.id())
+                .child(content)
+                .into_any_element()
         };
         v_flex()
             .size_full()
@@ -727,6 +888,10 @@ impl Render for MainWindow {
             .on_action(cx.listener(|this, _: &Undo, _, cx| this.session.update(cx, Session::undo)))
             .on_action(cx.listener(|this, _: &Redo, _, cx| this.session.update(cx, Session::redo)))
             .on_action(cx.listener(|_, _: &ToggleTheme, _, cx| theme::toggle(cx)))
+            .on_action(cx.listener(|this, _: &FocusNavigation, window, cx| {
+                this.focus_navigation(window, cx);
+            }))
+            .on_action(cx.listener(Self::on_about))
             .on_action(cx.listener(|this, _: &Quit, window, cx| {
                 if this.may_close(window, cx) {
                     window.remove_window();
@@ -738,7 +903,7 @@ impl Render for MainWindow {
                     .flex_1()
                     .min_h(px(0.0))
                     .items_stretch()
-                    .child(self.navigation(cx))
+                    .child(self.navigation(window, cx))
                     .child(page)
                     .child(
                         div()
@@ -749,5 +914,22 @@ impl Render for MainWindow {
                     ),
             )
             .child(self.status_bar(cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_gets_its_ending_even_with_points_in_it() {
+        for (typed, expected) in [
+            ("villa", "villa.dygn"),
+            ("Kv. Eken 1.2", "Kv. Eken 1.2.dygn"),
+            ("villa.DYGN", "villa.DYGN"),
+            ("villa.dygn", "villa.dygn"),
+        ] {
+            assert_eq!(with_ending(typed.into(), "dygn"), Path::new(expected));
+        }
     }
 }

@@ -3,6 +3,8 @@
 use dygn_core::compliance::Requirement;
 use dygn_core::results::MONTH_DAYS;
 
+use crate::text::tr;
+
 const THOUSANDS_SPACE: char = '\u{a0}';
 const MINUS: char = '\u{2212}';
 
@@ -27,19 +29,22 @@ pub fn number(value: f64, decimals: usize) -> String {
     result
 }
 
-/// Avoid displaying a failed comparison as two equal numbers. Preserve the verdict
-/// from the original values and flag differences smaller than the available precision.
-pub fn comparison(r: &Requirement, decimals: usize) -> (String, String) {
+/// The value and its limit, if there is one. Avoid displaying a failed comparison as two equal
+/// numbers. Preserve the verdict from the original values and flag differences smaller than the
+/// available precision.
+pub fn comparison(r: &Requirement, decimals: usize) -> (String, Option<String>) {
+    let Some(limit) = r.limit else {
+        return (number(r.value, decimals), None);
+    };
     for digits in decimals..=decimals + 2 {
-        let value = number(r.value, digits);
-        let limit = number(r.limit, digits);
-        if r.is_met() || value != limit {
-            return (value, limit);
+        let (value, limit) = (number(r.value, digits), number(limit, digits));
+        if r.is_met() == Some(true) || value != limit {
+            return (value, Some(limit));
         }
     }
     (
         format!("≈{}", number(r.value, decimals + 2)),
-        format!("≈{}", number(r.limit, decimals + 2)),
+        Some(format!("≈{}", number(limit, decimals + 2))),
     )
 }
 
@@ -59,14 +64,46 @@ pub fn parse(text: &str) -> Option<f64> {
     let plain: String = text
         .chars()
         .filter(|c| !c.is_whitespace())
-        .map(|c| match c {
-            ',' => '.',
-            MINUS => '-',
-            other => other,
-        })
+        .map(|c| if c == MINUS { '-' } else { c })
         .collect();
+    let plain = match (plain.rfind(','), plain.rfind('.')) {
+        (Some(comma), Some(point)) => without_thousands(&plain, comma.max(point))?,
+        _ => plain.replace(',', "."),
+    };
     // "inf" and "nan" are numbers to Rust, but not to an engineer.
     plain.parse().ok().filter(|value: &f64| value.is_finite())
+}
+
+/// 1.234.567,8 and 1,234,567.8 as 1234567.8. The last sign is the decimal one.
+fn without_thousands(text: &str, decimal: usize) -> Option<String> {
+    let (whole, fraction) = (&text[..decimal], &text[decimal + 1..]);
+    let sign = if text[decimal..].starts_with(',') {
+        '.'
+    } else {
+        ','
+    };
+    let mut groups = whole.split(sign);
+    let first = groups.next()?.trim_start_matches('-');
+    let is_grouped = (1..=3).contains(&first.len()) && groups.all(|group| group.len() == 3);
+    is_grouped.then(|| format!("{}.{fraction}", whole.replace(sign, "")))
+}
+
+/// Reads a number that may be followed by the unit of its field: 120 mm or 0,18 W/m²K.
+pub fn parse_with_unit(text: &str, unit: &str) -> Option<f64> {
+    let plain = |text: &str| -> String {
+        let text = text.replace('²', "2").replace('³', "3").to_lowercase();
+        text.split_whitespace().collect()
+    };
+    let (text, unit) = (plain(text), plain(unit));
+    parse(text.strip_suffix(unit.as_str()).unwrap_or(&text))
+}
+
+/// A whole hour from 0 to 24: 7, 07, 7:00 or 07.00.
+pub fn parse_hour(text: &str) -> Option<u8> {
+    let text = text.trim();
+    let (hour, minutes) = text.split_once([':', '.']).unwrap_or((text, "00"));
+    let hour = hour.parse().ok().filter(|hour| *hour <= 24)?;
+    (minutes == "00").then_some(hour)
 }
 
 /// A day of the year from 1 to 365 as day/month.
@@ -81,12 +118,49 @@ pub fn day(day_of_year: u16) -> String {
     day_of_year.to_string()
 }
 
+/// Reads 15/5, 15 maj and 15 december.
 pub fn parse_day(text: &str) -> Option<u16> {
-    let (day, month) = text.trim().split_once('/')?;
-    let (day, month): (usize, usize) = (day.trim().parse().ok()?, month.trim().parse().ok()?);
-    let days = *MONTH_DAYS.get(month.checked_sub(1)?)?;
+    let text = text.trim().trim_end_matches('.').to_lowercase();
+    let (day, month) = text.split_once('/').or_else(|| text.split_once(' '))?;
+    let month = month.trim();
+    let month = month.parse().ok().or_else(|| {
+        let starts = |short: &str| month.len() >= 3 && month.starts_with(short);
+        (1..=12).find(|number| starts(&tr(&format!("month.short_{number}"))))
+    })?;
+    let day: usize = day.trim().parse().ok()?;
+    let days = *MONTH_DAYS.get(usize::checked_sub(month, 1)?)?;
     let before: usize = MONTH_DAYS[..month - 1].iter().sum();
     (1..=days).contains(&day).then(|| (before + day) as u16)
+}
+
+/// Energy in kWh, or in MWh when the largest figure would be hard to read.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EnergyUnit {
+    pub name: &'static str,
+    divisor: f64,
+    decimals: usize,
+}
+
+impl EnergyUnit {
+    pub fn for_largest(kwh: f64) -> Self {
+        if kwh.abs() < 100_000.0 {
+            Self {
+                name: "kWh",
+                divisor: 1.0,
+                decimals: 0,
+            }
+        } else {
+            Self {
+                name: "MWh",
+                divisor: 1000.0,
+                decimals: 1,
+            }
+        }
+    }
+
+    pub fn show(self, kwh: f64) -> String {
+        number(kwh / self.divisor, self.decimals)
+    }
 }
 
 #[cfg(test)]
@@ -99,7 +173,11 @@ mod tests {
             assert_eq!(parse_day(&day(number)), Some(number));
         }
         assert_eq!(day(121), "1/5");
-        for bad in ["", "5", "0/1", "31/4", "1/13", "1/0", "a/b"] {
+        for text in ["15/5", "15 maj", " 15  Maj ", "15 / 5"] {
+            assert_eq!(parse_day(text), Some(135), "{text}");
+        }
+        assert_eq!(parse_day("1 december"), Some(335));
+        for bad in ["", "5", "0/1", "31/4", "1/13", "1/0", "a/b", "1 m"] {
             assert_eq!(parse_day(bad), None, "{bad}");
         }
     }
@@ -126,8 +204,44 @@ mod tests {
         assert_eq!(parse(" 1\u{a0}200,5 "), Some(1200.5));
         assert_eq!(parse("0.18"), Some(0.18));
         assert_eq!(parse("\u{2212}3"), Some(-3.0));
-        for bad in ["", "inf", "nan", "1,2,3", "tolv"] {
+        for thousands in ["1.200,5", "1,200.5", "1 200,5"] {
+            assert_eq!(parse(thousands), Some(1200.5), "{thousands}");
+        }
+        assert_eq!(parse("-1.234.567,8"), Some(-1_234_567.8));
+        for bad in ["", "inf", "nan", "1,2,3", "1.20,5", "1.2.3,4", "tolv"] {
             assert_eq!(parse(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn a_number_may_carry_its_own_unit_but_no_other() {
+        assert_eq!(parse_with_unit("120 mm", "mm"), Some(120.0));
+        assert_eq!(parse_with_unit("0,18 W/m2K", "W/m²K"), Some(0.18));
+        assert_eq!(parse_with_unit("35%", "%"), Some(35.0));
+        assert_eq!(parse_with_unit("35", ""), Some(35.0));
+        assert_eq!(parse_with_unit("12 cm", "mm"), None);
+    }
+
+    #[test]
+    fn hours_can_be_written_as_a_clock_shows_them() {
+        for (text, hour) in [
+            ("7", 7),
+            ("07", 7),
+            ("07:00", 7),
+            ("7.00", 7),
+            ("24:00", 24),
+        ] {
+            assert_eq!(parse_hour(text), Some(hour), "{text}");
+        }
+        for bad in ["", "7:30", "25", "sju", "-1"] {
+            assert_eq!(parse_hour(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn large_buildings_are_shown_in_megawatt_hours() {
+        assert_eq!(EnergyUnit::for_largest(99_999.0).show(3272.4), "3\u{a0}272");
+        let large = EnergyUnit::for_largest(-250_000.0);
+        assert_eq!((large.name, large.show(1234.0)), ("MWh", "1,2".to_owned()));
     }
 }
