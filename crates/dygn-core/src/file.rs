@@ -12,7 +12,7 @@ use crate::model::Project;
 pub const EXTENSION: &str = "dygn";
 /// Raise this with every new field or choice. An older Dygn then says that it is too old,
 /// instead of dropping what it doesn't know.
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 /// A project with thousands of surfaces takes a few megabytes. Anything larger is another file.
 const LARGEST_FILE_BYTES: u64 = 64 << 20;
 
@@ -116,6 +116,17 @@ mod tests {
     }
 
     #[test]
+    fn opens_a_project_from_before_windows_had_shades() {
+        let project = example_house();
+        let text = to_text(&project).unwrap();
+        // Version 0.4.0 knew nothing of shades, and wrote format 3.
+        assert!(!text.contains("shade\"") && !text.contains("shades\""));
+        let older = text.replace("\"format\": 4", "\"format\": 3");
+        assert_ne!(older, text);
+        assert_eq!(from_text(&older).unwrap(), project);
+    }
+
+    #[test]
     fn a_failed_save_leaves_neither_a_half_file_nor_a_trace() {
         let folder = std::env::temp_dir().join(format!("dygn-save-{}", std::process::id()));
         // A folder with the name of the project can't be replaced by a file.
@@ -135,8 +146,8 @@ mod tests {
     fn refuses_newer_files_and_other_files() {
         let newer = to_text(&example_house())
             .unwrap()
-            .replace("\"format\": 3", "\"format\": 4");
-        assert!(matches!(from_text(&newer), Err(FileError::TooNew(4))));
+            .replace("\"format\": 4", "\"format\": 5");
+        assert!(matches!(from_text(&newer), Err(FileError::TooNew(5))));
         assert!(matches!(from_text("{}"), Err(FileError::NotAProject(_))));
         assert!(matches!(
             from_text("not json"),

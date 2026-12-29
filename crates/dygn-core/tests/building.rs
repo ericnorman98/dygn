@@ -7,7 +7,9 @@
 
 use dygn_core::climate::{Climate, Weather};
 use dygn_core::library::example_house;
-use dygn_core::model::{CoolingSource, Exposure, Project, SolarCells, SolarCollector};
+use dygn_core::model::{
+    CoolingSource, Exposure, Obstacle, Overhang, Project, Shade, SolarCells, SolarCollector,
+};
 use dygn_core::results::{Results, calculate};
 use dygn_core::simulate::SimulationError;
 use dygn_core::solar::Orientation;
@@ -213,4 +215,63 @@ fn airing_and_heating_never_work_against_each_other() {
     let results = run(&example_house());
     let zone = &results.simulation.zones[0];
     assert!(zone.iter().all(|h| h.airing_w == 0.0 || h.heating_w == 0.0));
+}
+
+#[test]
+fn a_shade_lets_in_less_sun_than_nothing_and_more_than_a_high_horizon() {
+    let sun = |change: &dyn Fn(&mut Project)| {
+        let mut project = example_house();
+        for window in &mut project.zones[0].windows {
+            window.horizon_deg = 0.0;
+        }
+        change(&mut project);
+        let hours = &run(&project).simulation.zones[0];
+        hours.iter().map(|hour| hour.solar_w).sum::<f64>()
+    };
+    let shaded = |change: &dyn Fn(&mut Shade)| {
+        sun(&|project| {
+            let mut shade = Shade {
+                id: 1,
+                name: String::new(),
+                opening_width_m: 1.2,
+                opening_height_m: 1.4,
+                overhang: None,
+                left: None,
+                right: None,
+                obstacles: Vec::new(),
+            };
+            change(&mut shade);
+            project.shades.push(shade);
+            for window in &mut project.zones[0].windows {
+                window.shade = Some(1);
+            }
+        })
+    };
+    let obstacle = |from_deg, to_deg| Obstacle {
+        name: String::new(),
+        from_deg,
+        to_deg,
+        height_deg: 30.0,
+    };
+    let open = sun(&|_| {});
+    let closed_in = sun(&|project| {
+        for window in &mut project.zones[0].windows {
+            window.horizon_deg = 30.0;
+        }
+    });
+    assert_eq!(shaded(&|_| {}), open);
+    let south = shaded(&|shade| shade.obstacles.push(obstacle(135.0, 225.0)));
+    let north = shaded(&|shade| shade.obstacles.push(obstacle(315.0, 45.0)));
+    assert!(closed_in < south && south < north && north < open);
+
+    let eaves = |depth_m| {
+        shaded(&move |shade| {
+            shade.overhang = Some(Overhang {
+                depth_m,
+                distance_m: 0.3,
+                past_sides_m: 2.0,
+            });
+        })
+    };
+    assert!(eaves(1.5) < eaves(0.5) && eaves(0.5) < open);
 }

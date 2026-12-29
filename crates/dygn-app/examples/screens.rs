@@ -26,8 +26,8 @@ mod screens {
     use dygn_core::model::{
         Activity, AirFrom, Battery, Boost, Boreholes, Category, ChillerRating, CoolingSource,
         EnergyCarrier, Exposure, Fill, FreeCooling, FreeCoolingSource, HeatSource, Humidifier,
-        HumidifierHeat, Material, Measure, Measured, Part, Price, Prices, Project, SolarCells,
-        SolarCollector,
+        HumidifierHeat, Material, Measure, Measured, Obstacle, Overhang, Part, Price, Prices,
+        Project, Shade, SideScreen, SolarCells, SolarCollector,
     };
     use dygn_core::solar::Orientation;
     use gpui_kit::assets::Assets;
@@ -174,6 +174,8 @@ mod screens {
             ("zone-bridges", Page::ZonePart(ZonePart::ThermalBridges, 2)),
             ("zone-ventilation", Page::ZonePart(ZonePart::Ventilation, 2)),
             ("zone-operation", Page::ZonePart(ZonePart::Operation, 2)),
+            ("shade", Page::Item(List::Shades, 1)),
+            ("shade-list", Page::List(List::Shades)),
             ("detail", Page::Item(List::Details, 1)),
             ("detail-point", Page::Item(List::Details, 2)),
             ("detail-list", Page::List(List::Details)),
@@ -319,6 +321,29 @@ mod screens {
             measure(Measured::Window(0), 2.0, 1.2, 2.1),
         ];
         zone.windows[0].sits_in = Some(0);
+        zone.windows[0].shade = Some(1);
+        project.shades.push(Shade {
+            id: 1,
+            name: "Balkong mot gården".to_owned(),
+            opening_width_m: 1.4,
+            opening_height_m: 1.2,
+            overhang: Some(Overhang {
+                depth_m: 1.5,
+                distance_m: 0.3,
+                past_sides_m: 0.8,
+            }),
+            left: Some(SideScreen {
+                depth_m: 1.5,
+                distance_m: 0.8,
+            }),
+            right: None,
+            obstacles: vec![Obstacle {
+                name: "Grannhus".to_owned(),
+                from_deg: 135.0,
+                to_deg: 225.0,
+                height_deg: 25.0,
+            }],
+        });
         project.details.push(library::detail());
         let mut fastener = library::detail();
         fastener.id = 2;

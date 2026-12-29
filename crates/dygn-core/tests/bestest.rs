@@ -12,7 +12,8 @@
 use dygn_core::climate::Climate;
 use dygn_core::library::example_house;
 use dygn_core::model::{
-    Construction, Exposure, Layer, Material, Part, Project, Window, WindowType,
+    Construction, Exposure, Layer, Material, Overhang, Part, Project, Shade, SideScreen, Window,
+    WindowType,
 };
 use dygn_core::results::calculate;
 use dygn_core::solar::Orientation;
@@ -119,6 +120,7 @@ fn room(heavy: bool, windows_deg: [f64; 2]) -> Project {
             },
             height_m: 1.35,
             horizon_deg: 0.0,
+            shade: None,
             sits_in: None,
         })
         .to_vec();
@@ -164,6 +166,45 @@ fn room(heavy: bool, windows_deg: [f64; 2]) -> Project {
     project
 }
 
+/// A roof 1 m deep, 0.5 m above windows of 3 by 2 m, and in some cases a screen as deep at each
+/// side of them.
+///
+/// The sizes are those of the open model from Lawrence Berkeley National Laboratory, which gives each
+/// south window a roof that reaches 0.5 m past its sides. They haven't been checked against the
+/// standard. A roof along the whole wall would lower the cooling by 3 % in case 610 and 6 % in 910.
+fn shaded(mut project: Project, past_sides_m: f64, screen: Option<SideScreen>) -> Project {
+    project.shades = vec![Shade {
+        id: 1,
+        name: String::new(),
+        opening_width_m: 3.0,
+        opening_height_m: 2.0,
+        overhang: Some(Overhang {
+            depth_m: 1.0,
+            distance_m: 0.5,
+            past_sides_m,
+        }),
+        left: screen,
+        right: screen,
+        obstacles: Vec::new(),
+    }];
+    for window in &mut project.zones[0].windows {
+        window.shade = Some(1);
+    }
+    project
+}
+
+fn with_overhang(heavy: bool) -> Project {
+    shaded(room(heavy, [180.0; 2]), 0.5, None)
+}
+
+fn with_overhang_and_screens(heavy: bool) -> Project {
+    let screen = SideScreen {
+        depth_m: 1.0,
+        distance_m: 0.0,
+    };
+    shaded(room(heavy, [90.0, 270.0]), 0.0, Some(screen))
+}
+
 /// Yearly heating and cooling in MWh.
 fn loads(project: &Project) -> (f64, f64) {
     let climate = Climate::from_epw(&weather()).unwrap();
@@ -171,12 +212,29 @@ fn loads(project: &Project) -> (f64, f64) {
     (year.space_heating / 1000.0, year.cooling / 1000.0)
 }
 
-fn assert_within(case: &str, project: &Project, heating: (f64, f64), cooling: (f64, f64)) {
+/// The lowest and the highest.
+type Range = (f64, f64);
+
+fn assert_within(case: &str, project: &Project, heating: Range, cooling: Range) {
     let result = loads(project);
-    let within = |value: f64, (low, high): (f64, f64)| (low..=high).contains(&value);
+    let within = |value: f64, (low, high): Range| (low..=high).contains(&value);
     assert!(
         within(result.0, heating) && within(result.1, cooling),
         "case {case}: heating {:.3} {heating:?}, cooling {:.3} {cooling:?}",
+        result.0,
+        result.1
+    );
+}
+
+/// The cooling misses the range by a known share of its nearest end. The test tells when that
+/// changes, for better or worse. The test of each case has the reason.
+fn assert_outside(case: &str, project: &Project, heating: Range, cooling: Range, share: f64) {
+    let result = loads(project);
+    let nearest = if share < 0.0 { cooling.0 } else { cooling.1 };
+    let missed = result.1 / nearest - 1.0;
+    assert!(
+        (heating.0..=heating.1).contains(&result.0) && (missed - share).abs() < 0.002,
+        "case {case}: heating {:.3} {heating:?}, cooling {:.3} {cooling:?}, {missed:.4} outside",
         result.0,
         result.1
     );
@@ -202,16 +260,12 @@ fn case_620_light_with_east_and_west_windows() {
     );
 }
 
-/// The cooling is 3 % above the range. The engine spreads the sun over every surface, while most
-/// of it lands on the heavy floor in the reference. This test guards the size of the deviation.
+/// The engine spreads the sun over every surface, while most of it lands on the heavy floor in the
+/// reference.
 #[test]
-fn case_900_heavy_with_south_windows_is_close_to_the_range() {
-    assert_within(
-        "900",
-        &room(true, [180.0; 2]),
-        (1.379, 1.814),
-        (2.267, 2.714 * 1.04),
-    );
+fn case_900_heavy_with_south_windows_cools_3_percent_above_the_range() {
+    let project = room(true, [180.0; 2]);
+    assert_outside("900", &project, (1.379, 1.814), (2.267, 2.714), 0.034);
 }
 
 #[test]
@@ -222,4 +276,48 @@ fn case_920_heavy_with_east_and_west_windows() {
         (2.956, 3.607),
         (2.549, 3.128),
     );
+}
+
+/// What the shading alone does to the loads, against the lowest and highest change among the same
+/// programs. That leaves out what each of them differs by already without shading.
+fn assert_change(case: &str, without: &Project, with: &Project, more: Range, less: Range) {
+    let (before, after) = (loads(without), loads(with));
+    let (heating, cooling) = (after.0 - before.0, before.1 - after.1);
+    assert!(
+        (more.0..=more.1).contains(&heating) && (less.0..=less.1).contains(&cooling),
+        "case {case}: {heating:.3} more heating {more:?}, {cooling:.3} less cooling {less:?}"
+    );
+}
+
+/// The engine cools light buildings a little less than most of the programs, also without shading.
+#[test]
+fn case_610_light_with_an_overhang_cools_half_a_percent_below_the_range() {
+    let (without, with) = (room(false, [180.0; 2]), with_overhang(false));
+    assert_change("610", &without, &with, (0.051, 0.165), (1.259, 1.929));
+    assert_outside("610", &with, (4.066, 4.592), (4.117, 4.382), -0.004);
+}
+
+/// For the same reason as case 610.
+#[test]
+fn case_630_light_with_overhangs_and_screens_cools_1_percent_below_the_range() {
+    let without = room(false, [90.0, 270.0]);
+    let with = with_overhang_and_screens(false);
+    assert_change("630", &without, &with, (0.262, 0.553), (1.059, 1.651));
+    assert_outside("630", &with, (4.356, 5.139), (2.573, 3.074), -0.012);
+}
+
+/// For the same reason as case 900, which is as many kilowatt-hours above the middle of its range.
+#[test]
+fn case_910_heavy_with_an_overhang_cools_11_percent_above_the_range() {
+    let (without, with) = (room(true, [180.0; 2]), with_overhang(true));
+    assert_change("910", &without, &with, (0.269, 0.482), (0.893, 1.230));
+    assert_outside("910", &with, (1.648, 2.163), (1.191, 1.490), 0.107);
+}
+
+#[test]
+fn case_930_heavy_with_overhangs_and_screens_to_the_east_and_west() {
+    let without = room(true, [90.0, 270.0]);
+    let with = with_overhang_and_screens(true);
+    assert_change("930", &without, &with, (0.568, 0.978), (0.714, 1.160));
+    assert_within("930", &with, (3.524, 4.384), (1.654, 2.161));
 }

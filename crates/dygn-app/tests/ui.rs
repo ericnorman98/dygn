@@ -9,7 +9,9 @@ use std::time::Duration;
 
 use dygn_app::{List, MainWindow, Page, Session, Status, Target, ZonePart, init, tr};
 use dygn_core::library::Start;
-use dygn_core::model::{ClimateChoice, HeatSource, Measure, Measured};
+use dygn_core::model::{
+    ClimateChoice, HeatSource, Measure, Measured, Obstacle, Overhang, Shade, SideScreen,
+};
 use gpui_kit::base::Root;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
@@ -111,6 +113,32 @@ fn the_example_is_calculated_when_the_program_starts(cx: &mut TestAppContext) {
     assert!(opened.bought_kwh(cx) > 1000.0);
 }
 
+fn everything_that_shades() -> Shade {
+    let screen = Some(SideScreen {
+        depth_m: 0.4,
+        distance_m: 0.1,
+    });
+    Shade {
+        name: "Balkong".to_owned(),
+        opening_width_m: 1.2,
+        opening_height_m: 1.4,
+        overhang: Some(Overhang {
+            depth_m: 1.4,
+            distance_m: 0.2,
+            past_sides_m: 0.6,
+        }),
+        left: screen,
+        right: screen,
+        obstacles: vec![Obstacle {
+            name: "Grannhus".to_owned(),
+            from_deg: 135.0,
+            to_deg: 225.0,
+            height_deg: 30.0,
+        }],
+        ..Shade::default()
+    }
+}
+
 #[gpui_kit::test]
 fn every_page_can_be_drawn(cx: &mut TestAppContext) {
     let opened = open(cx);
@@ -123,6 +151,10 @@ fn every_page_can_be_drawn(cx: &mut TestAppContext) {
                 point.id = 2;
                 point.is_point = true;
                 project.details = vec![line, point];
+                let mut shade = everything_that_shades();
+                shade.id = 1;
+                project.zones[0].windows[0].shade = Some(1);
+                project.shades = vec![shade];
             },
             cx,
         );
@@ -822,9 +854,10 @@ fn what_is_added_or_copied_in_a_list_opens_with_its_name_ready_to_type(cx: &mut 
     let session = opened.view.read_with(cx, |view, _| view.session().clone());
     for list in List::ALL {
         for button in ["add-item", "copy-1"] {
-            if list == List::Details && button == "copy-1" {
-                // The example has no detail, and the one added first gets number 1.
-                assert_eq!(session.read_with(cx, |s, _| s.project().details.len()), 1);
+            if button == "copy-1" {
+                // Of what the example has nothing of, the one added first gets number 1.
+                let items = session.read_with(cx, |s, _| list.items(s.project()));
+                assert!(items.iter().any(|(id, _)| *id == 1), "{list:?}");
             }
             opened.show(Page::List(list), cx);
             opened.act(cx, |window, cx| window.click(button, cx));
@@ -1449,4 +1482,70 @@ fn what_is_only_missing_is_not_called_wrong(cx: &mut TestAppContext) {
     assert!(is_shown(&opened, &tr("status.invalid"), cx));
     opened.fill("hot_water_temperature", "55", cx);
     assert!(is_incomplete(cx));
+}
+
+#[gpui_kit::test]
+fn a_balcony_and_a_neighbour_are_filled_in_and_shade_the_window(cx: &mut TestAppContext) {
+    let opened = open(cx);
+    let session = session_of(&opened, cx);
+    let is_invalid = |cx: &mut TestAppContext| {
+        session.read_with(cx, |session, _| {
+            matches!(session.status, Status::Invalid(_))
+        })
+    };
+    let has = |field: &'static str, cx: &mut TestAppContext| {
+        opened.act(cx, |window, _| window.try_find(field).is_some())
+    };
+    let solar_kwh = |cx: &mut TestAppContext| {
+        session.read_with(cx, |session, _| {
+            let done = session
+                .calculation
+                .as_ref()
+                .expect("a finished calculation");
+            let hours = done.results.simulation.zones[0].iter();
+            hours.map(|hour| hour.solar_w).sum::<f64>() / 1000.0
+        })
+    };
+    let before = solar_kwh(cx);
+
+    let windows = Page::ZonePart(ZonePart::Windows, 1);
+    opened.show(windows, cx);
+    assert!(!has("windows-0-shade", cx), "there is nothing to choose");
+    opened.show(Page::List(List::Shades), cx);
+    opened.act(cx, |window, cx| window.click("add-item", cx));
+    opened.settle(cx);
+    let page = Page::Item(List::Shades, 1);
+    assert_eq!(page_of(&opened, cx), page);
+    assert!(!is_invalid(cx) && !has("opening_width", cx));
+
+    opened.act(cx, |window, cx| window.click("has_overhang", cx));
+    opened.settle(cx);
+    assert!(is_invalid(cx), "nobody has said how deep it is");
+    opened.fill("overhang_depth", "1,4", cx);
+    opened.fill("opening_width", "1,2", cx);
+    opened.fill("opening_height", "1,4", cx);
+    assert!(!is_invalid(cx));
+    opened.act(cx, |window, cx| window.click("obstacles-add", cx));
+    opened.settle(cx);
+    assert!(is_invalid(cx), "nobody has said how high it is");
+    opened.fill("obstacles-0-from_direction", "SO", cx);
+    opened.fill("obstacles-0-to_direction", "225", cx);
+    opened.fill("obstacles-0-obstacle_height", "30", cx);
+    assert!(!is_invalid(cx));
+    assert_eq!(solar_kwh(cx), before, "no window uses it");
+    session.read_with(cx, |session, _| {
+        let shade = &session.project().shades[0];
+        let overhang = shade.overhang.expect("the overhang");
+        assert_eq!((overhang.depth_m, shade.opening_width_m), (1.4, 1.2));
+        let obstacle = &shade.obstacles[0];
+        let sector = (obstacle.from_deg, obstacle.to_deg, obstacle.height_deg);
+        assert_eq!(sector, (135.0, 225.0, 30.0));
+    });
+
+    opened.show(windows, cx);
+    opened.choose_next("windows-0-shade", cx);
+    session.read_with(cx, |session, _| {
+        assert_eq!(session.project().zones[0].windows[0].shade, Some(1));
+    });
+    assert!(solar_kwh(cx) < before);
 }

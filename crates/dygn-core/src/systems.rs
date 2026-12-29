@@ -8,6 +8,7 @@ use crate::model::{
     HeatSource, Plant, Project, SolarCells, SolarCollector,
 };
 use crate::moist_air::{EVAPORATION_J_KG, saturated_kg_kg};
+use crate::shade::Outlook;
 use crate::simulate::{AIR_HEAT_J_KGK, FAN_AIR_C, Simulation, ZoneHour};
 use crate::solar::SunPosition;
 
@@ -397,8 +398,13 @@ fn asked(project: &Project, climate: &Climate, simulation: &Simulation) -> Vec<A
             let sum = |value: fn(&ZoneHour) -> f64| zones.iter().map(|z| value(z)).sum::<f64>();
             let sun = SunPosition::at(climate, hour);
             let radiation = |orientation| {
-                sun.irradiance(weather, orientation, project.site.ground_reflectance, 0.0)
-                    .total_w_m2()
+                sun.irradiance(
+                    weather,
+                    orientation,
+                    project.site.ground_reflectance,
+                    &Outlook::OPEN,
+                )
+                .total_w_m2()
             };
             let from_array = |cells: &SolarCells| {
                 cells.peak_power_w * radiation(cells.orientation) / 1000.0 * cells.performance_ratio

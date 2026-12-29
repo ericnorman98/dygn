@@ -37,6 +37,8 @@ pub struct Project {
     pub site: Site,
     pub constructions: Vec<Construction>,
     pub window_types: Vec<WindowType>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shades: Vec<Shade>,
     pub operating_cases: Vec<OperatingCase>,
     pub air_handling_units: Vec<AirHandlingUnit>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -204,12 +206,85 @@ pub struct Window {
     pub area_m2: f64,
     pub orientation: Orientation,
     pub height_m: f64,
-    /// Height of what stands in front of the window, as an angle.
+    /// Height of what stands in front of the window in every direction, as an angle.
     pub horizon_deg: f64,
+    /// What else shades the window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shade: Option<Id>,
     /// The position among the zone's parts of the one whose area the window is a part of. `None`
     /// when that part has been entered without the window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sits_in: Option<usize>,
+}
+
+/// What shades a window at some hours and not at others. Several windows can share it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Shade {
+    pub id: Id,
+    pub name: String,
+    /// The size of one opening, which a window with an area of several has more of. Only used with
+    /// something that sticks out.
+    pub opening_width_m: f64,
+    pub opening_height_m: f64,
+    pub overhang: Option<Overhang>,
+    /// Left and right are seen from outside.
+    pub left: Option<SideScreen>,
+    pub right: Option<SideScreen>,
+    pub obstacles: Vec<Obstacle>,
+}
+
+/// Eaves, a balcony or the top of a recess.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Overhang {
+    /// How far it sticks out from the glass.
+    pub depth_m: f64,
+    /// From the top of the opening up to it.
+    pub distance_m: f64,
+    /// How far it goes on past the opening on each side.
+    pub past_sides_m: f64,
+}
+
+/// A wall, a screen or the side of a recess. It is as tall as the opening and what is above it.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SideScreen {
+    pub depth_m: f64,
+    /// From the side of the opening.
+    pub distance_m: f64,
+}
+
+/// Something around the building that hides the sun and the sky in some directions.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Obstacle {
+    pub name: String,
+    /// It reaches clockwise from one direction to the other, seen from the window.
+    pub from_deg: f64,
+    pub to_deg: f64,
+    /// How high it reaches, as an angle.
+    pub height_deg: f64,
+}
+
+impl Shade {
+    pub fn sticks_out(&self) -> bool {
+        self.overhang.is_some() || self.left.is_some() || self.right.is_some()
+    }
+}
+
+impl Obstacle {
+    /// Whether it stands in a direction from 0 up to 360.
+    pub fn is_towards(&self, azimuth_deg: f64) -> bool {
+        let is_after = azimuth_deg >= self.from_deg;
+        let is_before = azimuth_deg <= self.to_deg;
+        if self.from_deg <= self.to_deg {
+            is_after && is_before
+        } else {
+            // Past north.
+            is_after || is_before
+        }
+    }
 }
 
 /// A rectangle measured on a drawing. Those of the same thing add up to its area, which then
@@ -813,6 +888,10 @@ impl Project {
 
     pub fn window_type(&self, id: Id) -> Option<&WindowType> {
         self.window_types.iter().find(|w| w.id == id)
+    }
+
+    pub fn shade(&self, id: Id) -> Option<&Shade> {
+        self.shades.iter().find(|s| s.id == id)
     }
 
     pub fn operating_case(&self, id: Id) -> Option<&OperatingCase> {

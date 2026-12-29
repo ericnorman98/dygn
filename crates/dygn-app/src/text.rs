@@ -126,7 +126,9 @@ fn shown_in(field: &str) -> (f64, &'static str) {
         | "circulation_useful"
         | "ventilation_share"
         | "wind_share" => (100.0, "%"),
-        "azimuth" | "tilt" | "horizon" => (1.0, "°"),
+        "azimuth" | "from_direction" | "horizon" | "obstacle_height" | "tilt" | "to_direction" => {
+            (1.0, "°")
+        }
         "activity_met" => (1.0, "met"),
         "lightest_clothing" | "warmest_clothing" => (1.0, "clo"),
         "air_speed" => (1.0, "m/s"),
@@ -156,8 +158,10 @@ fn shown_in(field: &str) -> (f64, &'static str) {
         | "warmest_source" => (1.0, "°C"),
         "area" | "floor_area" | "net_area" => (1.0, "m²"),
         "air_volume" => (1.0, "m³"),
-        "borehole_depth" | "borehole_spacing" | "height" | "height_m" | "length" | "perimeter"
-        | "width_m" => (1.0, "m"),
+        "borehole_depth" | "borehole_spacing" | "height" | "height_m" | "left_depth"
+        | "left_distance" | "length" | "opening_height" | "opening_width" | "overhang_depth"
+        | "overhang_distance" | "overhang_past" | "perimeter" | "right_depth"
+        | "right_distance" | "width_m" => (1.0, "m"),
         "borehole_resistance" => (1.0, "mK/W"),
         "block_height" | "depth" | "from_bottom" | "from_front" | "from_left" | "thickness"
         | "width" => (1000.0, "mm"),
@@ -235,6 +239,7 @@ pub fn problem(problem: &Problem) -> SharedString {
         Problem::DuplicateId => t!("problem.duplicate_id"),
         Problem::ReversedBoost => t!("problem.reversed_boost"),
         Problem::WindowNotOutdoors => t!("problem.window_not_outdoors"),
+        Problem::ObstacleWithoutWidth => t!("problem.obstacle_without_width"),
         Problem::ToItself => t!("problem.to_itself"),
         Problem::HeatsAboveAiring => t!("problem.heats_above_airing"),
         Problem::HeatsAboveCooling => t!("problem.heats_above_cooling"),
@@ -286,6 +291,7 @@ pub fn place(project: &Project, place: Place) -> SharedString {
         Place::Plant => tr("nav.plant"),
         Place::Construction(id) => named(project.construction(id).map(|c| c.name.as_str())),
         Place::WindowType(id) => named(project.window_type(id).map(|w| w.name.as_str())),
+        Place::Shade(id) => named(project.shade(id).map(|s| s.name.as_str())),
         Place::Detail(id) => named(project.detail(id).map(|d| d.name.as_str())),
         Place::OperatingCase(id) => named(project.operating_case(id).map(|c| c.name.as_str())),
         Place::AirHandlingUnit(id) => named(project.air_handling_unit(id).map(|a| a.name.as_str())),
@@ -367,6 +373,13 @@ pub fn doubt(project: &Project, doubt: &Doubt) -> (Place, SharedString) {
             Place::Zone(*zone),
             t!(
                 "doubt.window_faces_elsewhere",
+                window = name_in(project, *zone, |z| Some(&z.windows.get(*window)?.name))
+            ),
+        ),
+        Doubt::ShadeForLargerWindow { zone, window } => (
+            Place::Zone(*zone),
+            t!(
+                "doubt.shade_for_larger_window",
                 window = name_in(project, *zone, |z| Some(&z.windows.get(*window)?.name))
             ),
         ),

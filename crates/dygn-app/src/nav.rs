@@ -13,6 +13,7 @@ use crate::text::tr;
 pub enum List {
     Constructions,
     WindowTypes,
+    Shades,
     Details,
     OperatingCases,
     AirHandlingUnits,
@@ -110,6 +111,10 @@ impl Target {
                 let field = format!("windows-{window}-azimuth");
                 Self::field(part(ZonePart::Windows), field)
             }
+            Doubt::ShadeForLargerWindow { window, .. } => {
+                let field = format!("windows-{window}-shade");
+                Self::field(part(ZonePart::Windows), field)
+            }
             Doubt::EmptyBridge { bridge, .. } => {
                 let field = format!("thermal_bridges-{bridge}-length");
                 Self::field(part(ZonePart::ThermalBridges), field)
@@ -194,18 +199,20 @@ impl ZonePart {
 }
 
 impl List {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Zones,
         Self::Constructions,
         Self::WindowTypes,
+        Self::Shades,
         Self::Details,
         Self::OperatingCases,
         Self::AirHandlingUnits,
     ];
     /// What the zones refer to. The same things can be used in several places.
-    const LIBRARY: [Self; 5] = [
+    const LIBRARY: [Self; 6] = [
         Self::Constructions,
         Self::WindowTypes,
+        Self::Shades,
         Self::Details,
         Self::OperatingCases,
         Self::AirHandlingUnits,
@@ -215,6 +222,7 @@ impl List {
         match self {
             Self::Constructions => "constructions",
             Self::WindowTypes => "window_types",
+            Self::Shades => "shades",
             Self::Details => "details",
             Self::OperatingCases => "operating_cases",
             Self::AirHandlingUnits => "air_handling",
@@ -233,6 +241,7 @@ impl List {
         match self {
             Self::Constructions => pairs(project.constructions.iter().map(|x| (x.id, &x.name))),
             Self::WindowTypes => pairs(project.window_types.iter().map(|x| (x.id, &x.name))),
+            Self::Shades => pairs(project.shades.iter().map(|x| (x.id, &x.name))),
             Self::Details => pairs(project.details.iter().map(|x| (x.id, &x.name))),
             Self::OperatingCases => pairs(project.operating_cases.iter().map(|x| (x.id, &x.name))),
             Self::AirHandlingUnits => {
@@ -299,6 +308,7 @@ impl Page {
             Place::Plant => Self::Plant,
             Place::Construction(id) => Self::Item(List::Constructions, id),
             Place::WindowType(id) => Self::Item(List::WindowTypes, id),
+            Place::Shade(id) => Self::Item(List::Shades, id),
             Place::Detail(id) => Self::Item(List::Details, id),
             Place::OperatingCase(id) => Self::Item(List::OperatingCases, id),
             Place::AirHandlingUnit(id) => Self::Item(List::AirHandlingUnits, id),
@@ -561,8 +571,10 @@ mod tests {
             ("Markreflektion", field(Page::Project, "ground_reflectance")),
             ("köldbrygga", Some(part(ZonePart::ThermalBridges).into())),
             ("köldbryggor", Some(part(ZonePart::ThermalBridges).into())),
+            ("skuggning", Some(Page::List(List::Shades).into())),
+            ("taksprång", Some(Page::List(List::Shades).into())),
             (
-                "skuggning",
+                "horisont",
                 field(part(ZonePart::Windows), "windows-0-horizon"),
             ),
             (
@@ -589,6 +601,8 @@ mod tests {
         for query in [
             "golvvärme",
             "solavskärmning",
+            "balkong",
+            "grannhus",
             "u-värde",
             "luftläckning",
             "ppd",

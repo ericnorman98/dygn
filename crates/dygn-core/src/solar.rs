@@ -5,6 +5,7 @@ use std::f64::consts::PI;
 use serde::{Deserialize, Serialize};
 
 use crate::climate::{Climate, Weather};
+use crate::shade::Outlook;
 
 const SOLAR_CONSTANT_W_M2: f64 = 1361.0;
 /// Below this height the direct beam is weak and its angle badly known.
@@ -85,14 +86,13 @@ impl SunPosition {
             + self.altitude_rad.cos() * tilt.sin() * (self.azimuth_rad - azimuth).cos()
     }
 
-    /// Radiation on a surface with the Hay-Davies sky. `horizon_deg` is the height of what stands
-    /// in front of the surface: it hides the sun below it and that part of the sky.
+    /// Radiation on a surface with the Hay-Davies sky, as a mean over the surface.
     pub fn irradiance(
         &self,
         weather: &Weather,
         surface: Orientation,
         ground_reflectance: f64,
-        horizon_deg: f64,
+        outlook: &Outlook,
     ) -> Irradiance {
         let global = weather.global_horizontal_w_m2.max(0.0);
         let sin_altitude = self.altitude_rad.sin();
@@ -102,7 +102,7 @@ impl SunPosition {
             0.0
         };
         let diffuse_horizontal = (global - beam_normal * sin_altitude).max(0.0);
-        let sunlit = self.altitude_rad.to_degrees() > horizon_deg;
+        let sunlit_share = outlook.sunlit_share(self, surface);
         let cos_incidence = if self.is_up() {
             self.cos_incidence(surface).max(0.0)
         } else {
@@ -110,24 +110,21 @@ impl SunPosition {
         };
 
         let around_sun_share = beam_normal / self.extraterrestrial_normal_w_m2;
-        let around_sun = if self.is_up() && sunlit {
+        let around_sun = if self.is_up() {
             diffuse_horizontal * around_sun_share * cos_incidence / sin_altitude.max(0.05)
+                * sunlit_share
         } else {
             0.0
         };
         let cos_tilt = surface.tilt_deg.to_radians().cos();
-        let hidden_sky = horizon_deg.max(0.0).to_radians().sin();
         let sky = diffuse_horizontal
             * (1.0 - around_sun_share)
             * f64::midpoint(1.0, cos_tilt)
-            * (1.0 - hidden_sky);
-        let ground = global * ground_reflectance * f64::midpoint(1.0, -cos_tilt);
+            * outlook.sky_share;
+        let ground =
+            global * ground_reflectance * f64::midpoint(1.0, -cos_tilt) * outlook.ground_share;
         Irradiance {
-            beam_w_m2: if sunlit {
-                beam_normal * cos_incidence
-            } else {
-                0.0
-            },
+            beam_w_m2: beam_normal * cos_incidence * sunlit_share,
             diffuse_w_m2: around_sun + sky + ground,
             cos_incidence,
         }
@@ -201,7 +198,7 @@ mod tests {
         let sun = SunPosition::at(&climate(57.0), MIDSUMMER_NOON);
         for (global, direct) in [(800.0, 700.0), (300.0, 0.0)] {
             let total = sun
-                .irradiance(&weather(global, direct), FLAT, 0.2, 0.0)
+                .irradiance(&weather(global, direct), FLAT, 0.2, &Outlook::OPEN)
                 .total_w_m2();
             assert!((total - global).abs() < 1e-6, "{total}");
         }
@@ -211,16 +208,19 @@ mod tests {
     fn a_north_wall_gets_no_beam_at_noon_and_a_south_wall_does() {
         let sun = SunPosition::at(&climate(57.0), MIDWINTER_NOON);
         let clear = weather(120.0, 500.0);
-        assert_eq!(sun.irradiance(&clear, NORTH, 0.2, 0.0).beam_w_m2, 0.0);
-        assert!(sun.irradiance(&clear, SOUTH, 0.2, 0.0).beam_w_m2 > 450.0);
+        assert_eq!(
+            sun.irradiance(&clear, NORTH, 0.2, &Outlook::OPEN).beam_w_m2,
+            0.0
+        );
+        assert!(sun.irradiance(&clear, SOUTH, 0.2, &Outlook::OPEN).beam_w_m2 > 450.0);
     }
 
     #[test]
     fn a_high_horizon_hides_the_low_sun_and_part_of_the_sky() {
         let sun = SunPosition::at(&climate(57.0), MIDWINTER_NOON);
         let clear = weather(120.0, 500.0);
-        let open = sun.irradiance(&clear, SOUTH, 0.2, 0.0);
-        let hidden = sun.irradiance(&clear, SOUTH, 0.2, 20.0);
+        let open = sun.irradiance(&clear, SOUTH, 0.2, &Outlook::OPEN);
+        let hidden = sun.irradiance(&clear, SOUTH, 0.2, &Outlook::new(SOUTH, 20.0, None));
         assert_eq!(hidden.beam_w_m2, 0.0);
         assert!(hidden.diffuse_w_m2 < open.diffuse_w_m2);
     }
@@ -229,7 +229,7 @@ mod tests {
     fn a_beam_stronger_than_the_global_radiation_is_not_believed() {
         let sun = SunPosition::at(&climate(57.0), MIDWINTER_NOON);
         let total = sun
-            .irradiance(&weather(50.0, 900.0), FLAT, 0.0, 0.0)
+            .irradiance(&weather(50.0, 900.0), FLAT, 0.0, &Outlook::OPEN)
             .total_w_m2();
         assert!((total - 50.0).abs() < 1e-6);
     }

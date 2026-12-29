@@ -25,7 +25,8 @@ av innan du har sparat får du frågan om du vill öppna en kopia av arbetet nä
    och dimensionerande vinterutetemperatur. Dygn väljer närmaste klimatort för väderdata, och du
    kan byta den.
 2. Ange material och skikttjocklekar under **Byggdelar**. Under **Fönstertyper** anger du
-   U-värde, g-värde, glasandel och eventuella solskydd.
+   U-värde, g-värde, glasandel och eventuella solskydd. Under **Skuggning** beskriver du taksprång,
+   balkonger, sidoskärmar och grannhus, och väljer sedan skuggningen för fönstren i zonen.
 3. Rita detaljer under **Köldbryggsdetaljer** om du vill beräkna deras Ψ- eller χ-värden. Annars skriver du
    in värdena i zonen.
 4. Ange börvärden, andel av fullt luftflöde, internlaster och fukttillskott under **Driftfall**. Där
@@ -56,7 +57,10 @@ visar dygnsmedelvärden. Välj en månad för att se timvärden för en zon. Und
 - Värmelagring i väggar, bjälklag och mark samt luftläckning till följd av vind och
   temperaturskillnader. Värme leds genom väggar och bjälklag mellan zonerna.
 - Köldbryggor med angivna värden eller beräknade i två eller tre dimensioner enligt SS-EN ISO 10211.
-- Solinstrålning genom fönster med hänsyn till solskydd och skymmande hinder.
+- Solinstrålning genom fönster med hänsyn till riktning, lutning, markreflektion och solskydd.
+- Skuggning av fönster från taksprång, balkonger, nischer, sidoskärmar och hinder i olika riktningar.
+  Den solbelysta delen av fönstret räknas ut för varje timme, liksom hur mycket av himlen och marken
+  som skyms.
 - Ventilation med värmeåtervinning, återluft, värme- och kylbatterier, flöde som följer
   rumstemperaturen, valda luftvägar mellan zoner samt vädring genom fönster.
 - Luftfuktighet, kondens i kylan och befuktning.
@@ -80,6 +84,8 @@ visar dygnsmedelvärden. Välj en månad för att se timvärden för en zon. Und
 - Batteriet laddas bara med solel. Det köper inte el när den är billig.
 - Solvärmelasten gäller hela zonen. För Miljöbyggnad behöver varje bedömt rum vara en egen zon.
 - Solvärmen som träffar rummets ytor fördelas jämnt över dem.
+- Skuggningen gäller fönster. Väggar, solceller och solfångare räknas som oskuggade. Ljus som
+  reflekteras från det som skuggar räknas inte med, och en sidoskärm antas vara lika hög som väggen.
 - Mark räknas som platta på mark. En källarvägg mot jord räknas därför inte rätt.
 - En luftvärmepump har ingen lägsta arbetstemperatur, och solfångarens tank har inga värmeförluster.
 - Reglerförluster i värmesystemet ingår inte.
@@ -131,17 +137,26 @@ behöver bedömas separat.
 
 ## Testresultat enligt ASHRAE 140-2020
 
-Jämförelsen omfattar fyra testfall för ett rum i Denver. Tabellen visar årsbehov i MWh.
+Jämförelsen omfattar åtta testfall för ett rum i Denver. Tabellen visar årsbehov i MWh.
 Referensintervallen går från lägsta till högsta resultat för standardens sex referensprogram.
 
 | Fall och fönsterplacering | Värme | Referensintervall | Kyla | Referensintervall |
 | --- | ---: | ---: | ---: | ---: |
 | 600, lätt stomme, söder | 4,04 | 3,99–4,50 | 5,65 | 5,43–6,16 |
+| 610, som 600 med utsprång ovanför | 4,13 | 4,07–4,59 | **4,10** | 4,12–4,38 |
 | 620, lätt stomme, öster och väster | 4,27 | 4,09–4,72 | 3,93 | 3,84–4,40 |
+| 630, som 620 med utsprång och sidoskärmar | 4,77 | 4,36–5,14 | **2,54** | 2,57–3,07 |
 | 900, tung stomme, söder | 1,75 | 1,38–1,81 | **2,81** | 2,27–2,71 |
+| 910, som 900 med utsprång ovanför | 2,03 | 1,65–2,16 | **1,65** | 1,19–1,49 |
 | 920, tung stomme, öster och väster | 3,36 | 2,96–3,61 | 2,93 | 2,55–3,13 |
+| 930, som 920 med utsprång och sidoskärmar | 4,20 | 3,52–4,38 | 1,89 | 1,65–2,16 |
 
-I fall 900 ligger kylbehovet cirka 3 % över referensintervallet. Övriga värden ligger inom sina intervall.
+Kylbehovet ligger utanför referensintervallet i fyra fall: cirka 3 % över i fall 900, 11 % över i fall 910,
+0,4 % under i fall 610 och 1 % under i fall 630. Övriga värden ligger inom sina intervall. Hur mycket
+skuggningen ändrar värme- och kylbehovet ligger inom referensprogrammens spridning i alla fyra fallen med
+skuggning. I fall 610 och 910 antas utsprånget nå 0,5 m förbi varje fönster, som i den öppna modellen från
+[Lawrence Berkeley National Laboratory](https://simulationresearch.lbl.gov/modelica/releases/v8.1.1/help/Buildings_ThermalZones_Detailed_Validation_BESTEST_Cases6xx.html).
+Måttet har inte kontrollerats mot standarden, och ett längre utsprång sänker kylbehovet.
 Övriga fall i standarden har inte testats. Jämför resultaten med ett känt projekt innan du använder
 dem i projekteringen.
 
