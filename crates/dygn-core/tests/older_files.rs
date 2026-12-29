@@ -5,7 +5,7 @@
     reason = "a failing helper points at the test that called it"
 )]
 
-use dygn_core::climate::Climate;
+use dygn_core::climate::{Climate, Weather};
 use dygn_core::compliance::check;
 use dygn_core::file::{from_text, to_text};
 use dygn_core::model::EnergyCarrier;
@@ -14,6 +14,40 @@ use dygn_core::results::calculate;
 /// Written by Dygn 0.2.0, with every kind of installation it had.
 const FORMAT_2: &str = include_str!("projects/format-2.dygn");
 
+/// Weather of its own, as the climate library changes when it is improved. A cold winter and a warm
+/// summer, where every other day is clear.
+fn weather() -> Climate {
+    let wave = |part: f64| (std::f64::consts::TAU * part).cos();
+    let hour = |index: usize| {
+        let (day, time) = ((index / 24) as f64, (index % 24) as f64);
+        let winter = wave((day - 20.0) / 365.0);
+        let noon = wave((time - 12.0) / 24.0);
+        let light = (noon * (0.6 - 0.4 * winter) - 0.1 * winter).max(0.0);
+        let is_clear = index / 24 % 2 == 0;
+        Weather {
+            temperature_c: 8.0 - 11.0 * winter + 3.0 * noon,
+            wind_speed_m_s: 4.0 + 2.0 * wave(day / 7.0),
+            wind_direction_deg: (day * 37.0) % 360.0,
+            global_horizontal_w_m2: if is_clear {
+                800.0 * light
+            } else {
+                250.0 * light
+            },
+            direct_normal_w_m2: if is_clear && light > 0.0 { 700.0 } else { 0.0 },
+            relative_humidity: None,
+        }
+    };
+    Climate {
+        name: "Prov".to_owned(),
+        source: String::new(),
+        latitude_deg: 57.7,
+        longitude_deg: 12.0,
+        utc_offset_h: 1.0,
+        actual_year: None,
+        hours: (0..8760).map(hour).collect(),
+    }
+}
+
 fn close(value: f64, expected: f64) -> bool {
     (value / expected - 1.0).abs() < 1e-6
 }
@@ -21,14 +55,15 @@ fn close(value: f64, expected: f64) -> bool {
 #[test]
 fn a_project_from_0_2_0_gives_the_same_figures() {
     let project = from_text(FORMAT_2).unwrap();
-    let climate = Climate::from_library("goteborg").unwrap();
+    let climate = weather();
     let results = calculate(&project, &climate).unwrap();
     let electricity = results.bought.carrier(EnergyCarrier::Electricity);
-    assert!(close(electricity, 1590.4819938497362), "{electricity}");
+    // What version 0.2.0 itself gives with this weather.
+    assert!(close(electricity, 1791.2313266017782), "{electricity}");
 
     let rules = check(&project, &climate, project.level).unwrap();
     let energy = rules.energy_performance.unwrap().value;
-    assert!(close(energy, 16.38080381032778), "{energy}");
+    assert!(close(energy, 18.484051569306292), "{energy}");
     let mean_u = rules.mean_u.value;
     assert!(close(mean_u, 0.22239977025637137), "{mean_u}");
     let power = rules.electric_power.value;

@@ -38,6 +38,7 @@ pub enum Observation {
     Temperature = 1,
     WindDirection = 3,
     WindSpeed = 4,
+    GlobalRadiation = 11,
     DewPoint = 39,
 }
 

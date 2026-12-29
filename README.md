@@ -151,9 +151,10 @@ av komforten. Kravkontrollen godtar en klimatfil för en plats i Sverige, men in
 
 **Redigera → Hämta väder för ett verkligt år** hämtar SMHI:s öppna data för kommunen och sparar dem som en
 klimatfil. Då kan du jämföra beräkningen med uppmätt energianvändning. Åren börjar 2020, eftersom
-solstrålningen i STRÅNG avviker mer från SMHI:s mätningar tidigare år. De dagar då
-solstrålning saknas får medelvärdet av dagarna intill, och rapporten visar hur många de är. Dygn använder nätet bara när du hämtar
-ett år.
+solstrålningen i STRÅNG avviker mer från SMHI:s mätningar tidigare år. Till skillnad från typåren rättas
+den inte mot solstationerna. Under 2020–2025 avviker årets solstrålning oftast med mindre än 5 % från den
+uppmätta, men i Kiruna är den upp till 12 % för låg. De dagar då solstrålning saknas får medelvärdet av
+dagarna intill, och rapporten visar hur många de är. Dygn använder nätet bara när du hämtar ett år.
 
 ### Typår
 
@@ -168,8 +169,12 @@ För de timmar och orter som saknar mätning beräknas temperaturen från statio
 till höjden över havet. När en station i taget döljs och beräknas på samma sätt avviker årets
 gradtimmar för uppvärmning med högst 2,4 % och medeltemperaturen med högst 0,35 °C.
 
-Jämfört med uppmätt solstrålning under perioden ligger STRÅNG 8,5 % lägre i Kiruna, 4,2 % lägre i Umeå,
-3,8 % lägre i Östersund och 2,2 % lägre i Borlänge. I Växjö och Lund är avvikelsen under 1 %.
+STRÅNG avviker olika mycket från SMHI:s mätningar olika år, till exempel 18 % för lågt i Lund 2010 och 23 %
+för högt 2017. Därför rättas varje månad mot de 14 solstationer som mäter i låglandet, innan den
+representativa månaden väljs. Närmare stationer väger tyngre. Klara timmar ändras inte, utan det är
+molnigheten som justeras. När en station i taget döljs och rättas med de andra minskar felet för ett
+enskilt år från typiskt 6,7 % till 4,3 %. På de 14 orter som har en solstation inom 50 km avviker
+typårets solstrålning med i medeltal 1,5 % från den uppmätta, och som mest med 4 % i Malmö.
 
 ### Dimensionerande vinterutetemperatur
 

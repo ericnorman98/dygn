@@ -7,6 +7,7 @@
 
 mod design;
 mod places;
+mod sun;
 mod temperature;
 mod typical_year;
 
@@ -20,6 +21,7 @@ use dygn_smhi::humidity::Vapour;
 use dygn_smhi::{Client, Observation, Radiation, Series};
 
 use places::{PLACES, Place, Position, STATIONS, Station, Temperature};
+use sun::SunStations;
 use temperature::{Region, hourly_neighbours};
 use typical_year::{Record, add_humidity, build};
 
@@ -94,7 +96,7 @@ fn on_the_map(place: &Place) -> dygn_smhi::Position {
     }
 }
 
-fn fetch(client: &Client, place: &Place, temperature: Series) -> Result<Record> {
+fn fetch(client: &Client, sun: &SunStations, place: &Place, temperature: Series) -> Result<Record> {
     let position = on_the_map(place);
     let radiation = |kind: Radiation| -> Result<Series> {
         let mut all = Series::new();
@@ -103,24 +105,33 @@ fn fetch(client: &Client, place: &Place, temperature: Series) -> Result<Record> 
         }
         Ok(all)
     };
+    let mut global_horizontal = radiation(Radiation::GlobalHorizontal)?;
+    let mut direct_normal = radiation(Radiation::DirectNormal)?;
+    sun::correct(
+        &mut global_horizontal,
+        &mut direct_normal,
+        &(first_year(place)..=LAST_YEAR),
+        |month| sun.share(position, month),
+    )?;
     Ok(Record {
         temperature,
         wind_speed: client.observations(place.station, Observation::WindSpeed)?,
         wind_direction: client.observations(place.station, Observation::WindDirection)?,
-        global_horizontal: radiation(Radiation::GlobalHorizontal)?,
-        direct_normal: radiation(Radiation::DirectNormal)?,
+        global_horizontal,
+        direct_normal,
     })
 }
 
 fn write_place(
     client: &Client,
     region: Option<&Region>,
+    sun: &SunStations,
     vapour: &Vapour,
     place: &Place,
     directory: &Path,
 ) -> Result<String> {
     let (temperature, origin) = temperature(client, region, place)?;
-    let record = fetch(client, place, temperature)?;
+    let record = fetch(client, sun, place, temperature)?;
     let mut year = build(&record, first_year(place)..=LAST_YEAR)?;
     let first_year = year.first_year;
 
@@ -135,7 +146,7 @@ fn write_place(
     let climate = Climate {
         name: place.name.to_owned(),
         source: format!(
-            "{origin} och STRÅNG {first_year}–{LAST_YEAR}, bearbetat till ett typår. Luftfuktighet från {}",
+            "{origin}. Solstrålning från STRÅNG, rättad mot SMHI:s solstationer. Typåret är valt ur {first_year}–{LAST_YEAR}. Luftfuktighet från {}",
             humidity_stations.join(", ")
         ),
         latitude_deg: place.latitude_deg,
@@ -169,6 +180,7 @@ fn write_places(client: &Client, places: &[&Place], directory: &Path) -> Result<
     } else {
         Some(Region::fetch(client)?)
     };
+    let sun = SunStations::fetch(client, &(FIRST_YEAR..=LAST_YEAR))?;
     let vapour = Vapour::new(client)?;
     let mut failures = 0;
     for group in places.chunks(PLACES_AT_A_TIME) {
@@ -176,7 +188,9 @@ fn write_places(client: &Client, places: &[&Place], directory: &Path) -> Result<
             let running: Vec<_> = group
                 .iter()
                 .map(|place| {
-                    scope.spawn(|| write_place(client, region.as_ref(), &vapour, place, directory))
+                    scope.spawn(|| {
+                        write_place(client, region.as_ref(), &sun, &vapour, place, directory)
+                    })
                 })
                 .collect();
             running
@@ -208,6 +222,12 @@ fn check(client: &Client) -> Result<()> {
         println!(
             "{:<13} mean {:+.2} K  heating degree hours {:+.1} %",
             miss.station, miss.mean_k, miss.degree_hours_percent
+        );
+    }
+    for miss in SunStations::fetch(client, &(FIRST_YEAR..=LAST_YEAR))?.check() {
+        println!(
+            "{:<15} sun of a year, STRÅNG {:4.1} %  corrected {:4.1} %",
+            miss.station, miss.model, miss.corrected
         );
     }
     Ok(())
