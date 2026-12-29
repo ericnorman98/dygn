@@ -232,13 +232,9 @@ fn a_shade_lets_in_less_sun_than_nothing_and_more_than_a_high_horizon() {
         sun(&|project| {
             let mut shade = Shade {
                 id: 1,
-                name: String::new(),
                 opening_width_m: 1.2,
                 opening_height_m: 1.4,
-                overhang: None,
-                left: None,
-                right: None,
-                obstacles: Vec::new(),
+                ..Shade::default()
             };
             change(&mut shade);
             project.shades.push(shade);

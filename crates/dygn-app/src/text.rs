@@ -376,6 +376,7 @@ pub fn doubt(project: &Project, doubt: &Doubt) -> (Place, SharedString) {
                 window = name_in(project, *zone, |z| Some(&z.windows.get(*window)?.name))
             ),
         ),
+        Doubt::EmptyShade { shade } => (Place::Shade(*shade), t!("doubt.empty_shade")),
         Doubt::ShadeForLargerWindow { zone, window } => (
             Place::Zone(*zone),
             t!(
@@ -632,6 +633,20 @@ mod tests {
         project.constructions[0].layers[1].thickness_m = 30.0;
         project.air_handling_units[0].heat_recovery = Some(1.2);
         project.operating_cases[0].heat_to_c = 90.0;
+        let shade = dygn_core::model::Shade {
+            left: Some(dygn_core::model::SideScreen {
+                depth_m: 0.5,
+                distance_m: -1.0,
+            }),
+            obstacles: vec![dygn_core::model::Obstacle {
+                name: "Grannhus".to_owned(),
+                to_deg: 90.0,
+                height_deg: 95.0,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        project.shades = vec![shade];
         let texts: Vec<String> = validate(&project)
             .iter()
             .map(|finding| super::finding(finding).to_string())
@@ -640,6 +655,8 @@ mod tests {
             "Fönster och dörrar, rad 1: Yta saknas.",
             "”Tjocklek” ska vara större än 0 och högst 20\u{a0}000 mm.",
             "”Temperaturverkningsgrad” ska vara mellan 0 och 100 %.",
+            "”Från öppningen till vänstra skärmen” ska vara mellan 0 och 1\u{a0}000 m.",
+            "Grannhus: ”Höjd som vinkel” ska vara större än 0 och högst 89 °.",
             "”Börvärde för värme” ska vara mellan \u{2212}30 och 40 °C.",
         ] {
             assert!(

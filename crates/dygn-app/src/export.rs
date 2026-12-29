@@ -13,6 +13,7 @@ use dygn_core::resolve::with_areas;
 use dygn_core::results::{Balance, MONTH_DAYS};
 use dygn_core::simulate::ZoneHour;
 use dygn_core::solar::Orientation;
+use dygn_core::validate::Place;
 use rust_i18n::t;
 
 use crate::charts::axis;
@@ -817,6 +818,10 @@ fn window_types(project: &Project) -> String {
     sub_heading("report.windows") + &table(&header, rows)
 }
 
+fn shade_name(project: &Project, shade: &Shade) -> String {
+    text::place(project, Place::Shade(shade.id)).into()
+}
+
 /// What shades the windows besides their horizon, or nothing when none of it is in use.
 fn shades(project: &Project) -> String {
     let used = || {
@@ -837,7 +842,7 @@ fn shades(project: &Project) -> String {
         });
         let (width_m, height_m) = (shade.opening_width_m, shade.opening_height_m);
         vec![
-            shade.name.clone(),
+            shade_name(project, shade),
             format!("{} × {}", exact(width_m), exact(height_m)),
             overhang.unwrap_or_else(|| "–".to_owned()),
             screen(shade.left),
@@ -847,7 +852,7 @@ fn shades(project: &Project) -> String {
     let obstacles = used().flat_map(|shade| {
         shade.obstacles.iter().map(|obstacle| {
             vec![
-                shade.name.clone(),
+                shade_name(project, shade),
                 obstacle.name.clone(),
                 azimuth(obstacle.from_deg),
                 azimuth(obstacle.to_deg),
@@ -1123,8 +1128,12 @@ fn window_direction(project: &Project, window: &Window) -> String {
         let angle = exact(window.horizon_deg);
         surface = t!("report.horizon", surface = surface, angle = angle).into_owned();
     }
-    match window.shade.and_then(|id| project.shade(id)) {
-        Some(shade) => t!("report.shaded_by", surface = surface, shade = shade.name).into_owned(),
+    let shade = window.shade.and_then(|id| project.shade(id));
+    match shade.filter(|shade| !shade.is_empty()) {
+        Some(shade) => {
+            let shade = shade_name(project, shade);
+            t!("report.shaded_by", surface = surface, shade = shade).into_owned()
+        }
         None => surface,
     }
 }
@@ -2229,10 +2238,17 @@ mod tests {
         ] {
             assert!(html.contains(text), "{text}");
         }
+        project.shades[0].name = " ".to_owned();
+        assert!(envelope(&project).contains("skuggas av Utan namn</td>"));
+        assert!(inputs(&project).contains("<td>Utan namn</td><td>1,5 × 1,3</td>"));
         // The size of the opening isn't used then.
         let shade = &mut project.shades[0];
         (shade.overhang, shade.left, shade.right) = (None, None, None);
         assert!(!inputs(&project).contains("1,5 × 1,3"));
+        // Nor does something empty shade anything.
+        project.shades[0].obstacles.clear();
+        assert!(!envelope(&project).contains("skuggas av"));
+        project.shades = with_everything().shades;
         for zone in &mut project.zones {
             zone.windows[0].shade = None;
         }

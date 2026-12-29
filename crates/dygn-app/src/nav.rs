@@ -514,6 +514,7 @@ pub fn tree(project: &Project, open: &[List]) -> (Vec<TreeItem>, Vec<(SharedStri
 #[cfg(test)]
 mod tests {
     use dygn_core::library::example_house;
+    use dygn_core::model::{Obstacle, Overhang, Shade};
     use dygn_core::validate::validate;
 
     use super::*;
@@ -560,6 +561,47 @@ mod tests {
     }
 
     #[test]
+    fn a_fault_or_doubt_about_a_shade_leads_to_it() {
+        let mut project = example_house();
+        project.shades.push(Shade {
+            id: 3,
+            opening_width_m: 1.0,
+            opening_height_m: 1.0,
+            overhang: Some(Overhang::default()),
+            obstacles: vec![
+                Obstacle {
+                    height_deg: 10.0,
+                    ..Obstacle::default()
+                },
+                Obstacle {
+                    to_deg: 90.0,
+                    ..Obstacle::default()
+                },
+            ],
+            ..Shade::default()
+        });
+        let page = Page::Item(List::Shades, 3);
+        let found: Vec<_> = validate(&project).iter().map(Target::of).collect();
+        assert_eq!(
+            found,
+            [
+                Target::field(page, "overhang_depth"),
+                Target::row(page, "obstacles", 0),
+                Target::field(page, "obstacles-1-obstacle_height"),
+            ]
+        );
+        let lead = |doubt: Doubt| {
+            let (place, _) = crate::text::doubt(&project, &doubt);
+            Target::of_doubt(&doubt, place)
+        };
+        assert_eq!(lead(Doubt::EmptyShade { shade: 3 }), page.into());
+        assert_eq!(
+            lead(Doubt::ShadeForLargerWindow { zone: 1, window: 2 }),
+            Target::field(Page::ZonePart(ZonePart::Windows, 1), "windows-2-shade")
+        );
+    }
+
+    #[test]
     fn what_engineers_call_things_leads_to_them() {
         let project = example_house();
         let finds = finds(&project, Page::Balance);
@@ -573,6 +615,8 @@ mod tests {
             ("köldbryggor", Some(part(ZonePart::ThermalBridges).into())),
             ("skuggning", Some(Page::List(List::Shades).into())),
             ("taksprång", Some(Page::List(List::Shades).into())),
+            ("grannhus", Some(Page::List(List::Shades).into())),
+            ("träd", Some(Page::List(List::Shades).into())),
             (
                 "horisont",
                 field(part(ZonePart::Windows), "windows-0-horizon"),
@@ -601,8 +645,6 @@ mod tests {
         for query in [
             "golvvärme",
             "solavskärmning",
-            "balkong",
-            "grannhus",
             "u-värde",
             "luftläckning",
             "ppd",

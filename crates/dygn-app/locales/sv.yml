@@ -129,7 +129,7 @@ topic_words:
   comfort: missnöjda inneklimat clo met termisk
   airing: vädring öppna fönster övertemperatur
   orientation: orientering fönster väderstreck azimut söder norr lutning
-  horizon: skuggning fönster avskärmning grannhus träd horisontvinkel
+  horizon: skuggning fönster avskärmning horisontvinkel
   ground: platta på mark grund källare perimeter omkrets
   measures: mängder mängdning area yta uppmätning
   airflow: ventilation luftflöde ftx frånluft l/s
@@ -191,9 +191,9 @@ hint:
   operating_case: Fönstren öppnas när det är varmare än vädringsgränsen inne och svalare ute än inne. Högst 4 luftomsättningar per timme.
   layers: Ange skikten utifrån och in. Ersätt vid behov bibliotekets materialdata med värden från produktbladet.
   shading: Solskyddet fälls ned när båda gränsvärdena överskrids.
-  shade: Flera fönster kan använda samma skuggning. Välj den i zonens tabell över fönster. Dygn räknar ut för varje timme hur stor del av fönstret som solen når, och hur mycket av himlen och marken som skyms. Ljus som reflekteras från det som skuggar räknas inte med.
+  shade: Flera fönster kan använda samma skuggning. Välj den i zonens tabell över fönster. Dygn räknar ut för varje timme hur stor del av fönstret som solen når, och räknar med att en del av himlen och marken skyms. Ljus som reflekteras från det som skuggar räknas inte med.
   overhang: Till exempel ett taksprång, en balkong eller överkanten av en nisch. Djupet mäts från glaset.
-  side_screens: Till exempel en skärmvägg, en vinkel på huset eller sidan av en nisch. Vänster och höger gäller sett utifrån. Skärmen räknas som lika hög som öppningen och väggen ovanför.
+  side_screens: Till exempel en skärmvägg, en vinkel på huset eller sidan av en nisch. Vänster och höger gäller sett utifrån. Skärmen antas vara så hög att solen aldrig når in över den.
   shade_opening: Ange måtten för ett fönster, även om raden i zonen gäller flera likadana.
   obstacles: Hus, träd och berg som skymmer i en viss riktning, sett från fönstret. Riktningarna räknas medurs, så från O till V går över söder. Höjden är vinkeln från horisontalplanet till överkanten. Något som når lika högt över fönstret som det är långt bort har höjden 45°. Hinder skymmer inte marken.
   window_type: U-värdet gäller hela fönstret med karm. g-värdet gäller bara glaset.
@@ -484,7 +484,8 @@ list:
   hint_window_types: U-värde, g-värde och solskydd. Riktning och skuggning anges för varje fönster i zonen.
   hint_shades: Taksprång, balkonger, sidoskärmar och hinder i omgivningen. Välj sedan skuggningen för varje fönster i zonen.
   overhang: "utsprång %{depth} m"
-  screens: sidoskärm
+  overhang_unmeasured: utsprång
+  screens: skärm vid sidan
   obstacles: "hinder: %{count}"
   shades_nothing: Skuggar inget än
   hint_details: Här beräknas Ψ-värden ur en ritning. Köldbryggorna med längd och Ψ-värde skrivs in i zonen.
@@ -642,7 +643,7 @@ chart:
   dissatisfied: "Andel missnöjda med inneklimatet, %"
   dissatisfied_hint: Minst 5 % är missnöjda även i det bästa klimatet. Medelvärden gäller de timmar då någon är där. Tid utan människor visas som 0 %.
   experience: Komfort och solvärmelast
-  experience_hint: Solvärmelasten är solens värme per m² golv. Den förenklade metoden följer Miljöbyggnad 4.0 och gäller när zonen är ett enda rum med lodräta fönster. Solskydden räknas som nedfällda. Den högsta solvärmen är timmedelvärdet i beräkningen mellan vår- och höstdagjämningen, med driftfallets styrning av solskydden.
+  experience_hint: Solvärmelasten är solens värme per m² golv. Den förenklade metoden följer Miljöbyggnad 4.0 och gäller när zonen är ett enda rum med lodräta fönster. Solskydden räknas som nedfällda, men horisont och skuggning räknas inte med. Den högsta solvärmen är timmedelvärdet i beräkningen mellan vår- och höstdagjämningen, med driftfallets styrning av solskydden.
   costs_hint: Årets kostnad för den energi som köps, med hushålls- och verksamhetsel.
   power_duration: Varaktighetskurva för effekt, kW
   warmth_duration: Varaktighetskurva för operativ temperatur, °C
@@ -821,6 +822,7 @@ doubt:
   hot_floor: Golvvärmen kan ge mer än 100 W/m². Golvet blir då varmare än 29 °C, som är gränsen där man vistas. Stämmer effekten?
   heated_floor_never_alone: Zonen har golvvärme och dessutom annan rumsvärme utan effektgräns. Den döljer hur långsamt golvvärmen svarar. Sätt effektgränsen för rumsvärme till 0 om golvvärmen är ensam.
   window_faces_elsewhere: "%{window} är inte vänt åt samma håll som ytan det sitter i. Stämmer riktningen och lutningen?"
+  empty_shade: Skuggningen används av ett fönster men skuggar inget än. Saknas ett utsprång, en skärm eller ett hinder?
   shade_for_larger_window: "%{window} är mindre än öppningen som skuggningen är gjord för. Stämmer måtten?"
   boost_while_heating: Luftflödet börjar öka vid en lägre temperatur än den som zonen värms till. Då värms mer uteluft än som behövs. Stämmer temperaturerna?
   dry_cooling: Kondensen i kylan räknas inte med. Ange kylytans temperatur om luften kan bli så fuktig att den kondenserar.
@@ -949,7 +951,7 @@ report:
   horizon: "%{surface}, horisontvinkel %{angle}°"
   shaded_by: "%{surface}, skuggas av %{shade}"
   shades: Skuggning av fönster
-  opening: "Öppning, m"
+  opening: "Öppning bredd × höjd, m"
   overhang: Utsprång djup/ovanför/förbi sidan, m
   left_screen: Vänster skärm djup/avstånd, m
   right_screen: Höger skärm djup/avstånd, m

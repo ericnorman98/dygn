@@ -229,6 +229,9 @@ fn case_summary(case: &OperatingCase) -> String {
 
 fn shade_summary(shade: &Shade) -> String {
     let overhang = shade.overhang.map(|overhang| {
+        if overhang.depth_m == 0.0 {
+            return tr("list.overhang_unmeasured").into();
+        }
         let depth = number(overhang.depth_m, 2);
         t!("list.overhang", depth = depth).into_owned()
     });
@@ -478,19 +481,17 @@ mod tests {
     fn the_list_tells_what_shades() {
         let mut shade = Shade::default();
         assert_eq!(shade_summary(&shade), "Skuggar inget än");
+        shade.overhang = Some(Overhang::default());
+        assert_eq!(shade_summary(&shade), "utsprång");
         shade.overhang = Some(Overhang {
             depth_m: 1.2,
-            distance_m: 0.0,
-            past_sides_m: 0.0,
+            ..Overhang::default()
         });
-        shade.right = Some(SideScreen {
-            depth_m: 1.0,
-            distance_m: 0.0,
-        });
+        shade.right = Some(SideScreen::default());
         shade.obstacles = vec![Obstacle::default(); 2];
         assert_eq!(
             shade_summary(&shade),
-            "utsprång 1,20 m, sidoskärm, hinder: 2"
+            "utsprång 1,20 m, skärm vid sidan, hinder: 2"
         );
     }
 

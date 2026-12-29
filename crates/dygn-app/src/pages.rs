@@ -650,12 +650,7 @@ fn shade_page(b: &mut Builder, id: Id) {
     let cells = vec![b.text("name", move |p| Some(&mut shade(p, id)?.name))];
     b.fields_with_hint("shade", cells);
 
-    let nothing_yet = Overhang {
-        depth_m: 0.0,
-        distance_m: 0.0,
-        past_sides_m: 0.0,
-    };
-    let mut cells = vec![b.optional("has_overhang", nothing_yet, move |p| {
+    let mut cells = vec![b.optional("has_overhang", Overhang::default(), move |p| {
         Some(&mut shade(p, id)?.overhang)
     })];
     if current.overhang.is_some() {
@@ -674,11 +669,7 @@ fn shade_page(b: &mut Builder, id: Id) {
     }
     b.fields_with_hint("overhang", cells);
 
-    let nothing_yet = SideScreen {
-        depth_m: 0.0,
-        distance_m: 0.0,
-    };
-    let mut cells = vec![b.optional("has_left", nothing_yet, move |p| {
+    let mut cells = vec![b.optional("has_left", SideScreen::default(), move |p| {
         Some(&mut shade(p, id)?.left)
     })];
     if current.left.is_some() {
@@ -690,7 +681,7 @@ fn shade_page(b: &mut Builder, id: Id) {
             }),
         ]);
     }
-    cells.push(b.optional("has_right", nothing_yet, move |p| {
+    cells.push(b.optional("has_right", SideScreen::default(), move |p| {
         Some(&mut shade(p, id)?.right)
     }));
     if current.right.is_some() {
@@ -1339,10 +1330,12 @@ fn face_like_wall(zone: &mut Zone, window: usize) {
 }
 
 fn windows(b: &mut Builder, id: Id, current: &Zone) {
-    let has_shades = !b.session.read(b.cx).project().shades.is_empty();
+    // A window can refer to a shade that the file lacks, and that has to be put right too.
+    let has_shades = !b.session.read(b.cx).project().shades.is_empty()
+        || current.windows.iter().any(|window| window.shade.is_some());
     // The names give way to the choice of a shade, so that the buttons of the rows stay in sight.
     let (name, sits_in, window_type) = if has_shades {
-        (1.65, 1.95, 1.75)
+        (1.6, 1.6, 2.2)
     } else {
         (1.8, 2.0, 2.2)
     };
@@ -1357,7 +1350,7 @@ fn windows(b: &mut Builder, id: Id, current: &Zone) {
         ("horizon", 1.0),
     ];
     if has_shades {
-        columns.push(("shade", 1.55));
+        columns.push(("shade", 1.5));
     }
     let first = references(b, List::WindowTypes)
         .first()

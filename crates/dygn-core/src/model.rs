@@ -206,7 +206,8 @@ pub struct Window {
     pub area_m2: f64,
     pub orientation: Orientation,
     pub height_m: f64,
-    /// Height of what stands in front of the window in every direction, as an angle.
+    /// Height of what stands along the front of the window, as an angle. The sun is hidden below it
+    /// in every direction.
     pub horizon_deg: f64,
     /// What else shades the window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -235,7 +236,7 @@ pub struct Shade {
 }
 
 /// Eaves, a balcony or the top of a recess.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Overhang {
     /// How far it sticks out from the glass.
@@ -246,8 +247,9 @@ pub struct Overhang {
     pub past_sides_m: f64,
 }
 
-/// A wall, a screen or the side of a recess. It is as tall as the opening and what is above it.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+/// A wall, a screen or the side of a recess. It is taken to be so tall that no light comes in over
+/// it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SideScreen {
     pub depth_m: f64,
@@ -270,6 +272,11 @@ pub struct Obstacle {
 impl Shade {
     pub fn sticks_out(&self) -> bool {
         self.overhang.is_some() || self.left.is_some() || self.right.is_some()
+    }
+
+    /// Nobody has said yet what it is.
+    pub fn is_empty(&self) -> bool {
+        !self.sticks_out() && self.obstacles.is_empty()
     }
 }
 

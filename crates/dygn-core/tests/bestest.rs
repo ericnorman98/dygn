@@ -167,34 +167,35 @@ fn room(heavy: bool, windows_deg: [f64; 2]) -> Project {
 }
 
 /// A roof 1 m deep, 0.5 m above windows of 3 by 2 m, and in some cases a screen as deep at each
-/// side of them.
-///
-/// The sizes are those of the open model from Lawrence Berkeley National Laboratory, which gives each
-/// south window a roof that reaches 0.5 m past its sides. They haven't been checked against the
-/// standard. A roof along the whole wall would lower the cooling by 3 % in case 610 and 6 % in 910.
-fn shaded(mut project: Project, past_sides_m: f64, screen: Option<SideScreen>) -> Project {
-    project.shades = vec![Shade {
-        id: 1,
-        name: String::new(),
-        opening_width_m: 3.0,
-        opening_height_m: 2.0,
-        overhang: Some(Overhang {
-            depth_m: 1.0,
-            distance_m: 0.5,
-            past_sides_m,
-        }),
-        left: screen,
-        right: screen,
-        obstacles: Vec::new(),
-    }];
-    for window in &mut project.zones[0].windows {
-        window.shade = Some(1);
+/// side of them. The roof reaches `past_sides_m` past each window.
+fn shaded(mut project: Project, past_sides_m: [f64; 2], screen: Option<SideScreen>) -> Project {
+    for (window, (id, past_sides_m)) in
+        (project.zones[0].windows.iter_mut()).zip((1..).zip(past_sides_m))
+    {
+        window.shade = Some(id);
+        project.shades.push(Shade {
+            id,
+            opening_width_m: 3.0,
+            opening_height_m: 2.0,
+            overhang: Some(Overhang {
+                depth_m: 1.0,
+                distance_m: 0.5,
+                past_sides_m,
+            }),
+            left: screen,
+            right: screen,
+            ..Shade::default()
+        });
     }
     project
 }
 
+/// The roof covers the whole wall of 8 m, with the windows 0.5 m from its ends and 1 m apart. So it
+/// reaches 0.5 m past one side of each window and 4.5 m past the other. The two mirror each other,
+/// and only the side that the light comes from matters, so one window can have the short side twice
+/// and the other the long one.
 fn with_overhang(heavy: bool) -> Project {
-    shaded(room(heavy, [180.0; 2]), 0.5, None)
+    shaded(room(heavy, [180.0; 2]), [0.5, 4.5], None)
 }
 
 fn with_overhang_and_screens(heavy: bool) -> Project {
@@ -202,7 +203,7 @@ fn with_overhang_and_screens(heavy: bool) -> Project {
         depth_m: 1.0,
         distance_m: 0.0,
     };
-    shaded(room(heavy, [90.0, 270.0]), 0.0, Some(screen))
+    shaded(room(heavy, [90.0, 270.0]), [0.0; 2], Some(screen))
 }
 
 /// Yearly heating and cooling in MWh.
@@ -291,10 +292,10 @@ fn assert_change(case: &str, without: &Project, with: &Project, more: Range, les
 
 /// The engine cools light buildings a little less than most of the programs, also without shading.
 #[test]
-fn case_610_light_with_an_overhang_cools_half_a_percent_below_the_range() {
+fn case_610_light_with_an_overhang_cools_2_percent_below_the_range() {
     let (without, with) = (room(false, [180.0; 2]), with_overhang(false));
     assert_change("610", &without, &with, (0.051, 0.165), (1.259, 1.929));
-    assert_outside("610", &with, (4.066, 4.592), (4.117, 4.382), -0.004);
+    assert_outside("610", &with, (4.066, 4.592), (4.117, 4.382), -0.021);
 }
 
 /// For the same reason as case 610.
@@ -306,12 +307,12 @@ fn case_630_light_with_overhangs_and_screens_cools_1_percent_below_the_range() {
     assert_outside("630", &with, (4.356, 5.139), (2.573, 3.074), -0.012);
 }
 
-/// For the same reason as case 900, which is as many kilowatt-hours above the middle of its range.
+/// For the same reason as case 900. The range is lower here, so the same miss is a larger share.
 #[test]
-fn case_910_heavy_with_an_overhang_cools_11_percent_above_the_range() {
+fn case_910_heavy_with_an_overhang_cools_7_percent_above_the_range() {
     let (without, with) = (room(true, [180.0; 2]), with_overhang(true));
     assert_change("910", &without, &with, (0.269, 0.482), (0.893, 1.230));
-    assert_outside("910", &with, (1.648, 2.163), (1.191, 1.490), 0.107);
+    assert_outside("910", &with, (1.648, 2.163), (1.191, 1.490), 0.072);
 }
 
 #[test]

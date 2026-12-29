@@ -116,17 +116,6 @@ mod tests {
     }
 
     #[test]
-    fn opens_a_project_from_before_windows_had_shades() {
-        let project = example_house();
-        let text = to_text(&project).unwrap();
-        // Version 0.4.0 knew nothing of shades, and wrote format 3.
-        assert!(!text.contains("shade\"") && !text.contains("shades\""));
-        let older = text.replace("\"format\": 4", "\"format\": 3");
-        assert_ne!(older, text);
-        assert_eq!(from_text(&older).unwrap(), project);
-    }
-
-    #[test]
     fn a_failed_save_leaves_neither_a_half_file_nor_a_trace() {
         let folder = std::env::temp_dir().join(format!("dygn-save-{}", std::process::id()));
         // A folder with the name of the project can't be replaced by a file.

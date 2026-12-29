@@ -809,7 +809,9 @@ fn check_shade(shade: &Shade, findings: &mut Findings) {
             findings.range(at, "from_direction", obstacle.from_deg, 0.0, 360.0);
             findings.range(at, "to_direction", obstacle.to_deg, 0.0, 360.0);
             findings.size(at, "obstacle_height", obstacle.height_deg, SMALLEST, 89.0);
-            if obstacle.from_deg == obstacle.to_deg {
+            // North has two numbers, and 0 to 360 is all round.
+            let is_only_north = obstacle.from_deg == 360.0 && obstacle.to_deg == 0.0;
+            if obstacle.from_deg == obstacle.to_deg || is_only_north {
                 findings.add(at, Problem::ObstacleWithoutWidth);
             }
         },
@@ -1146,6 +1148,13 @@ mod tests {
             found(&|shade| shade.obstacles[0].to_deg = 300.0),
             [Problem::ObstacleWithoutWidth]
         );
+        let sector = |from_deg, to_deg| {
+            found(&move |shade| {
+                (shade.obstacles[0].from_deg, shade.obstacles[0].to_deg) = (from_deg, to_deg);
+            })
+        };
+        assert_eq!(sector(360.0, 0.0), [Problem::ObstacleWithoutWidth]);
+        assert_eq!(sector(0.0, 360.0), []);
         // The size of the opening only matters for what sticks out around it.
         assert_eq!(
             found(&|shade| {

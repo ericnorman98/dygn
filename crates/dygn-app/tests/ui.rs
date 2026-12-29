@@ -1518,28 +1518,65 @@ fn a_balcony_and_a_neighbour_are_filled_in_and_shade_the_window(cx: &mut TestApp
     assert_eq!(page_of(&opened, cx), page);
     assert!(!is_invalid(cx) && !has("opening_width", cx));
 
-    opened.act(cx, |window, cx| window.click("has_overhang", cx));
-    opened.settle(cx);
-    assert!(is_invalid(cx), "nobody has said how deep it is");
-    opened.fill("overhang_depth", "1,4", cx);
-    opened.fill("opening_width", "1,2", cx);
-    opened.fill("opening_height", "1,4", cx);
+    for tick in ["has_overhang", "has_left", "has_right"] {
+        opened.act(cx, |window, cx| window.click(tick, cx));
+        opened.settle(cx);
+    }
+    assert!(is_invalid(cx), "nobody has said how deep they are");
+    for (field, text) in [
+        ("overhang_depth", "1,1"),
+        ("overhang_distance", "0,2"),
+        ("overhang_past", "0,3"),
+        ("left_depth", "0,4"),
+        ("left_distance", "0,5"),
+        ("right_depth", "0,6"),
+        ("right_distance", "0,7"),
+        ("opening_width", "1,2"),
+        ("opening_height", "1,3"),
+    ] {
+        opened.fill(field, text, cx);
+    }
     assert!(!is_invalid(cx));
-    opened.act(cx, |window, cx| window.click("obstacles-add", cx));
+    for _ in 0..2 {
+        opened.act(cx, |window, cx| window.click("obstacles-add", cx));
+        opened.settle(cx);
+    }
+    assert!(is_invalid(cx), "nobody has said how high they are");
+    opened.act(cx, |window, cx| window.click("obstacles-0-remove", cx));
     opened.settle(cx);
-    assert!(is_invalid(cx), "nobody has said how high it is");
+    opened.fill("obstacles-0-name", "Grannhus", cx);
     opened.fill("obstacles-0-from_direction", "SO", cx);
     opened.fill("obstacles-0-to_direction", "225", cx);
     opened.fill("obstacles-0-obstacle_height", "30", cx);
     assert!(!is_invalid(cx));
     assert_eq!(solar_kwh(cx), before, "no window uses it");
     session.read_with(cx, |session, _| {
-        let shade = &session.project().shades[0];
-        let overhang = shade.overhang.expect("the overhang");
-        assert_eq!((overhang.depth_m, shade.opening_width_m), (1.4, 1.2));
-        let obstacle = &shade.obstacles[0];
-        let sector = (obstacle.from_deg, obstacle.to_deg, obstacle.height_deg);
-        assert_eq!(sector, (135.0, 225.0, 30.0));
+        let screen = |depth_m, distance_m| {
+            Some(SideScreen {
+                depth_m,
+                distance_m,
+            })
+        };
+        let filled_in = Shade {
+            id: 1,
+            name: session.project().shades[0].name.clone(),
+            opening_width_m: 1.2,
+            opening_height_m: 1.3,
+            overhang: Some(Overhang {
+                depth_m: 1.1,
+                distance_m: 0.2,
+                past_sides_m: 0.3,
+            }),
+            left: screen(0.4, 0.5),
+            right: screen(0.6, 0.7),
+            obstacles: vec![Obstacle {
+                name: "Grannhus".to_owned(),
+                from_deg: 135.0,
+                to_deg: 225.0,
+                height_deg: 30.0,
+            }],
+        };
+        assert_eq!(session.project().shades, [filled_in]);
     });
 
     opened.show(windows, cx);
@@ -1548,4 +1585,20 @@ fn a_balcony_and_a_neighbour_are_filled_in_and_shade_the_window(cx: &mut TestApp
         assert_eq!(session.project().zones[0].windows[0].shade, Some(1));
     });
     assert!(solar_kwh(cx) < before);
+}
+
+#[gpui_kit::test]
+fn a_window_whose_shade_is_missing_can_be_put_right(cx: &mut TestAppContext) {
+    let opened = open(cx);
+    let session = session_of(&opened, cx);
+    session.update(cx, |session, cx| {
+        session.edit_layout(|project| project.zones[0].windows[0].shade = Some(7), cx);
+    });
+    opened.settle(cx);
+    opened.show(Page::ZonePart(ZonePart::Windows, 1), cx);
+    opened.choose_next("windows-0-shade", cx);
+    session.read_with(cx, |session, _| {
+        assert_eq!(session.project().zones[0].windows[0].shade, None);
+        assert!(matches!(session.status, Status::Ready));
+    });
 }

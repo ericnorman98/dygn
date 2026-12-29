@@ -102,7 +102,7 @@ impl SunPosition {
             0.0
         };
         let diffuse_horizontal = (global - beam_normal * sin_altitude).max(0.0);
-        let sunlit_share = outlook.sunlit_share(self, surface);
+        let sunlit_share = outlook.sunlit_share(self.altitude_rad, self.azimuth_rad);
         let cos_incidence = if self.is_up() {
             self.cos_incidence(surface).max(0.0)
         } else {
