@@ -4,6 +4,7 @@ description = "Dygn: energy calculation for buildings, hour by hour"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [lib]

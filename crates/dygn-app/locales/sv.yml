@@ -493,7 +493,7 @@ recovery:
   discard: Släng kopian
 about:
   title: "Dygn %{version}"
-  detail: Timvis energiberäkning för byggnader. Beräkningen jämförs med kraven i BFS 2026:9 och är ett underlag, inte ett godkännande. Klimatdata kommer från SMHI, och dimensionerande vinterutetemperatur från Boverket och SMHI. Licenserna finns i filen LICENSER.html. Webbplats och nya versioner finns på ericnorman98.github.io/dygn.
+  detail: Timvis energiberäkning för byggnader. Beräkningen jämförs med kraven i BFS 2026:9 och är ett underlag, inte ett godkännande. Klimatdata kommer från SMHI, och dimensionerande vinterutetemperatur från Boverket och SMHI. Dygn har MIT-licens, som finns i LICENS.txt. Bibliotekens licenser finns i LICENSER.html. Webbplats och nya versioner finns på ericnorman98.github.io/dygn.
   close: Stäng
 unsaved:
   question: Vill du spara ändringarna?

@@ -149,6 +149,13 @@ Dimensionerande vinterutetemperatur (DVUT) hämtas för kommunen ur [Boverkets o
 varje kommuns centralort finns i `crates/dygn-core/data/dvut.csv`. Pel använder tidskonstanten avrundad
 till närmaste dygn inom intervallet. Värmekurvan använder ett dygn.
 
+## Licens
+
+Dygn har [MIT-licens](https://github.com/ericnorman98/dygn/blob/main/LICENSE). Klimatfilerna följer
+SMHI:s licens [Creative Commons Erkännande 4.0](https://creativecommons.org/licenses/by/4.0/), och
+DVUT kommer från Boverkets och SMHI:s öppna data. Bibliotekens licenser finns i `LICENSER.html` i det
+nedladdade paketet.
+
 ## Bygg från källkod
 
 Installera [Rust](https://rustup.rs) och kör `cargo run --release -p dygn-app` i projektkatalogen.
