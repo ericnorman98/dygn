@@ -1,7 +1,8 @@
 //! The pages that list what a project has of one kind, and add, copy and remove.
 
 use dygn_core::library;
-use dygn_core::model::{Id, OperatingCase, Project, Zone};
+use dygn_core::model::{Exposure, Id, OperatingCase, Project, Zone};
+use dygn_core::resolve::with_areas;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Disableable as _, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
@@ -9,6 +10,7 @@ use gpui_kit::{
     SharedString, Styled as _, Subscription, Window, div, px,
 };
 
+use crate::detail;
 use crate::fields::label;
 use crate::format::number;
 use crate::nav::{List, Page};
@@ -42,12 +44,19 @@ pub fn is_used(list: List, project: &Project, id: Id) -> bool {
     match list {
         List::Constructions => zones.any(|z| z.parts.iter().any(|p| p.construction == id)),
         List::WindowTypes => zones.any(|z| z.windows.iter().any(|w| w.window_type == id)),
-        List::OperatingCases => zones.any(|z| {
-            z.operating_case == id || z.schedule.iter().any(|rule| rule.operating_case == id)
-        }),
+        List::Details => zones.any(|z| z.thermal_bridges.iter().any(|b| b.detail == Some(id))),
+        List::OperatingCases => zones.any(|z| z.case_ids().any(|used| used == id)),
         List::AirHandlingUnits => zones.any(|z| z.air_handling_unit == Some(id)),
-        // A building has at least one zone.
-        List::Zones => project.zones.len() == 1,
+        List::Zones => {
+            let borders = |z: &Zone| {
+                z.air_from.iter().any(|air| air.zone == id)
+                    || z.parts
+                        .iter()
+                        .any(|part| part.exposure == Exposure::Zone { id })
+            };
+            // A building has at least one zone.
+            project.zones.len() == 1 || zones.any(borders)
+        }
     }
 }
 
@@ -65,6 +74,7 @@ fn copy(list: List, project: &mut Project, id: Id, new_id: Id) {
     match list {
         List::Constructions => copy_item!(project.constructions, id, new_id),
         List::WindowTypes => copy_item!(project.window_types, id, new_id),
+        List::Details => copy_item!(project.details, id, new_id),
         List::OperatingCases => copy_item!(project.operating_cases, id, new_id),
         List::AirHandlingUnits => copy_item!(project.air_handling_units, id, new_id),
         List::Zones => copy_item!(project.zones, id, new_id),
@@ -99,6 +109,9 @@ fn add(list: List, project: &mut Project, id: Id) {
                 "new.window_type"
             );
         }
+        List::Details => {
+            add_item!(project.details, [library::detail()], id, "new.detail");
+        }
         List::OperatingCases => {
             add_item!(
                 project.operating_cases,
@@ -125,6 +138,8 @@ fn add(list: List, project: &mut Project, id: Id) {
                 schedule: Vec::new(),
                 supply_air_l_s: 0.0,
                 exhaust_air_l_s: 0.0,
+                air_from: Vec::new(),
+                measures: Vec::new(),
                 floor_area_m2: 100.0,
                 air_volume_m3: 250.0,
                 ..zone.clone()
@@ -138,6 +153,7 @@ fn remove(list: List, project: &mut Project, id: Id) {
     match list {
         List::Constructions => project.constructions.retain(|x| x.id != id),
         List::WindowTypes => project.window_types.retain(|x| x.id != id),
+        List::Details => project.details.retain(|x| x.id != id),
         List::OperatingCases => project.operating_cases.retain(|x| x.id != id),
         List::AirHandlingUnits => project.air_handling_units.retain(|x| x.id != id),
         List::Zones => project.zones.retain(|x| x.id != id),
@@ -164,6 +180,10 @@ fn summary(list: List, project: &Project, id: Id) -> String {
                 number(w.solar_factor * 100.0, 0)
             )
         }),
+        List::Details => detail::value(project, id).map(|value| match project.detail(id) {
+            Some(detail) if detail.is_point => format!("χ {} W/K", number(value, 3)),
+            _ => format!("Ψ {} W/mK", number(value, 3)),
+        }),
         List::OperatingCases => project.operating_case(id).map(case_summary),
         List::AirHandlingUnits => project.air_handling_unit(id).map(|u| {
             let total = u.supply_fan_kw_per_m3_s + u.exhaust_fan_kw_per_m3_s;
@@ -180,7 +200,7 @@ fn summary(list: List, project: &Project, id: Id) -> String {
             .zones
             .iter()
             .find(|z| z.id == id)
-            .map(|z| format!("{} m²", number(z.floor_area_m2, 0))),
+            .map(|z| format!("{} m²", number(with_areas(z).floor_area_m2, 0))),
     }
     .unwrap_or_default()
 }
@@ -208,6 +228,7 @@ impl Render for ListView {
         let p = palette(cx);
         let list = self.list;
         let project = self.session.read(cx).project().clone();
+        let is_only = list.items(&project).len() == 1;
         let rows = list.items(&project).into_iter().map(|(id, name)| {
             let button = |action: &str, icon: IconName| {
                 let tip = tr(&format!("action.{action}"));
@@ -248,7 +269,7 @@ impl Render for ListView {
                 .child(
                     button(
                         match (in_use, list) {
-                            (true, List::Zones) => "remove_last_zone",
+                            (true, List::Zones) if is_only => "remove_last_zone",
                             (true, _) => "remove_in_use",
                             (false, _) => "remove",
                         },
@@ -280,6 +301,7 @@ impl Render for ListView {
 
 #[cfg(test)]
 mod tests {
+    use dygn_core::model::AirFrom;
     use dygn_core::validate::{Finding, Place, Problem, validate};
 
     use super::*;
@@ -323,5 +345,21 @@ mod tests {
         assert!(is_used(List::OperatingCases, &project, 1));
         assert!(is_used(List::Zones, &project, 1), "the only zone");
         assert!(!is_used(List::Constructions, &project, 7));
+    }
+
+    #[test]
+    fn a_zone_that_another_borders_on_is_kept() {
+        let mut project = library::example_house();
+        for id in [2, 3] {
+            add(List::Zones, &mut project, id);
+        }
+        assert!(!is_used(List::Zones, &project, 2));
+        project.zones[0].parts[0].exposure = Exposure::Zone { id: 2 };
+        project.zones[1].air_from.push(AirFrom {
+            zone: 3,
+            flow_l_s: 10.0,
+        });
+        let used = [1, 2, 3].map(|id| is_used(List::Zones, &project, id));
+        assert_eq!(used, [false, true, true]);
     }
 }

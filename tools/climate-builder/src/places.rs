@@ -9,11 +9,14 @@ pub struct Position {
 
 impl Position {
     pub fn distance_km(&self, other: &Self) -> f64 {
-        const KM_PER_DEGREE: f64 = 111.2;
-        let middle = f64::midpoint(self.latitude_deg, other.latitude_deg).to_radians();
-        let north = (self.latitude_deg - other.latitude_deg) * KM_PER_DEGREE;
-        let east = (self.longitude_deg - other.longitude_deg) * KM_PER_DEGREE * middle.cos();
-        north.hypot(east)
+        self.on_the_map().distance_km(&other.on_the_map())
+    }
+
+    fn on_the_map(self) -> dygn_smhi::Position {
+        dygn_smhi::Position {
+            latitude_deg: self.latitude_deg,
+            longitude_deg: self.longitude_deg,
+        }
     }
 }
 
@@ -191,7 +194,151 @@ const KLOTEN: u32 = 95540;
 
 /// Heights are those of SMHI's present and former stations in each town. Hallstahammar never had
 /// one: its height is from the Copernicus elevation model.
-pub const PLACES: [Place; 26] = [
+pub const PLACES: [Place; 44] = [
+    place(
+        "helsingborg",
+        "Helsingborg",
+        62040,
+        56.0304,
+        12.7628,
+        Temperature::Measured,
+    ),
+    place(
+        "ronneby",
+        "Ronneby",
+        65160,
+        56.2670,
+        15.2650,
+        Temperature::Measured,
+    ),
+    place(
+        "vastervik",
+        "Västervik",
+        76420,
+        57.7068,
+        16.4526,
+        Temperature::Measured,
+    ),
+    place(
+        "linkoping",
+        "Linköping",
+        85240,
+        58.3980,
+        15.5230,
+        Temperature::Measured,
+    ),
+    place(
+        "satenas",
+        "Såtenäs",
+        82260,
+        58.4280,
+        12.7110,
+        Temperature::Measured,
+    ),
+    place(
+        "eskilstuna",
+        "Eskilstuna",
+        96190,
+        59.3825,
+        16.4522,
+        Temperature::Measured,
+    ),
+    place(
+        "norrtalje",
+        "Norrtälje",
+        98490,
+        59.8317,
+        18.6313,
+        Temperature::Measured,
+    ),
+    place(
+        "arvika",
+        "Arvika",
+        92410,
+        59.6743,
+        12.6354,
+        Temperature::Measured,
+    ),
+    place(
+        "gavle",
+        "Gävle",
+        107420,
+        60.7161,
+        17.1607,
+        Temperature::Measured,
+    ),
+    place(
+        "mora",
+        "Mora",
+        104580,
+        60.9601,
+        14.5041,
+        Temperature::Measured,
+    ),
+    place(
+        "sveg",
+        "Sveg",
+        124030,
+        62.0462,
+        14.4069,
+        Temperature::Measured,
+    ),
+    place(
+        "ornskoldsvik",
+        "Örnsköldsvik",
+        138240,
+        63.4119,
+        18.9797,
+        Temperature::Measured,
+    ),
+    place(
+        "lycksele",
+        "Lycksele",
+        148330,
+        64.5481,
+        18.7130,
+        Temperature::Measured,
+    ),
+    place(
+        "skelleftea",
+        "Skellefteå",
+        151380,
+        64.6244,
+        21.0717,
+        Temperature::Measured,
+    ),
+    place(
+        "vilhelmina",
+        "Vilhelmina",
+        146350,
+        64.5798,
+        16.8386,
+        Temperature::Measured,
+    ),
+    place(
+        "lulea",
+        "Luleå",
+        162860,
+        65.5430,
+        22.1240,
+        Temperature::Measured,
+    ),
+    place(
+        "haparanda",
+        "Haparanda",
+        163960,
+        65.8237,
+        24.1112,
+        Temperature::Measured,
+    ),
+    place(
+        "gallivare",
+        "Gällivare",
+        180760,
+        67.1407,
+        20.6413,
+        Temperature::Measured,
+    ),
     place(
         "malmo",
         "Malmö",

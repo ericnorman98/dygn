@@ -3,15 +3,24 @@
 use std::fmt::Write as _;
 
 use dygn_core::climate::DesignWinter;
-use dygn_core::compliance::{Envelope, Level, Requirement, weighting_factor};
-use dygn_core::model::{ClimateChoice, CoolingSource, Exposure, Project};
+use dygn_core::compliance::{Envelope, Level, Requirement, partition_u_w_m2k, weighting_factor};
+use dygn_core::details::{Outcome, outcome};
+use dygn_core::model::{
+    ClimateChoice, Construction, CoolingSource, Detail, Exposure, Fill, Measured, OperatingCase,
+    Part, Price, Project, Zone,
+};
+use dygn_core::resolve::with_areas;
 use dygn_core::results::{Balance, MONTH_DAYS};
+use dygn_core::simulate::ZoneHour;
 use rust_i18n::t;
 
 use crate::charts::axis;
-use crate::figures::TOO_WARM_C;
+use crate::detail::{Drawing, LINE, figures};
+use crate::figures::{COST_COLUMNS, TOO_WARM_C, cost_rows, experience};
 use crate::flows::{ELECTRICITY, EMITTED, Flow, SUPPLIED, total};
-use crate::format::{comparison, day, number};
+use crate::format::{comparison, day, editable, number, rounded};
+use crate::lists::is_used;
+use crate::nav::List;
 use crate::pages::weekdays;
 use crate::results::{
     SMALLEST_SHOWN_KWH, TYPICAL_USE, flow_unit, flows_hint, typical_cells, typical_use_hint,
@@ -332,6 +341,118 @@ fn sub_heading(key: &str) -> String {
     format!("<h3>{}</h3>", escape(&tr(key)))
 }
 
+/// How the areas were measured, for those that weren't typed in.
+fn measures(project: &Project) -> String {
+    let rows = project.zones.iter().flat_map(|zone| {
+        let area = |m2: f64| format!("{} m²", number(m2, 2));
+        let part = |index: usize| zone.parts.get(index).map(|part| part.name.clone());
+        let measured = zone.measures.iter().map(move |measure| {
+            let name = match measure.of {
+                Measured::Floor => Some(tr("field.floor_area").into()),
+                Measured::Part(index) => part(index),
+                Measured::Window(index) => zone.windows.get(index).map(|w| w.name.clone()),
+            };
+            let size = format!(
+                "{} × {} m × {} m",
+                editable(measure.count),
+                editable(measure.width_m),
+                editable(measure.height_m)
+            );
+            (name, size, measure.area_m2())
+        });
+        let net = with_areas(zone);
+        let deducted = zone
+            .windows
+            .iter()
+            .zip(net.windows)
+            .filter_map(move |(window, net)| {
+                let what = t!("report.deducted_window", name = window.name).into_owned();
+                Some((part(window.sits_in?), what, -net.area_m2))
+            });
+        measured.chain(deducted).map(move |(name, size, area_m2)| {
+            vec![
+                zone.name.clone(),
+                name.unwrap_or_default(),
+                size,
+                area(area_m2),
+            ]
+        })
+    });
+    let rows: Vec<_> = rows.collect();
+    if rows.is_empty() {
+        return String::new();
+    }
+    let header = ["table.zone", "field.name", "section.measures", "field.area"];
+    sub_heading("section.measures") + &table_with_texts(3, &header, rows)
+}
+
+fn detail_drawing(detail: &Detail, outcome: &Outcome) -> String {
+    const WIDTH: f64 = 480.0;
+    let drawing = Drawing::new(detail, &outcome.picture);
+    let height = WIDTH / drawing.shape;
+    let mut svg = format!(
+        r#"<svg class="drawing" viewBox="0 0 {WIDTH} {height:.1}" role="img" aria-label="{}" shape-rendering="crispEdges">"#,
+        escape(&detail.name)
+    );
+    let lines = drawing.lines.iter().map(|patch| (*patch, LINE));
+    for (patch, color) in drawing.areas.iter().copied().chain(lines) {
+        // Writing to a string never fails.
+        let _ = write!(
+            svg,
+            r##"<rect x="{:.2}" y="{:.2}" width="{:.2}" height="{:.2}" fill="#{color:06x}"/>"##,
+            patch.left * WIDTH,
+            patch.top * height,
+            patch.width * WIDTH,
+            patch.height * height,
+        );
+    }
+    svg + "</svg>"
+}
+
+/// How the thermal bridges that come from a drawing were worked out.
+fn details(project: &Project) -> String {
+    let is_used = |detail: &&Detail| is_used(List::Details, project, detail.id);
+    let mut html = String::new();
+    for detail in project.details.iter().filter(is_used) {
+        let Ok(outcome) = outcome(detail) else {
+            continue;
+        };
+        html += &format!("<h3>{}</h3>", breakable(&detail.name));
+        html += &detail_drawing(detail, &outcome);
+        let figures = figures(detail, &outcome).into_iter();
+        html += &table(&[], figures.map(|(what, value)| vec![what.into(), value]));
+        let mut header = vec![
+            "field.fill",
+            "field.conductivity_or_resistance",
+            "field.from_left",
+            "field.width",
+            "field.from_bottom",
+            "field.block_height",
+        ];
+        if detail.is_point {
+            header.extend(["field.from_front", "field.depth"]);
+        }
+        let blocks = detail.blocks.iter().map(|block| {
+            let (name, property) = match &block.fill {
+                Fill::Solid(material) => (material.name.clone(), material.conductivity_w_mk),
+                Fill::Indoors { surface_m2k_w } => (tr("detail.indoors").into(), *surface_m2k_w),
+                Fill::Outdoors { surface_m2k_w } => (tr("detail.outdoors").into(), *surface_m2k_w),
+            };
+            let mut places_m = vec![block.x_m, block.width_m, block.y_m, block.height_m];
+            if detail.is_point {
+                places_m.extend([block.z_m, block.depth_m]);
+            }
+            let places = places_m.into_iter().map(|m| number(m * 1000.0, 0));
+            [name, number(property, 3)]
+                .into_iter()
+                .chain(places)
+                .collect()
+        });
+        html += &table(&header, blocks.collect::<Vec<_>>());
+    }
+    html
+}
+
 /// Everything the figures rest on that isn't in the table of surfaces. The rules ask for it:
 /// BFS 2026:9, chapter 1, sections 20 and 23.
 fn inputs(project: &Project) -> String {
@@ -383,11 +504,28 @@ fn inputs(project: &Project) -> String {
         }),
     );
 
-    let is_used = |id| {
-        let mut zones = project.zones.iter();
-        zones.any(|zone| {
-            zone.operating_case == id || zone.schedule.iter().any(|rule| rule.operating_case == id)
-        })
+    let boosted = project.zones.iter().filter_map(|zone| {
+        let boost = zone.boost?;
+        Some(vec![
+            zone.name.clone(),
+            percent(boost.largest_share),
+            format!("{}–{}", number(boost.from_c, 1), number(boost.to_c, 1)),
+        ])
+    });
+    let mut boosted = boosted.peekable();
+    if boosted.peek().is_some() {
+        html += &sub_heading("section.boost");
+        html += &table(
+            &["table.zone", "report.boost_share", "report.boost_range"],
+            boosted,
+        );
+    }
+
+    html += &moisture(project);
+
+    let cases = || {
+        let is_used = |case: &&OperatingCase| is_used(List::OperatingCases, project, case.id);
+        project.operating_cases.iter().filter(is_used)
     };
     html += &sub_heading("report.cases");
     html += &table(
@@ -398,27 +536,50 @@ fn inputs(project: &Project) -> String {
             "report.air_share",
             "report.loads",
             "report.hot_water",
+            "report.moisture",
         ],
-        project
-            .operating_cases
-            .iter()
-            .filter(|case| is_used(case.id))
-            .map(|case| {
-                vec![
-                    case.name.clone(),
-                    format!("{}/{}", number(case.heat_to_c, 1), degrees(case.cool_to_c)),
-                    degrees(case.air_out_above_c),
-                    percent(case.ventilation_share),
-                    format!(
-                        "{}/{}/{}",
-                        number(case.people_w_m2, 2),
-                        number(case.activity_electricity_w_m2, 2),
-                        number(case.building_electricity_w_m2, 2)
-                    ),
-                    number(case.hot_water_w_m2, 2),
-                ]
-            }),
+        cases().map(|case| {
+            vec![
+                case.name.clone(),
+                format!("{}/{}", number(case.heat_to_c, 1), degrees(case.cool_to_c)),
+                degrees(case.air_out_above_c),
+                percent(case.ventilation_share),
+                format!(
+                    "{}/{}/{}",
+                    number(case.people_w_m2, 2),
+                    number(case.activity_electricity_w_m2, 2),
+                    number(case.building_electricity_w_m2, 2)
+                ),
+                number(case.hot_water_w_m2, 2),
+                number(case.moisture_g_h_m2, 1),
+            ]
+        }),
     );
+    let mut judged = cases()
+        .filter_map(|case| {
+            let activity = case.activity?;
+            Some(vec![
+                case.name.clone(),
+                format!("{} met", number(activity.activity_met, 1)),
+                format!(
+                    "{}–{} clo",
+                    number(activity.lightest_clo, 2),
+                    number(activity.warmest_clo, 2)
+                ),
+                format!("{} m/s", number(activity.air_speed_m_s, 2)),
+            ])
+        })
+        .peekable();
+    if judged.peek().is_some() {
+        let header = [
+            "field.operating_case",
+            "field.activity_met",
+            "report.clothing",
+            "field.air_speed",
+        ];
+        html += &sub_heading("section.comfort");
+        html += &table(&header, judged);
+    }
     let times = project.zones.iter().flat_map(|zone| {
         zone.schedule.iter().map(|rule| {
             vec![
@@ -456,6 +617,7 @@ fn inputs(project: &Project) -> String {
         html += &table(
             &[
                 "report.unit",
+                "report.recirculated",
                 "report.recovery",
                 "report.coldest",
                 "report.supply_target",
@@ -465,6 +627,7 @@ fn inputs(project: &Project) -> String {
                 let recovery = unit.heat_recovery;
                 vec![
                     unit.name.clone(),
+                    percent(unit.recirculated_share),
                     recovery.map_or_else(|| "–".to_owned(), percent),
                     degrees(recovery.map(|_| unit.coldest_exhaust_c)),
                     format!(
@@ -515,11 +678,57 @@ fn inputs(project: &Project) -> String {
     html
 }
 
+/// Cooling that condenses water and humidifiers, or nothing when no zone or unit has them.
+fn moisture(project: &Project) -> String {
+    let surface = |temperature_c: f64| {
+        let text = t!("report.surface", temperature = number(temperature_c, 1));
+        text.into_owned()
+    };
+    let mut rows = Vec::new();
+    for zone in &project.zones {
+        if let Some(surface_c) = zone.cooler_surface_c {
+            let name = zone.name.clone();
+            rows.push(vec![name, tr("report.cooler").into(), surface(surface_c)]);
+        }
+        if let Some(humidifier) = zone.humidifier {
+            let text = t!(
+                "report.humidifier",
+                lowest = number(humidifier.lowest_relative_humidity * 100.0, 0),
+                heat = text::humidifier_heat(humidifier.heat)
+            );
+            let name = zone.name.clone();
+            rows.push(vec![name, tr("report.humidification").into(), text.into()]);
+        }
+    }
+    for unit in &project.air_handling_units {
+        let is_in_use = |zone: &Zone| zone.air_handling_unit == Some(unit.id);
+        if !project.zones.iter().any(is_in_use) {
+            continue;
+        }
+        if let Some(surface_c) = unit
+            .coil_surface_c
+            .filter(|_| unit.cool_supply_to_c.is_some())
+        {
+            let name = unit.name.clone();
+            rows.push(vec![name, tr("report.coil").into(), surface(surface_c)]);
+        }
+        if unit.heat_recovery.is_some() && unit.moisture_recovery > 0.0 {
+            let share = format!("{} %", number(unit.moisture_recovery * 100.0, 0));
+            let name = unit.name.clone();
+            rows.push(vec![name, tr("field.moisture_recovery").into(), share]);
+        }
+    }
+    if rows.is_empty() {
+        return String::new();
+    }
+    sub_heading("section.humidity") + &table_with_texts(3, &[], rows)
+}
+
 fn systems(project: &Project) -> String {
     let plant = &project.plant;
     let mut rows = Vec::new();
     let mut add = |key: &str, value: String| rows.push(vec![tr(key).to_string(), value]);
-    if let Some(pump) = &plant.heat_pump {
+    for pump in &plant.heat_pumps {
         let rated = t!(
             "report.rated",
             heat = number(pump.rated_heat_w / 1000.0, 1),
@@ -534,6 +743,19 @@ fn systems(project: &Project) -> String {
             "choice.heating_only"
         });
         add("report.heat_pump", format!("{source}. {use_}. {rated}"));
+    }
+    if let Some(boreholes) = &plant.boreholes {
+        let text = t!(
+            "report.boreholes",
+            count = u32::from(boreholes.rows) * u32::from(boreholes.per_row),
+            depth = number(boreholes.depth_m, 0),
+            spacing = number(boreholes.spacing_m, 0),
+            ground = number(boreholes.undisturbed_c, 1),
+            conductivity = number(boreholes.conductivity_w_mk, 1),
+            resistance = number(boreholes.resistance_mk_w, 2),
+            year = boreholes.years_in_use
+        );
+        add("section.boreholes", text.into_owned());
     }
     let boiler = t!(
         "report.boiler",
@@ -562,14 +784,33 @@ fn systems(project: &Project) -> String {
     );
     add("field.circulation_loss", circulation.into_owned());
     match plant.cooling {
-        Some(CoolingSource::Chiller { cop }) => add(
-            "field.cooling",
-            t!("report.chiller", cop = number(cop, 1)).into_owned(),
-        ),
+        Some(CoolingSource::Chiller { cop, rated }) => {
+            let cop = number(cop, 1);
+            let text = match rated {
+                Some(rated) => t!(
+                    "report.chiller_rated",
+                    cop = cop,
+                    outdoor = number(rated.outdoor_c, 0),
+                    water = number(rated.water_c, 0)
+                ),
+                None => t!("report.chiller", cop = cop),
+            };
+            add("field.cooling", text.into_owned());
+        }
         Some(CoolingSource::DistrictCooling) => {
             add("field.cooling", tr("choice.district_cooling").to_string());
         }
         None => {}
+    }
+    if let Some(cooling) = plant.free_cooling {
+        let text = t!(
+            "report.free_cooling",
+            source = text::free_cooling_source(cooling.source),
+            power = number(cooling.max_power_w / 1000.0, 1),
+            warmest = number(cooling.warmest_source_c, 0),
+            cop = number(cooling.cop, 0)
+        );
+        add("section.free_cooling", text.into_owned());
     }
     if let Some(collector) = plant.solar_collector {
         let text = t!(
@@ -580,13 +821,24 @@ fn systems(project: &Project) -> String {
         );
         add("section.solar_collector", text.into_owned());
     }
-    if let Some(cells) = plant.solar_cells {
+    for cells in &plant.solar_cells {
         let text = t!(
             "report.cells",
             power = number(cells.peak_power_w / 1000.0, 1),
+            azimuth = number(cells.orientation.azimuth_deg, 0),
+            tilt = number(cells.orientation.tilt_deg, 0),
             ratio = number(cells.performance_ratio * 100.0, 0)
         );
         add("section.solar_cells", text.into_owned());
+    }
+    if let Some(battery) = plant.battery {
+        let text = t!(
+            "report.battery",
+            capacity = number(battery.capacity_wh / 1000.0, 1),
+            power = number(battery.max_power_w / 1000.0, 1),
+            efficiency = number(battery.efficiency * 100.0, 0)
+        );
+        add("section.battery", text.into_owned());
     }
     let site = &project.site;
     let text = t!(
@@ -601,7 +853,8 @@ fn systems(project: &Project) -> String {
 
 fn envelope(project: &Project) -> String {
     let parts = project.zones.iter().flat_map(|zone| {
-        let parts = zone.parts.iter().map(|part| {
+        let own = |part: &&Part| !matches!(part.exposure, Exposure::Zone { .. });
+        let parts = zone.parts.iter().filter(own).map(|part| {
             let construction = project.construction(part.construction);
             vec![
                 zone.name.clone(),
@@ -640,6 +893,7 @@ fn envelope(project: &Project) -> String {
         ],
         parts,
     );
+    html += &heated_layers(project);
     let bridges = project.zones.iter().flat_map(|zone| {
         zone.thermal_bridges.iter().map(|bridge| {
             vec![
@@ -647,11 +901,12 @@ fn envelope(project: &Project) -> String {
                 bridge.name.clone(),
                 number(bridge.psi_w_mk, 3),
                 number(bridge.length_m, 1),
-                number(bridge.psi_w_mk * bridge.length_m, 2),
+                number(bridge.loss_w_k(), 2),
             ]
         })
     });
     let mut bridges = bridges.peekable();
+    html += &between_zones(project);
     if bridges.peek().is_some() {
         html += &sub_heading("section.thermal_bridges");
         html += &table_with_texts(
@@ -666,6 +921,7 @@ fn envelope(project: &Project) -> String {
             bridges,
         );
     }
+    html += &details(project);
     let envelope = Envelope::of(project, &project.zones);
     html += &table(
         &[],
@@ -681,6 +937,132 @@ fn envelope(project: &Project) -> String {
         ],
     );
     html
+}
+
+/// Pipes and cables inside the building parts in use. Empty when there are none.
+fn heated_layers(project: &Project) -> String {
+    let is_used = |construction: &&Construction| {
+        let mut parts = project.zones.iter().flat_map(|zone| &zone.parts);
+        parts.any(|part| part.construction == construction.id)
+    };
+    let rows = project.constructions.iter().filter(is_used);
+    let rows = rows.flat_map(|construction| {
+        construction.layers.iter().filter_map(|layer| {
+            let heated_w_m2 = layer.heated_w_m2?;
+            Some(vec![
+                construction.name.clone(),
+                layer.material.name.clone(),
+                number(heated_w_m2, 0),
+            ])
+        })
+    });
+    let mut rows = rows.peekable();
+    if rows.peek().is_none() {
+        return String::new();
+    }
+    let header = ["field.construction", "field.material", "report.heated"];
+    sub_heading("report.heated_layers") + &table_with_texts(2, &header, rows)
+}
+
+/// The walls that zones share, and the air led between them. Empty when there is neither.
+fn between_zones(project: &Project) -> String {
+    let name_of = |id| {
+        let zone = project.zones.iter().find(|zone| zone.id == id);
+        zone.map_or_else(String::new, |zone| zone.name.clone())
+    };
+    let walls = project.zones.iter().flat_map(|zone| {
+        zone.parts.iter().filter_map(|part| {
+            let Exposure::Zone { id } = part.exposure else {
+                return None;
+            };
+            let construction = project.construction(part.construction)?;
+            Some(vec![
+                zone.name.clone(),
+                name_of(id),
+                part.name.clone(),
+                construction.name.clone(),
+                number(part.area_m2, 1),
+                number(partition_u_w_m2k(construction), 3),
+            ])
+        })
+    });
+    let mut html = String::new();
+    let mut walls = walls.peekable();
+    if walls.peek().is_some() {
+        html += &sub_heading("report.between_zones");
+        let header = [
+            "table.zone",
+            "field.other_zone",
+            "field.name",
+            "field.construction",
+            "table.area",
+            "table.u_value",
+        ];
+        html += &table_with_texts(4, &header, walls);
+    }
+    let air = project.zones.iter().flat_map(|zone| {
+        zone.air_from.iter().map(|air| {
+            vec![
+                name_of(air.zone),
+                zone.name.clone(),
+                number(air.flow_l_s, 0),
+            ]
+        })
+    });
+    let mut air = air.peekable();
+    if air.peek().is_some() {
+        html += &sub_heading("section.air_from");
+        html += &table_with_texts(2, &["report.from", "report.to", "report.flow"], air);
+    }
+    html
+}
+
+/// The driest and the dampest hour. A dash when the weather file doesn't tell.
+/// What the energy costs, and the prices it follows from.
+fn costs(calculation: &Calculation) -> String {
+    let (Some(prices), Some(costs)) = (&calculation.project.prices, &calculation.results.costs)
+    else {
+        return String::new();
+    };
+    let rows = cost_rows(costs).into_iter();
+    let cost = table(
+        &COST_COLUMNS,
+        rows.map(|(name, values)| std::iter::once(name.into()).chain(values).collect()),
+    );
+    let prices_of = |price: &Price| {
+        vec![
+            text::carrier(price.carrier).to_string(),
+            number(price.energy_kr_kwh, 2),
+            number(price.power_kr_kw_month, 0),
+            number(price.fixed_kr_year, 0),
+        ]
+    };
+    let mut rows: Vec<_> = prices.carriers.iter().map(prices_of).collect();
+    if costs.sold_kr > 0.0 {
+        let price = number(prices.sold_electricity_kr_kwh, 2);
+        let sold = tr("table.sold_electricity").to_string();
+        rows.push(vec![sold, price, String::new(), String::new()]);
+    }
+    let header = [
+        "table.carrier",
+        "field.energy_price",
+        "field.power_price",
+        "field.fixed_price",
+    ];
+    format!("<h2>{}</h2>{cost}", escape(&tr("section.costs"))) + &table(&header, rows)
+}
+
+fn humidity_range(hours: &[ZoneHour]) -> String {
+    let shares: Option<Vec<f64>> = hours.iter().map(|h| h.relative_humidity).collect();
+    shares.map_or_else(
+        || "–".to_owned(),
+        |shares| {
+            let driest = shares.iter().copied().fold(f64::INFINITY, f64::min);
+            let dampest = shares.iter().copied().fold(0.0, f64::max);
+            let percent = |share: f64| number(share * 100.0, 0);
+            format!("{}–{} %", percent(driest), percent(dampest))
+        },
+    )
 }
 
 fn comfort(project: &Project, calculation: &Calculation) -> String {
@@ -704,10 +1086,7 @@ fn comfort(project: &Project, calculation: &Calculation) -> String {
                 .map(|h| h.operative_c)
                 .fold(f64::NEG_INFINITY, f64::max);
             let too_warm = hours.iter().filter(|h| h.operative_c > TOO_WARM_C).count();
-            let is_cooled = std::iter::once(zone.operating_case)
-                .chain(zone.schedule.iter().map(|rule| rule.operating_case))
-                .filter_map(|id| project.operating_case(id))
-                .any(|case| case.cool_to_c.is_some());
+            let is_cooled = project.cases_of(zone).any(|case| case.cool_to_c.is_some());
             vec![
                 zone.name.clone(),
                 format!("{} °C", number(min_c, 1)),
@@ -720,6 +1099,7 @@ fn comfort(project: &Project, calculation: &Calculation) -> String {
                     "–".to_owned()
                 },
                 format!("{} h", number(too_warm as f64, 0)),
+                humidity_range(hours),
             ]
         });
     let table = table(
@@ -731,10 +1111,23 @@ fn comfort(project: &Project, calculation: &Calculation) -> String {
             "report.unmet_heating",
             "report.unmet_cooling",
             "report.too_warm",
+            "report.humidity",
         ],
         rows,
     );
-    format!("<p>{}</p>{table}", escape(&tr("report.unmet_hint")))
+    let zones = project.zones.iter().enumerate().map(|(index, zone)| {
+        let figures = experience(&calculation.results, index).into_iter();
+        std::iter::once(zone.name.clone())
+            .chain(figures.map(|(_, value)| value))
+            .collect()
+    });
+    let keys = experience(&calculation.results, 0)
+        .into_iter()
+        .map(|(key, _)| key);
+    let header: Vec<&str> = std::iter::once("table.zone").chain(keys).collect();
+    let experience = self::table(&header, zones.collect::<Vec<_>>());
+    let paragraph = |key: &str| format!("<p>{}</p>", escape(&tr(key)));
+    paragraph("report.unmet_hint") + &table + &paragraph("chart.experience_hint") + &experience
 }
 
 /// A page that any browser shows and prints. It holds everything it needs, in one file.
@@ -810,6 +1203,7 @@ pub fn report(calculation: &Calculation, date: &str) -> String {
         ),
         heading("nav.rules") + &rules(calculation),
         heading("chart.bought") + &format!("<p>{}</p>", escape(&tr("chart.bought_hint"))) + &bought,
+        costs(calculation),
         heading("report.comfort") + &comfort(project, calculation),
         heading("chart.months")
             + &months_chart(&results.months)
@@ -829,7 +1223,7 @@ pub fn report(calculation: &Calculation, date: &str) -> String {
             + &format!("<h3>{}</h3>", escape(&tr("table.electricity")))
             + &flow_table(ELECTRICITY, calculation, false),
         heading("report.inputs") + &inputs(project),
-        heading("report.envelope") + &envelope(project),
+        heading("report.envelope") + &envelope(project) + &measures(&calculation.entered),
         format!(
             "<footer><p>{}</p><p><strong>{}</strong> {}. {}</p></footer>",
             escape(&rust_i18n::t!(
@@ -843,6 +1237,7 @@ pub fn report(calculation: &Calculation, date: &str) -> String {
     ];
     let body: String = sections
         .iter()
+        .filter(|section| !section.is_empty())
         .map(|section| format!("<section>{section}</section>"))
         .collect();
     let foot = format!(
@@ -857,7 +1252,7 @@ pub fn report(calculation: &Calculation, date: &str) -> String {
 /// Every hour of the year, for Excel: semicolons and decimal commas.
 pub fn hours(calculation: &Calculation) -> String {
     let project = &calculation.project;
-    const KEYS: [&str; 10] = [
+    const KEYS: [&str; 13] = [
         "indoor",
         "operative",
         "heating",
@@ -867,9 +1262,12 @@ pub fn hours(calculation: &Calculation) -> String {
         "ventilation",
         "infiltration",
         "airing",
+        "to_zones",
         "hot_water",
+        "humidity",
+        "dissatisfied",
     ];
-    let plain = |value: f64, decimals: usize| format!("{value:.decimals$}").replace('.', ",");
+    let plain = |value: f64, decimals: usize| rounded(value, decimals).replace('.', ",");
     // Excel reads the file as UTF-8 only when it starts with a byte order mark.
     let mut text = String::from("\u{feff}");
     text += &["month", "day", "hour", "outdoor"]
@@ -895,22 +1293,29 @@ pub fn hours(calculation: &Calculation) -> String {
                 hour % 24,
                 plain(outdoor_c, 1)
             );
-            for zone in &calculation.results.simulation.zones {
+            let results = &calculation.results;
+            for (zone, dissatisfied) in results.simulation.zones.iter().zip(&results.dissatisfied) {
                 let h = &zone[hour_of_year];
                 for temperature_c in [h.indoor_c, h.operative_c] {
                     let _ = write!(text, ";{}", plain(temperature_c, 2));
                 }
                 for power_w in [
-                    h.heating_w + h.coil_heating_w,
-                    h.cooling_w + h.coil_cooling_w,
+                    h.heat_need_w(),
+                    h.cooling_need_w(),
                     h.solar_w,
                     h.transmission_w + h.window_transmission_w + h.ground_w,
                     h.ventilation_w - h.recovered_w,
                     h.infiltration_w,
                     h.airing_w,
+                    h.to_zones_w,
                     h.hot_water_w,
                 ] {
                     let _ = write!(text, ";{}", plain(power_w, 0));
+                }
+                // An empty cell when the weather file doesn't tell, or nobody is there.
+                for share in [h.relative_humidity, dissatisfied[hour_of_year]] {
+                    let percent = share.map(|share| plain(share * 100.0, 0));
+                    let _ = write!(text, ";{}", percent.unwrap_or_default());
                 }
             }
             text.push_str("\r\n");
@@ -926,15 +1331,28 @@ mod tests {
     use dygn_core::compliance::{ComplianceError, check};
     use dygn_core::doubts::doubts;
     use dygn_core::library::example_house;
+    use dygn_core::model::{
+        Activity, AirFrom, Battery, Boost, Boreholes, ChillerRating, EnergyCarrier, FreeCooling,
+        FreeCoolingSource, HeatSource, Humidifier, HumidifierHeat, Prices, SolarCells,
+    };
     use dygn_core::results::calculate;
+    use dygn_core::solar::Orientation;
 
     use super::*;
+    use dygn_core::model::Measure;
+    use dygn_core::resolve::resolved;
 
     fn calculated(project: &Project) -> Calculation {
-        let climate = Climate::from_library("malmo").unwrap();
+        calculated_in(project, Climate::from_library("malmo").unwrap())
+    }
+
+    fn calculated_in(project: &Project, climate: Climate) -> Calculation {
+        let entered = project.clone();
+        let project = &resolved(project).unwrap();
         let results = calculate(project, &climate).unwrap();
         Calculation {
             project: project.clone(),
+            entered,
             rules: check(project, &climate, project.level),
             doubts: doubts(project, &results),
             results,
@@ -1014,7 +1432,16 @@ mod tests {
     fn the_report_holds_the_inputs_behind_the_figures() {
         let mut project = example_house();
         project.deductions.outdoor_air_share = 0.2;
-        project.plant.cooling = Some(CoolingSource::Chiller { cop: 3.0 });
+        project.air_handling_units[0].recirculated_share = 0.15;
+        project.zones[0].boost = Some(Boost {
+            largest_share: 2.5,
+            from_c: 23.0,
+            to_c: 25.5,
+        });
+        project.plant.cooling = Some(CoolingSource::Chiller {
+            cop: 3.0,
+            rated: None,
+        });
         project.zones[0].schedule = vec![dygn_core::model::ScheduleRule {
             operating_case: 2,
             first_day: 182,
@@ -1027,7 +1454,8 @@ mod tests {
         let page = report(&calculation, "2026-12-28");
         for expected in [
             "En- och tvåbostadshus",
-            "FTX, roterande växlare",
+            "<td>FTX, roterande växlare</td><td>15</td>",
+            "<td>250</td><td>23,0–25,5</td>",
             "Måndag, Onsdag",
             "1/7–31/7",
             "COP 4,50 vid 0/35 °C",
@@ -1065,6 +1493,238 @@ mod tests {
     }
 
     #[test]
+    fn the_report_shows_what_dries_and_humidifies_the_air() {
+        let mut project = example_house();
+        project.operating_cases[0].moisture_g_h_m2 = 2.5;
+        let plain = report(&calculated(&project), "");
+        assert!(plain.contains("Fukt, g/h m²") && plain.contains("2,5"));
+        assert!(plain.contains("Relativ fuktighet"));
+        assert!(!plain.contains("Kondens i kylbatteri"));
+
+        project.plant.cooling = Some(CoolingSource::Chiller {
+            cop: 3.0,
+            rated: None,
+        });
+        project.operating_cases[0].cool_to_c = Some(24.0);
+        project.zones[0].cooler_surface_c = Some(13.0);
+        project.zones[0].humidifier = Some(Humidifier {
+            lowest_relative_humidity: 0.35,
+            heat: HumidifierHeat::Electricity,
+        });
+        let unit = &mut project.air_handling_units[0];
+        unit.cool_supply_to_c = Some(17.0);
+        unit.coil_surface_c = Some(9.5);
+        unit.moisture_recovery = 0.65;
+        let html = report(&calculated(&project), "");
+        for text in [
+            "Kondens i rumskyla",
+            "Yttemperatur 13,0 °C",
+            "Kondens i kylbatteri",
+            "Yttemperatur 9,5 °C",
+            "Lägst 35 %. El (ångbefuktare)",
+            "Fuktverkningsgrad",
+            "65 %",
+            "Förångning i befuktare",
+            "El till befuktare",
+            "Kondensation i kylan",
+        ] {
+            assert!(html.contains(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn the_report_shows_every_installation() {
+        let mut project = example_house();
+        let plant = &mut project.plant;
+        let mut second = plant.heat_pumps[0].clone();
+        second.source = HeatSource::OutdoorAir;
+        plant.heat_pumps.push(second);
+        plant.boreholes = Some(Boreholes {
+            rows: 2,
+            per_row: 3,
+            spacing_m: 15.0,
+            depth_m: 180.0,
+            undisturbed_c: 7.5,
+            conductivity_w_mk: 3.4,
+            resistance_mk_w: 0.09,
+            years_in_use: 12,
+        });
+        plant.cooling = Some(CoolingSource::Chiller {
+            cop: 3.2,
+            rated: Some(ChillerRating {
+                outdoor_c: 35.0,
+                water_c: 7.0,
+            }),
+        });
+        plant.free_cooling = Some(FreeCooling {
+            source: FreeCoolingSource::Boreholes,
+            max_power_w: 4000.0,
+            warmest_source_c: 13.0,
+            cop: 25.0,
+        });
+        let cells = |azimuth_deg| SolarCells {
+            peak_power_w: 3000.0,
+            orientation: Orientation {
+                azimuth_deg,
+                tilt_deg: 27.0,
+            },
+            performance_ratio: 0.8,
+        };
+        plant.solar_cells = vec![cells(95.0), cells(265.0)];
+        plant.battery = Some(Battery {
+            capacity_wh: 9500.0,
+            max_power_w: 4000.0,
+            efficiency: 0.88,
+        });
+        let html = report(&calculated(&project), "");
+        for text in [
+            "Berg eller mark. Värme och varmvatten.",
+            "Uteluft. Värme och varmvatten.",
+            "6 hål, 180 m djupa, 15 m isär. Mark 7,5 °C, 3,4 W/mK, borrhålsmotstånd 0,09 mK/W. Beräkningsår 12.",
+            "Kylmaskin, köldfaktor 3,2 vid 35 °C ute och köldvatten 7 °C.",
+            "Borrhål, högst 4,0 kW, när källan är kallare än 13 °C. Köldfaktor 25.",
+            "3,0 kW mot 95°, lutning 27°",
+            "3,0 kW mot 265°, lutning 27°",
+            "9,5 kWh, 4,0 kW, verkningsgrad 88 %",
+            "Såld solel",
+        ] {
+            assert!(html.contains(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn the_report_shows_the_heated_layers_in_use() {
+        let mut project = example_house();
+        assert!(!report(&calculated(&project), "").contains("Golvvärme"));
+        let id = project.zones[0].parts[0].construction;
+        let mut constructions = project.constructions.iter_mut();
+        let construction = constructions.find(|c| c.id == id).unwrap();
+        construction.layers[0].heated_w_m2 = Some(47.0);
+        project.zones[0].max_heating_w = Some(0.0);
+        let html = report(&calculated(&project), "");
+        assert!(html.contains("Golvvärme och annan värme i byggdelar"));
+        assert!(html.contains(">47<"), "{html}");
+    }
+
+    #[test]
+    fn the_report_shows_how_areas_were_measured() {
+        let mut project = example_house();
+        assert!(!report(&calculated(&project), "").contains("<h3>Mått</h3>"));
+        let zone = &mut project.zones[0];
+        zone.windows[0].sits_in = Some(0);
+        zone.windows[0].area_m2 = 14.0;
+        zone.measures.push(Measure {
+            of: Measured::Part(0),
+            count: 2.0,
+            width_m: 8.5,
+            height_m: 2.6,
+        });
+        let (wall, window) = (zone.parts[0].name.clone(), zone.windows[0].name.clone());
+        let html = report(&calculated(&project), "");
+        let (parts, measures) = html.split_once("<h3>Mått</h3>").unwrap();
+        // 44.2 m² less 14 m².
+        assert!(parts.contains("<td>30,2</td>"));
+        for text in [
+            format!("<td>{wall}</td><td>2 × 8,5 m × 2,6 m</td><td>44,20 m²</td>"),
+            format!("<td>{wall}</td><td>Avdrag för {window}</td><td>−14,00 m²</td>"),
+        ] {
+            assert!(measures.contains(&text), "{text}");
+        }
+    }
+
+    #[test]
+    fn the_report_draws_the_details_in_use() {
+        let mut project = example_house();
+        project.details.push(dygn_core::library::detail());
+        let name = project.details[0].name.clone();
+        assert!(!report(&calculated(&project), "").contains(&name), "unused");
+        project.zones[0].thermal_bridges[0].detail = Some(1);
+        let calculation = calculated(&project);
+        let html = report(&calculation, "");
+        let psi_w_mk = outcome(&project.details[0]).unwrap().value_w_k;
+        let shown = number(psi_w_mk, 3);
+        // In the table of bridges, and below the drawing.
+        assert!(html.contains(&format!("<td>{shown}</td>")), "{shown}");
+        assert!(html.contains(&format!("<td>{shown} W/mK</td>")));
+        assert!(html.contains("class=\"drawing\"") && html.contains(&name));
+        assert!(html.contains("<td>Mineralull 36</td><td>0,036</td><td>100</td><td>200</td>"));
+    }
+
+    /// What a column with hourly values holds for the first hour.
+    fn first_hour(text: &str, key: &str) -> String {
+        let name = tr(&format!("export.{key}"));
+        let mut lines = text.lines();
+        let mut header = lines.next().unwrap().split(';');
+        let column = header.position(|cell| cell.starts_with(&*name)).unwrap();
+        lines.next().unwrap().split(';').nth(column).unwrap().into()
+    }
+
+    #[test]
+    fn humidity_that_the_weather_file_does_not_tell_is_left_empty() {
+        let project = example_house();
+        let mut climate = Climate::from_library("malmo").unwrap();
+        for hour in &mut climate.hours {
+            hour.relative_humidity = None;
+        }
+        let with = hours(&calculated(&project));
+        let without = hours(&calculated_in(&project, climate));
+        assert_eq!(first_hour(&without, "humidity"), "");
+        assert_ne!(first_hour(&with, "humidity"), "");
+    }
+
+    #[test]
+    fn dissatisfied_people_are_exported_when_they_are_judged() {
+        let mut project = example_house();
+        let without = calculated(&project);
+        assert_eq!(first_hour(&hours(&without), "dissatisfied"), "");
+        project.operating_cases[0].activity = Some(Activity {
+            activity_met: 1.2,
+            lightest_clo: 0.5,
+            warmest_clo: 1.0,
+            air_speed_m_s: 0.1,
+        });
+        let with = calculated(&project);
+        let share = with.results.dissatisfied[0][0].unwrap();
+        assert_eq!(
+            first_hour(&hours(&with), "dissatisfied"),
+            number(share * 100.0, 0)
+        );
+        let above = with.results.hours_dissatisfied(0, 0.1).unwrap();
+        let cell = format!("<td>{} h</td>", number(above as f64, 0));
+        let html = report(&with, "");
+        assert!(html.contains(&cell));
+        let assumed = "<td>1,2 met</td><td>0,50–1,00 clo</td><td>0,10 m/s</td>";
+        assert!(html.contains(assumed) && !report(&without, "").contains("clo</td>"));
+    }
+
+    #[test]
+    fn the_report_tells_the_cost_when_there_are_prices() {
+        let mut project = example_house();
+        let title = format!("<h2>{}</h2>", tr("section.costs"));
+        assert!(!report(&calculated(&project), "").contains(&title));
+        project.prices = Some(Prices {
+            carriers: Vec::new(),
+            sold_electricity_kr_kwh: 0.0,
+        });
+        let open = report(&calculated(&project), "");
+        assert!(open.contains(&title) && open.contains(&*tr("table.no_price")));
+        project.prices = Some(Prices {
+            carriers: vec![Price {
+                carrier: EnergyCarrier::Electricity,
+                energy_kr_kwh: 1.5,
+                power_kr_kw_month: 40.0,
+                fixed_kr_year: 2500.0,
+            }],
+            sold_electricity_kr_kwh: 0.0,
+        });
+        let calculation = calculated(&project);
+        let costs = calculation.results.costs.as_ref().unwrap();
+        let total = format!("<td>{} kr</td>", number(costs.total_kr().unwrap(), 0));
+        let html = report(&calculation, "");
+        assert!(html.contains(&total) && !html.contains(&*tr("table.no_price")));
+    }
+
+    #[test]
     fn report_uses_the_slab_and_internal_boundaries_of_the_actual_envelope() {
         let project = example_house();
         let html = envelope(&project);
@@ -1075,6 +1735,33 @@ mod tests {
         assert!(!parts.contains("<td>0,541</td>"), "internal wall");
         assert!(bridges.contains(&project.zones[0].thermal_bridges[0].name));
         assert!(bridges.contains("<td>0,120</td>"), "perimeter bridge Ψ");
+    }
+
+    #[test]
+    fn the_report_shows_what_zones_share_apart_from_the_envelope() {
+        let mut project = example_house();
+        assert_eq!(between_zones(&project), "");
+        let mut other = project.zones[0].clone();
+        other.id = 2;
+        other.name = "Granne".to_owned();
+        other.air_from = vec![AirFrom {
+            zone: 1,
+            flow_l_s: 25.0,
+        }];
+        let wall = &mut project.zones[0].parts[0];
+        wall.name = "Skiljevägg".to_owned();
+        wall.exposure = Exposure::Zone { id: 2 };
+        project.zones.push(other);
+        let (own, shared) = envelope(&project).split_once("<h3>").map_or_else(
+            || (String::new(), String::new()),
+            |(own, shared)| (own.to_owned(), shared.to_owned()),
+        );
+        assert!(!own.contains("Skiljevägg"), "{own}");
+        assert!(
+            shared.contains("<td>Granne</td><td>Skiljevägg</td>"),
+            "{shared}"
+        );
+        assert!(shared.contains("<td>25</td>"), "{shared}");
     }
 
     #[test]

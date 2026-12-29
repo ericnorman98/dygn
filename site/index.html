@@ -43,7 +43,7 @@
     <div>
       <h2>Byggdelar och drift</h2>
       <p>Ange material och tjocklek för varje skikt i väggar och bjälklag. För varje zon anger du fönster, köldbryggor och hur temperatur, ventilation och internlaster varierar över dygnet.</p>
-      <p>Välj värmepump, panna eller fjärrvärme och lägg till kyla, solfångare eller solceller. Nyckeltalen uppdateras när du ändrar indata.</p>
+      <p>Välj värmepumpar, panna eller fjärrvärme och lägg till borrhål, kyla, solfångare, solceller eller batteri. Nyckeltalen uppdateras när du ändrar indata.</p>
     </div>
     <img src="zone-light.webp" width="1600" height="1112" loading="lazy" alt="Bostadszonens ytor, fönster och luftflöden visas bredvid byggnadens nyckeltal.">
   </section>
@@ -52,7 +52,7 @@
     <div>
       <h2>Krav enligt BFS 2026:9</h2>
       <p>Välj kravnivå för en ny nära-nollenergibyggnad, en ny nollutsläppsbyggnad eller en befintlig byggnad. Dygn visar beräknat värde och gränsvärde för varje krav.</p>
-      <p>Dygn hämtar dimensionerande vinterutetemperatur för byggnadens kommun och väderdata från närmaste av 26 orter, varav tio i Västmanland. Du kan också läsa in en egen EPW-fil.</p>
+      <p>Dygn hämtar dimensionerande vinterutetemperatur för byggnadens kommun och väderdata från närmaste av 44 orter, varav tio i Västmanland. Du kan också läsa in en egen EPW-fil eller hämta vädret för ett verkligt år.</p>
     </div>
     <img src="rules-dark.webp" width="1600" height="1112" loading="lazy" alt="Exempelvillans E-tal, Um och Pel med gränsvärden och beräkningsunderlag.">
   </section>
@@ -69,7 +69,7 @@
   <section class="wrap facts">
     <h2>Testresultat och begränsningar</h2>
     <p>I tre av fyra testfall ur ASHRAE 140 ligger både värme- och kylbehovet inom referensintervallen. I fall 900 ligger värmebehovet inom intervallet och kylbehovet cirka 3 % över den övre gränsen.</p>
-    <p>Modellen tar inte hänsyn till värme genom väggar mellan zoner, fukt eller extra markförluster från golvvärme.</p>
+    <p>Modellen räknar inte med fukt som lagras i väggar och möbler. En källarvägg mot jord räknas inte rätt, eftersom mark behandlas som platta på mark.</p>
     <p><a href="https://github.com/ericnorman98/dygn#readme">Testfall, beräkningsantaganden och klimatdata</a></p>
   </section>
 

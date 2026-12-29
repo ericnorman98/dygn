@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use anyhow::{Context, Result};
 
 use crate::places::{Position, Reading, STATIONS, Station};
-use crate::smhi::{Client, Hour, Observation, Series};
+use dygn_smhi::{Client, Hour, Observation, Series};
 
 /// The standard atmosphere cools this much per metre.
 const COOLING_K_M: f64 = 0.0065;

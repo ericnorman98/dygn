@@ -23,6 +23,7 @@ th:first-child, td:first-child { text-align: left; }
 .texts-2 :is(th, td):nth-child(-n+2), .texts-3 :is(th, td):nth-child(-n+3), .texts-5 :is(th, td), .facts td { text-align: left; }
 .facts td:first-child { width: 16rem; color: #626777; }
 svg { width: 100%; height: auto; break-inside: avoid; break-after: avoid; }
+svg.drawing { width: auto; max-width: 90mm; max-height: 90mm; }
 .grid { stroke: #ddd6c7; }
 .axis { font-size: 12px; fill: #626777; }
 .end { text-anchor: end; }

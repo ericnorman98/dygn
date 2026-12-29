@@ -12,7 +12,7 @@ use crate::model::Project;
 pub const EXTENSION: &str = "dygn";
 /// Raise this with every new field or choice. An older Dygn then says that it is too old,
 /// instead of dropping what it doesn't know.
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 /// A project with thousands of surfaces takes a few megabytes. Anything larger is another file.
 const LARGEST_FILE_BYTES: u64 = 64 << 20;
 
@@ -135,8 +135,8 @@ mod tests {
     fn refuses_newer_files_and_other_files() {
         let newer = to_text(&example_house())
             .unwrap()
-            .replace("\"format\": 2", "\"format\": 3");
-        assert!(matches!(from_text(&newer), Err(FileError::TooNew(3))));
+            .replace("\"format\": 3", "\"format\": 4");
+        assert!(matches!(from_text(&newer), Err(FileError::TooNew(4))));
         assert!(matches!(from_text("{}"), Err(FileError::NotAProject(_))));
         assert!(matches!(
             from_text("not json"),

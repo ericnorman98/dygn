@@ -1,31 +1,20 @@
 //! Puts a typical year together from many real years, month by month, after SS-EN ISO 15927-4:
 //! the month whose daily means are distributed most like the long-term record is chosen, first on
 //! temperature and radiation, then on wind among the three best. The standard also ranks humidity,
-//! which is left out: the calculation doesn't use it, and most stations have measured it hourly for
-//! only a few years.
+//! which is left out: most stations have measured it hourly for only a few years. The chosen months
+//! get their humidity afterwards, from the nearest station that measured it.
 
-use anyhow::{Context, Result, bail};
-use chrono::NaiveDate;
+use anyhow::{Context, Result, bail, ensure};
+use dygn_core::MONTH_DAYS;
+use dygn_core::climate::Weather;
+use dygn_smhi::humidity::relative_humidity;
+use dygn_smhi::series::{hours_of_month, interpolated, latest};
+use dygn_smhi::{Hour, Series};
 
-use crate::smhi::{Hour, Series};
-
-/// Swedish standard time is UTC+1. The files never use summer time.
-const STANDARD_TIME_OFFSET_H: i64 = 1;
-/// Longer gaps than this are not interpolated: the month is left out instead.
-const LONGEST_FILLED_GAP_H: i64 = 6;
 /// Hours on each side of a month change that are blended, so that no step appears.
 const BLEND_H: usize = 8;
 /// SS-EN ISO 15927-4 asks for at least ten years to choose from.
 const FEWEST_YEARS: usize = 10;
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Weather {
-    pub temperature_c: f64,
-    pub wind_speed_m_s: f64,
-    pub wind_direction_deg: f64,
-    pub global_horizontal_w_m2: f64,
-    pub direct_normal_w_m2: f64,
-}
 
 pub struct Record {
     pub temperature: Series,
@@ -43,6 +32,8 @@ struct Month {
 pub struct TypicalYear {
     pub hours: Vec<Weather>,
     pub chosen_years: [i32; 12],
+    /// The first year with a whole month to choose. Some stations opened later than others.
+    pub first_year: i32,
 }
 
 impl Record {
@@ -54,47 +45,16 @@ impl Record {
             wind_direction_deg: latest(&self.wind_direction, hour)?,
             global_horizontal_w_m2: interpolated(&self.global_horizontal, hour)?,
             direct_normal_w_m2: interpolated(&self.direct_normal, hour)?,
+            relative_humidity: None,
         })
     }
 
     fn month(&self, year: i32, month: u32) -> Option<Month> {
-        let start = first_hour(year, month)?;
-        let hours = (0..days_in_month(month) * 24)
-            .map(|h| self.at(start + h))
+        let hours = hours_of_month(year, month)?
+            .map(|hour| self.at(hour))
             .collect::<Option<Vec<_>>>()?;
         Some(Month { year, hours })
     }
-}
-
-fn first_hour(year: i32, month: u32) -> Option<Hour> {
-    let midnight = NaiveDate::from_ymd_opt(year, month, 1)?.and_hms_opt(0, 0, 0)?;
-    Some(midnight.and_utc().timestamp().div_euclid(3600) - STANDARD_TIME_OFFSET_H)
-}
-
-/// 29 February is left out, so that every year has 8760 hours.
-fn days_in_month(month: u32) -> i64 {
-    match month {
-        2 => 28,
-        4 | 6 | 9 | 11 => 30,
-        _ => 31,
-    }
-}
-
-fn interpolated(series: &Series, hour: Hour) -> Option<f64> {
-    if let Some(value) = series.get(&hour) {
-        return Some(*value);
-    }
-    let before = (1..=LONGEST_FILLED_GAP_H).find_map(|d| Some((d, *series.get(&(hour - d))?)))?;
-    let after = (1..=LONGEST_FILLED_GAP_H).find_map(|d| Some((d, *series.get(&(hour + d))?)))?;
-    if before.0 + after.0 - 1 > LONGEST_FILLED_GAP_H {
-        return None;
-    }
-    let share = before.0 as f64 / (before.0 + after.0) as f64;
-    Some(before.1 + (after.1 - before.1) * share)
-}
-
-fn latest(series: &Series, hour: Hour) -> Option<f64> {
-    (0..=LONGEST_FILLED_GAP_H).find_map(|d| series.get(&(hour - d)).copied())
 }
 
 fn daily_means(month: &Month, value: fn(&Weather) -> f64) -> Vec<f64> {
@@ -176,6 +136,7 @@ fn blend(hours: &mut [Weather], seam: usize) {
 pub fn build(record: &Record, years: std::ops::RangeInclusive<i32>) -> Result<TypicalYear> {
     let mut hours = Vec::with_capacity(8760);
     let mut chosen_years = [0; 12];
+    let mut first_year = *years.end();
     let mut seams = Vec::new();
     for (chosen, month) in chosen_years.iter_mut().zip(1..=12) {
         let months: Vec<Month> = years
@@ -188,6 +149,7 @@ pub fn build(record: &Record, years: std::ops::RangeInclusive<i32>) -> Result<Ty
                 months.len()
             );
         }
+        first_year = months.iter().map(|m| m.year).fold(first_year, i32::min);
         let best = choose(months)?;
         *chosen = best.year;
         seams.push(hours.len());
@@ -199,19 +161,45 @@ pub fn build(record: &Record, years: std::ops::RangeInclusive<i32>) -> Result<Ty
     Ok(TypicalYear {
         hours,
         chosen_years,
+        first_year,
     })
+}
+
+/// Gives every hour the humidity of the chosen months. `vapour_pa` returns the vapour pressure in
+/// every hour of a month.
+pub fn add_humidity(
+    hours: &mut [Weather],
+    chosen_years: [i32; 12],
+    mut vapour_pa: impl FnMut(i32, u32) -> Result<Vec<f64>>,
+) -> Result<()> {
+    let mut pressures = Vec::with_capacity(hours.len());
+    let mut seams = Vec::new();
+    for (month, year) in (1..).zip(chosen_years) {
+        let month_pa = vapour_pa(year, month)?;
+        let days = MONTH_DAYS[month as usize - 1];
+        ensure!(month_pa.len() == days * 24, "{year}-{month} is incomplete");
+        seams.push(pressures.len());
+        pressures.extend(month_pa);
+    }
+    // The temperature is blended over the same hours, see `blend`.
+    for seam in seams.into_iter().skip(1) {
+        let (from, to) = (pressures[seam - BLEND_H], pressures[seam + BLEND_H - 1]);
+        let steps = 2 * BLEND_H - 1;
+        for step in 1..steps {
+            let share = step as f64 / steps as f64;
+            pressures[seam - BLEND_H + step] = from + (to - from) * share;
+        }
+    }
+    ensure!(pressures.len() == hours.len(), "the year isn't whole");
+    for (hour, pressure_pa) in hours.iter_mut().zip(pressures) {
+        hour.relative_humidity = Some(relative_humidity(pressure_pa, hour.temperature_c));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn fills_a_short_gap_and_refuses_a_long_one() {
-        let series = Series::from([(0, 0.0), (4, 8.0), (20, 1.0)]);
-        assert_eq!(interpolated(&series, 1), Some(2.0));
-        assert_eq!(interpolated(&series, 10), None);
-    }
 
     #[test]
     fn picks_the_month_that_looks_like_the_long_term_record() {
@@ -224,6 +212,7 @@ mod tests {
                     wind_direction_deg: 180.0,
                     global_horizontal_w_m2: 100.0 + f64::from(h / 24) + offset,
                     direct_normal_w_m2: 0.0,
+                    relative_humidity: None,
                 })
                 .collect(),
         };
@@ -235,5 +224,31 @@ mod tests {
             month(2005, 6.0),
         ];
         assert_eq!(choose(months).unwrap().year, 2003);
+    }
+
+    #[test]
+    fn humidity_follows_the_blended_months_and_never_passes_saturation() {
+        let hour = Weather {
+            temperature_c: 10.0,
+            wind_speed_m_s: 0.0,
+            wind_direction_deg: 0.0,
+            global_horizontal_w_m2: 0.0,
+            direct_normal_w_m2: 0.0,
+            relative_humidity: None,
+        };
+        let mut hours = vec![hour; 8760];
+        let years = [2011; 12];
+        // January holds half of what air at 10 °C can, February more than all of it.
+        let pressure = |_, month: u32| {
+            let pressure_pa = if month == 1 { 614.0 } else { 3000.0 };
+            Ok(vec![pressure_pa; MONTH_DAYS[month as usize - 1] * 24])
+        };
+        add_humidity(&mut hours, years, pressure).unwrap();
+        let share = |hour: usize| hours[hour].relative_humidity.unwrap();
+        assert!((share(0) - 0.5).abs() < 0.001);
+        let seam = MONTH_DAYS[0] * 24;
+        assert!((0.51..1.0).contains(&share(seam - BLEND_H + 1)));
+        assert_eq!(share(seam + BLEND_H), 1.0);
+        assert!(add_humidity(&mut hours, years, |_, _| Ok(vec![0.0; 3])).is_err());
     }
 }

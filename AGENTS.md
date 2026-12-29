@@ -7,6 +7,7 @@ its own name, looks, texts and data. Never bring in material from VIP-Energy or 
 | --- | --- |
 | `crates/dygn-core` | Model, physics, rules (BFS 2026:9), files. Knows nothing about the interface |
 | `crates/dygn-app` | GPUI interface, report and export |
+| `crates/dygn-smhi` | Reads SMHI's open data: for the climate builder, and for an actual year in the program |
 | `tools/climate-builder` | Makes `crates/dygn-core/data/climate` from SMHI's open data |
 
 `site/` is the website, published from `main`. `tools/film/make.sh` films the real program for it.

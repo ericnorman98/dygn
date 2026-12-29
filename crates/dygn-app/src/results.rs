@@ -21,6 +21,7 @@ use rust_i18n::t;
 
 use crate::charts::{Curve, Mark, curves, legend_entry, months};
 use crate::fields::label;
+use crate::figures::{COST_COLUMNS, cost_rows, experience};
 use crate::flows::{ELECTRICITY, EMITTED, Flow, SUPPLIED, total};
 use crate::form::heading;
 use crate::format::{EnergyUnit, comparison, number};
@@ -129,6 +130,20 @@ fn balance_page(calculation: &Calculation, cx: &App) -> AnyElement {
             tr("flow.activity_electricity"),
             results.bought.activity_electricity,
         )]);
+    let costs = results.costs.as_ref().map(|costs| {
+        let rows = cost_rows(costs);
+        let last = rows.len() - 1;
+        let rows = rows.into_iter().enumerate();
+        v_flex()
+            .gap_3()
+            .child(heading(
+                tr("section.costs"),
+                Some(tr("chart.costs_hint")),
+                cx,
+            ))
+            .child(table_header(&COST_COLUMNS.map(tr), cx))
+            .children(rows.map(|(i, (name, values))| table_row(name, values, i == last, cx)))
+    });
     v_flex()
         .gap_8()
         .child(columns)
@@ -168,6 +183,7 @@ fn balance_page(calculation: &Calculation, cx: &App) -> AnyElement {
                     )
                 })),
         )
+        .children(costs)
         .into_any_element()
 }
 
@@ -276,6 +292,16 @@ fn flows_page(calculation: &Calculation, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+/// Averages over periods of so many hours, of the hours that somebody was there. 0 for a period
+/// with nobody there.
+fn percent_when_judged(shares: &[Option<f64>], hours: usize) -> Vec<f64> {
+    let periods = shares.chunks(hours).map(|period| {
+        let judged: Vec<f64> = period.iter().copied().flatten().collect();
+        100.0 * judged.iter().sum::<f64>() / judged.len().max(1) as f64
+    });
+    periods.collect()
+}
+
 /// Mean of every `size` values in turn.
 fn means(values: &[f64], size: usize) -> Vec<f64> {
     values
@@ -354,8 +380,8 @@ impl ResultView {
             values,
         };
         let outdoor = |hour: usize| calculation.climate.hours[hour].temperature_c;
-        let heating = |hour: usize| (hours[hour].heating_w + hours[hour].coil_heating_w) / 1000.0;
-        let cooling = |hour: usize| (hours[hour].cooling_w + hours[hour].coil_cooling_w) / 1000.0;
+        let heating = |hour: usize| hours[hour].heat_need_w() / 1000.0;
+        let cooling = |hour: usize| hours[hour].cooling_need_w() / 1000.0;
         let has_cooling = (0..HOURS_PER_YEAR).any(|hour| cooling(hour) > 0.0);
 
         let temperatures = vec![
@@ -385,6 +411,32 @@ impl ResultView {
             0x00C2_5A1C,
             duration(hours.iter().map(|h| h.operative_c)),
         )];
+        // Weather files don't always tell how humid the air is.
+        let knows_humidity = hours.iter().all(|h| h.relative_humidity.is_some());
+        let humidity = knows_humidity.then(|| {
+            let percent = |hour: usize| hours[hour].relative_humidity.unwrap_or_default() * 100.0;
+            vec![curve("humidity", 0x0045_83B5, values(&percent))]
+        });
+        let dissatisfied = &calculation.results.dissatisfied[zone];
+        let is_judged = dissatisfied.iter().any(Option::is_some);
+        let dissatisfied = is_judged.then(|| {
+            let percent = percent_when_judged(&dissatisfied[range.clone()], step);
+            vec![curve("dissatisfied", 0x008A_5A9E, percent)]
+        });
+        let experience = experience(&calculation.results, zone).into_iter();
+        let experience = v_flex()
+            .max_w(px(520.0))
+            .children(experience.map(|(key, value)| {
+                h_flex()
+                    .justify_between()
+                    .py_1()
+                    .border_b_1()
+                    .border_color(palette(cx).line)
+                    .text_size(px(13.0))
+                    .child(tr(key))
+                    .child(value)
+            }))
+            .into_any_element();
         let share = || -> Vec<Mark> {
             [0, 2000, 4000, 6000, HOURS_PER_YEAR]
                 .map(|hours| Mark {
@@ -414,6 +466,25 @@ impl ResultView {
                 "chart.powers",
                 "chart.powers_hint",
                 curves(powers, below(), 200.0, cx).into_any_element(),
+            ))
+            .children(humidity.map(|humidity| {
+                part(
+                    "chart.humidity",
+                    "chart.humidity_hint",
+                    curves(humidity, below(), 160.0, cx).into_any_element(),
+                )
+            }))
+            .children(dissatisfied.map(|dissatisfied| {
+                part(
+                    "chart.dissatisfied",
+                    "chart.dissatisfied_hint",
+                    curves(dissatisfied, below(), 160.0, cx).into_any_element(),
+                )
+            }))
+            .child(part(
+                "chart.experience",
+                "chart.experience_hint",
+                experience,
             ))
             .child(
                 h_flex()
@@ -689,10 +760,7 @@ pub fn typical_cells(project: &Project, zone: &Zone) -> Vec<String> {
         internal_load_w_m2,
         hot_water_kwh_m2,
     } = typical;
-    let is_cooled = std::iter::once(zone.operating_case)
-        .chain(zone.schedule.iter().map(|rule| rule.operating_case))
-        .filter_map(|id| project.operating_case(id))
-        .any(|case| case.cool_to_c.is_some());
+    let is_cooled = project.cases_of(zone).any(|case| case.cool_to_c.is_some());
     let cooling = match cool_to_c {
         Some(target) => format!("{} °C", number(target, 0)),
         None if is_cooled => tr("rule.scheduled_cooling").to_string(),
@@ -778,6 +846,18 @@ mod tests {
         assert_eq!(curve.first(), Some(&8759.0));
         assert_eq!(curve.last(), Some(&0.0));
         assert!(curve.is_sorted_by(|a, b| a >= b));
+    }
+
+    #[test]
+    fn hours_with_nobody_there_do_not_count_in_the_mean() {
+        let day = [None, Some(0.1), Some(0.2), None, None, None];
+        let near = |found: Vec<f64>, expected: &[f64]| {
+            assert_eq!(found.len(), expected.len());
+            let mut pairs = found.iter().zip(expected);
+            assert!(pairs.all(|(a, b)| (a - b).abs() < 1e-9), "{found:?}");
+        };
+        near(percent_when_judged(&day, 3), &[15.0, 0.0]);
+        near(percent_when_judged(&day[..3], 1), &[0.0, 10.0, 20.0]);
     }
 
     #[test]

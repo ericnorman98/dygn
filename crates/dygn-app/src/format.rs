@@ -8,12 +8,22 @@ use crate::text::tr;
 const THOUSANDS_SPACE: char = '\u{a0}';
 const MINUS: char = '\u{2212}';
 
+/// With a decimal point and no other signs. Rounding to zero leaves no minus sign behind.
+pub fn rounded(value: f64, decimals: usize) -> String {
+    let text = format!("{value:.decimals$}");
+    if text.contains(|c: char| ('1'..='9').contains(&c)) {
+        text
+    } else {
+        text.trim_start_matches('-').to_owned()
+    }
+}
+
 pub fn number(value: f64, decimals: usize) -> String {
-    let text = format!("{:.decimals$}", value.abs());
-    let (whole, fraction) = text.split_once('.').unwrap_or((&text, ""));
+    let text = rounded(value, decimals);
+    let digits = text.strip_prefix('-').unwrap_or(&text);
+    let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
     let mut result = String::new();
-    // Rounding to zero must not leave a minus sign behind.
-    if value < 0.0 && text.contains(|c: char| ('1'..='9').contains(&c)) {
+    if digits.len() < text.len() {
         result.push(MINUS);
     }
     for (i, digit) in whole.chars().enumerate() {
@@ -180,6 +190,14 @@ mod tests {
         for bad in ["", "5", "0/1", "31/4", "1/13", "1/0", "a/b", "1 m"] {
             assert_eq!(parse_day(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn what_rounds_to_zero_has_no_minus_sign() {
+        assert_eq!(rounded(-0.3, 0), "0");
+        assert_eq!(rounded(-0.6, 0), "-1");
+        assert_eq!(rounded(-1234.56, 1), "-1234.6");
+        assert_eq!(number(-0.04, 1), "0,0");
     }
 
     #[test]

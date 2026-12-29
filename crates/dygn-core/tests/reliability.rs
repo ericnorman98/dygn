@@ -41,7 +41,7 @@ fn daytime(operating_case: u32) -> ScheduleRule {
 #[test]
 fn undersizing_the_radiators_cannot_turn_a_failure_into_a_pass() {
     let mut project = example_house();
-    project.plant.heat_pump = None;
+    project.plant.heat_pumps.clear();
     let climate = climate();
     let full = check(&project, &climate, LEVEL).unwrap();
     let energy = full.energy_performance.as_ref().unwrap();
@@ -70,7 +70,10 @@ fn a_hot_office_with_no_cooling_estimate_cannot_pass_as_if_it_were_at_23_c() {
     // The envelope and the power for heating don't depend on the cooling.
     assert!(uncooled.mean_u.is_met().is_some());
     assert!(uncooled.electric_power.is_met().is_some());
-    project.plant.cooling = Some(CoolingSource::Chiller { cop: 3.0 });
+    project.plant.cooling = Some(CoolingSource::Chiller {
+        cop: 3.0,
+        rated: None,
+    });
     project.zones[0].max_cooling_w = Some(0.0);
     let rules = check(&project, &climate, LEVEL).unwrap();
     assert!(rules.typical.year.cooling > 0.0);
@@ -84,7 +87,10 @@ fn a_hot_office_with_no_cooling_estimate_cannot_pass_as_if_it_were_at_23_c() {
 #[test]
 fn scheduled_cooling_and_building_electricity_are_counted_in_a_house() {
     let mut project = example_house();
-    project.plant.cooling = Some(CoolingSource::Chiller { cop: 3.0 });
+    project.plant.cooling = Some(CoolingSource::Chiller {
+        cop: 3.0,
+        rated: None,
+    });
     project.zones[0].schedule.push(daytime(2));
     project.operating_cases[0].air_out_above_c = None;
     let typical = check(&project, &climate(), LEVEL).unwrap().typical;
@@ -143,7 +149,7 @@ fn design_power_respects_the_frost_limit_on_recovery() {
     let (climate, winter) = (climate(), cold_winter());
     let mut project = balanced_house();
     project.air_handling_units[0].coldest_exhaust_c = 1.0;
-    project.plant.heat_pump = None;
+    project.plant.heat_pumps.clear();
     let power = |p: &Project| {
         check_in_winter(p, &climate, &winter, LEVEL)
             .unwrap()
@@ -162,9 +168,9 @@ fn design_power_respects_the_frost_limit_on_recovery() {
 fn an_exhaust_pump_cannot_take_the_same_heat_twice_at_design_conditions() {
     let (climate, winter) = (climate(), cold_winter());
     let mut project = balanced_house();
-    project.plant.heat_pump.as_mut().unwrap().source = HeatSource::ExhaustAir { coldest_c: 1.0 };
+    project.plant.heat_pumps[0].source = HeatSource::ExhaustAir { coldest_c: 1.0 };
     let with_pump = check_in_winter(&project, &climate, &winter, LEVEL).unwrap();
-    project.plant.heat_pump = None;
+    project.plant.heat_pumps.clear();
     let direct = check_in_winter(&project, &climate, &winter, LEVEL).unwrap();
     // The heat recovery already leaves the exhaust at the pump's lower temperature limit.
     assert!((with_pump.electric_power.value - direct.electric_power.value).abs() < 1e-6);
@@ -206,6 +212,7 @@ fn a_collector_cannot_credit_solar_energy_from_warm_air_in_the_dark() {
         wind_direction_deg: 0.0,
         global_horizontal_w_m2: 0.0,
         direct_normal_w_m2: 0.0,
+        relative_humidity: None,
     });
     let mut project = example_house();
     let without = calculate(&project, &climate).unwrap();
@@ -242,6 +249,7 @@ fn a_passive_office_that_stays_cool_needs_no_invented_chiller() {
         wind_direction_deg: 0.0,
         global_horizontal_w_m2: 0.0,
         direct_normal_w_m2: 0.0,
+        relative_humidity: None,
     });
     let typical = check(&project, &climate, LEVEL).unwrap().typical;
     assert_eq!(typical.year.cooling, 0.0);
@@ -296,7 +304,7 @@ fn an_operating_case_shared_by_two_categories_gets_independent_typical_values() 
 fn independent_zones_use_their_own_design_temperature_differences() {
     let (climate, winter) = (climate(), cold_winter());
     let mut house = balanced_house();
-    house.plant.heat_pump = None;
+    house.plant.heat_pumps.clear();
     let mut store = house.clone();
     store.zones[0].category = Category::Other;
     store.zones[0].windows.clear();
@@ -317,20 +325,18 @@ fn independent_zones_use_their_own_design_temperature_differences() {
 
 #[test]
 fn an_exhaust_air_pump_without_a_source_must_leave_the_load_to_the_boiler() {
-    use dygn_core::systems::{ExhaustAir, run_heat_pump};
+    use dygn_core::systems::{Delivered, Sources, run_heat_pumps};
 
-    let mut pump = example_house().plant.heat_pump.unwrap();
+    let mut pump = example_house().plant.heat_pumps.remove(0);
     pump.source = HeatSource::ExhaustAir { coldest_c: 1.0 };
     // A very low part-load COP can hit the model's lower bound of 1.
     pump.rated_cop = 1.1;
-    let loads = run_heat_pump(
-        &pump,
-        -25.0,
-        ExhaustAir::default(),
-        (500.0, 60.0),
-        (1000.0, 55.0),
-    );
-    assert_eq!(loads, (0.0, 0.0, 0.0));
+    let sources = Sources {
+        outdoor_c: -25.0,
+        ..Default::default()
+    };
+    let loads = run_heat_pumps(&[pump], &sources, (500.0, 60.0), (1000.0, 55.0));
+    assert_eq!(loads, Delivered::default());
 }
 
 #[test]
@@ -345,6 +351,7 @@ fn unmet_hours_follow_the_schedule_and_exclude_warmup_and_passive_hours() {
         wind_direction_deg: 0.0,
         global_horizontal_w_m2: 0.0,
         direct_normal_w_m2: 0.0,
+        relative_humidity: None,
     });
     let full = calculate(&project, &climate).unwrap();
     assert_eq!(full.simulation.unmet_hours[0], Default::default());
@@ -359,7 +366,10 @@ fn cooling_that_holds_23_c_keeps_the_24_c_windows_closed() {
     let mut project = example_house();
     project.zones[0].category = Category::Office;
     project.operating_cases[0].cool_to_c = Some(23.0);
-    project.plant.cooling = Some(CoolingSource::Chiller { cop: 3.0 });
+    project.plant.cooling = Some(CoolingSource::Chiller {
+        cop: 3.0,
+        rated: None,
+    });
     let climate = climate();
     let active = calculate(&project, &climate).unwrap();
     let typical = check(&project, &climate, LEVEL).unwrap().typical;
@@ -411,7 +421,10 @@ fn at_the_same_temperature_free_cooling_still_gets_priority() {
 fn night_cooling_below_the_typical_heating_temperature_still_gets_a_verdict() {
     let mut project = example_house();
     project.zones[0].category = Category::Office;
-    project.plant.cooling = Some(CoolingSource::Chiller { cop: 3.0 });
+    project.plant.cooling = Some(CoolingSource::Chiller {
+        cop: 3.0,
+        rated: None,
+    });
     let night = &mut project.operating_cases[2];
     night.heat_to_c = 18.0;
     night.air_out_above_c = Some(20.0);

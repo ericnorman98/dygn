@@ -7,20 +7,21 @@
 
 mod design;
 mod places;
-mod smhi;
 mod temperature;
 mod typical_year;
 
-use std::fmt::Write as _;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::thread;
 
 use anyhow::{Context, Result, anyhow, ensure};
+use dygn_core::climate::Climate;
+use dygn_smhi::humidity::Vapour;
+use dygn_smhi::{Client, Observation, Radiation, Series};
 
 use places::{PLACES, Place, Position, STATIONS, Station, Temperature};
-use smhi::{Client, Observation, Radiation, Series};
 use temperature::{Region, hourly_neighbours};
-use typical_year::{Record, build};
+use typical_year::{Record, add_humidity, build};
 
 const FIRST_YEAR: i32 = 2006;
 /// The stations around Västmanland have all measured every hour since the autumn of 2009.
@@ -86,11 +87,19 @@ fn first_year(place: &Place) -> i32 {
     }
 }
 
+fn on_the_map(place: &Place) -> dygn_smhi::Position {
+    dygn_smhi::Position {
+        latitude_deg: place.latitude_deg,
+        longitude_deg: place.longitude_deg,
+    }
+}
+
 fn fetch(client: &Client, place: &Place, temperature: Series) -> Result<Record> {
+    let position = on_the_map(place);
     let radiation = |kind: Radiation| -> Result<Series> {
         let mut all = Series::new();
         for year in first_year(place) - 1..=LAST_YEAR {
-            all.extend(client.radiation(place, kind, year)?);
+            all.extend(client.radiation(position, kind, year)?);
         }
         Ok(all)
     };
@@ -106,57 +115,49 @@ fn fetch(client: &Client, place: &Place, temperature: Series) -> Result<Record> 
 fn write_place(
     client: &Client,
     region: Option<&Region>,
+    vapour: &Vapour,
     place: &Place,
     directory: &Path,
 ) -> Result<String> {
     let (temperature, origin) = temperature(client, region, place)?;
     let record = fetch(client, place, temperature)?;
-    let first_year = first_year(place);
-    let year = build(&record, first_year..=LAST_YEAR)?;
+    let mut year = build(&record, first_year(place)..=LAST_YEAR)?;
+    let first_year = year.first_year;
 
-    let join = |values: &mut dyn Iterator<Item = String>| values.collect::<Vec<_>>().join(";");
-    let mut csv = String::new();
-    writeln!(csv, "name;{}", place.name)?;
-    writeln!(csv, "latitude_deg;{}", place.latitude_deg)?;
-    writeln!(csv, "longitude_deg;{}", place.longitude_deg)?;
-    writeln!(
-        csv,
-        "source;{origin} och STRÅNG {first_year}–{LAST_YEAR}, bearbetat till ett typår"
-    )?;
-    writeln!(
-        csv,
-        "chosen_years;{}",
-        join(&mut year.chosen_years.iter().map(i32::to_string))
-    )?;
-    writeln!(
-        csv,
-        "temperature_c;wind_speed_m_s;wind_direction_deg;global_horizontal_w_m2;direct_normal_w_m2"
-    )?;
-    for hour in &year.hours {
-        writeln!(
-            csv,
-            "{:.1};{:.1};{:.0};{:.0};{:.0}",
-            hour.temperature_c,
-            hour.wind_speed_m_s,
-            hour.wind_direction_deg,
-            hour.global_horizontal_w_m2,
-            hour.direct_normal_w_m2
-        )?;
-    }
+    let mut humidity_stations = BTreeSet::new();
+    add_humidity(&mut year.hours, year.chosen_years, |year, month| {
+        let (pressure_pa, station) = vapour.month_pa(on_the_map(place), year, month)?;
+        humidity_stations.insert(station.to_string());
+        Ok(pressure_pa)
+    })?;
+    let humidity_stations: Vec<String> = humidity_stations.into_iter().collect();
+
+    let climate = Climate {
+        name: place.name.to_owned(),
+        source: format!(
+            "{origin} och STRÅNG {first_year}–{LAST_YEAR}, bearbetat till ett typår. Luftfuktighet från {}",
+            humidity_stations.join(", ")
+        ),
+        latitude_deg: place.latitude_deg,
+        longitude_deg: place.longitude_deg,
+        utc_offset_h: 1.0,
+        actual_year: None,
+        hours: year.hours,
+    };
+    let csv = climate.to_library_csv(year.chosen_years);
     let path = directory.join(format!("{}.csv", place.id));
     std::fs::write(&path, csv).with_context(|| format!("write {}", path.display()))?;
 
-    let count = year.hours.len() as f64;
-    let mean = year.hours.iter().map(|h| h.temperature_c).sum::<f64>() / count;
-    let global = year
-        .hours
-        .iter()
-        .map(|h| h.global_horizontal_w_m2)
-        .sum::<f64>()
-        / 1000.0;
+    let mean = |value: fn(&dygn_core::climate::Weather) -> f64| {
+        climate.hours.iter().map(value).sum::<f64>() / climate.hours.len() as f64
+    };
     Ok(format!(
-        "{:<15} mean {mean:5.1} C  global {global:5.0} kWh/m2  years {:?}",
-        place.name, year.chosen_years
+        "{:<15} mean {:5.1} C  global {:5.0} kWh/m2  humidity {:3.0} %  years {:?}",
+        place.name,
+        mean(|h| h.temperature_c),
+        mean(|h| h.global_horizontal_w_m2) * 8.76,
+        mean(|h| h.relative_humidity.unwrap_or(f64::NAN)) * 100.0,
+        year.chosen_years
     ))
 }
 
@@ -168,12 +169,15 @@ fn write_places(client: &Client, places: &[&Place], directory: &Path) -> Result<
     } else {
         Some(Region::fetch(client)?)
     };
+    let vapour = Vapour::new(client)?;
     let mut failures = 0;
     for group in places.chunks(PLACES_AT_A_TIME) {
         let results: Vec<_> = thread::scope(|scope| {
             let running: Vec<_> = group
                 .iter()
-                .map(|place| scope.spawn(|| write_place(client, region.as_ref(), place, directory)))
+                .map(|place| {
+                    scope.spawn(|| write_place(client, region.as_ref(), &vapour, place, directory))
+                })
                 .collect();
             running
                 .into_iter()
