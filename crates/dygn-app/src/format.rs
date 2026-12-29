@@ -106,14 +106,98 @@ fn without_thousands(text: &str, decimal: usize) -> Option<String> {
     is_grouped.then(|| format!("{}.{fraction}", whole.replace(sign, "")))
 }
 
-/// Reads a number that may be followed by the unit of its field: 120 mm or 0,18 W/m²K.
+/// Reads a number that may be followed by the unit of its field, 120 mm or 0,18 W/m²K, or a sum of
+/// products to work out: 18*3 - 2*1,2.
 pub fn parse_with_unit(text: &str, unit: &str) -> Option<f64> {
     let plain = |text: &str| -> String {
         let text = text.replace('²', "2").replace('³', "3").to_lowercase();
         text.split_whitespace().collect()
     };
     let (text, unit) = (plain(text), plain(unit));
-    parse(text.strip_suffix(unit.as_str()).unwrap_or(&text))
+    let text = text.strip_suffix(unit.as_str()).unwrap_or(&text);
+    parse(text).or_else(|| calculate(text))
+}
+
+/// Works out +, -, *, x, / and parentheses, in the usual order.
+fn calculate(text: &str) -> Option<f64> {
+    let text = text.replace(MINUS, "-").replace(['x', '×'], "*");
+    let mut rest = text.as_str();
+    let value = sum(&mut rest)?;
+    (rest.is_empty() && value.is_finite()).then_some(value)
+}
+
+/// Takes one of the signs from the front of the text.
+fn take_sign(rest: &mut &str, signs: [char; 2]) -> Option<char> {
+    let sign = rest.chars().next().filter(|c| signs.contains(c))?;
+    *rest = &rest[sign.len_utf8()..];
+    Some(sign)
+}
+
+fn sum(rest: &mut &str) -> Option<f64> {
+    let mut value = product(rest)?;
+    while let Some(sign) = take_sign(rest, ['+', '-']) {
+        let term = product(rest)?;
+        value += if sign == '+' { term } else { -term };
+    }
+    Some(value)
+}
+
+fn product(rest: &mut &str) -> Option<f64> {
+    let mut value = factor(rest)?;
+    while let Some(sign) = take_sign(rest, ['*', '/']) {
+        let next = factor(rest)?;
+        value = if sign == '*' {
+            value * next
+        } else {
+            value / next
+        };
+    }
+    Some(value)
+}
+
+fn factor(rest: &mut &str) -> Option<f64> {
+    if let Some(inner) = rest.strip_prefix('-') {
+        *rest = inner;
+        return factor(rest).map(|value| -value);
+    }
+    if let Some(inner) = rest.strip_prefix('(') {
+        *rest = inner;
+        let value = sum(rest)?;
+        *rest = rest.strip_prefix(')')?;
+        return Some(value);
+    }
+    let end = rest
+        .find(|c: char| !c.is_ascii_digit() && !",.".contains(c))
+        .unwrap_or(rest.len());
+    let (number, after) = rest.split_at(end);
+    *rest = after;
+    parse(number)
+}
+
+/// The points of the compass, clockwise from the north, as keys of their names.
+const COMPASS: [&str; 8] = ["n", "ne", "e", "se", "s", "sw", "w", "nw"];
+
+/// The point nearest to a direction.
+pub fn compass_point(azimuth_deg: f64) -> &'static str {
+    let turned = (azimuth_deg / 45.0).round().rem_euclid(8.0);
+    COMPASS[turned as usize % COMPASS.len()]
+}
+
+/// Reads a direction: 135, 135°, SO or sydost, and Ö for O.
+pub fn parse_direction(text: &str) -> Option<f64> {
+    let text = text.trim().to_lowercase();
+    let point = COMPASS.iter().position(|point| {
+        let is_called = |name: &str| tr(&format!("{name}.{point}")).to_lowercase() == text;
+        is_called("compass") || is_called("compass_name")
+    });
+    let point = point.or_else(|| {
+        let with_o = text.replace('ö', "o");
+        let mut points = COMPASS.iter();
+        points.position(|point| tr(&format!("compass.{point}")).to_lowercase() == with_o)
+    });
+    point
+        .map(|point| point as f64 * 45.0)
+        .or_else(|| parse_with_unit(&text, "°"))
 }
 
 /// A whole hour from 0 to 24: 7, 07, 7:00 or 07.00.
@@ -260,6 +344,45 @@ mod tests {
         assert_eq!(parse_with_unit("35%", "%"), Some(35.0));
         assert_eq!(parse_with_unit("35", ""), Some(35.0));
         assert_eq!(parse_with_unit("12 cm", "mm"), None);
+    }
+
+    #[test]
+    fn a_sum_of_measurements_is_worked_out() {
+        for (text, value) in [
+            ("18*3-2*1,2", 51.6),
+            ("2 x 4,5 m", 9.0),
+            ("(3 + 5) / 2", 4.0),
+            ("10 - 2 - 3", 5.0),
+            ("-2*-3", 6.0),
+            ("1 200 + 1", 1201.0),
+        ] {
+            let read = parse_with_unit(text, "m").unwrap();
+            assert!((read - value).abs() < 1e-9, "{text}: {read}");
+        }
+        for bad in ["18*", "*3", "(2+3", "2+3)", "1/0", "2**3", "4 5+a", "()"] {
+            assert_eq!(parse_with_unit(bad, "m"), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_direction_can_be_a_point_of_the_compass() {
+        for (text, azimuth_deg) in [
+            ("N", 0.0),
+            ("no", 45.0),
+            ("Ö", 90.0),
+            ("SO", 135.0),
+            ("sydost", 135.0),
+            ("sv", 225.0),
+            ("NV", 315.0),
+            ("200°", 200.0),
+            ("12,5", 12.5),
+        ] {
+            assert_eq!(parse_direction(text), Some(azimuth_deg), "{text}");
+        }
+        assert_eq!(parse_direction("uppåt"), None);
+        assert_eq!(parse_direction(""), None);
+        let points = [0.0, 22.4, 22.6, 180.0, 337.6, 360.0].map(compass_point);
+        assert_eq!(points, ["n", "n", "ne", "s", "n", "n"]);
     }
 
     #[test]

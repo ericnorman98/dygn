@@ -10,8 +10,8 @@ use crate::conduction::{Slab, outward_share, u_value};
 use crate::ground::GroundFloor;
 pub use crate::model::Level;
 use crate::model::{
-    AirHandlingUnit, Category, Construction, EnergyCarrier, Exposure, HumidifierHeat, Layer,
-    OperatingCase, Part, Project, ThermalBridge, Zone,
+    AirHandlingUnit, Category, Construction, EnergyCarrier, Exposure, HumidifierHeat, Id, Layer,
+    OperatingCase, Part, Project, Zone,
 };
 use crate::moist_air::{EVAPORATION_J_KG, at_relative_humidity_kg_kg, saturated_kg_kg};
 use crate::resolve::resolved;
@@ -458,6 +458,31 @@ pub fn with_typical_use(project: &Project) -> Project {
     typical
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LossKind {
+    Part,
+    Window,
+    ThermalBridge,
+}
+
+/// What one part of the envelope lets through per degree.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Loss {
+    pub zone: Id,
+    pub kind: LossKind,
+    pub name: String,
+    /// U in W/m²K, or for a thermal bridge Ψ in W/mK or χ in W/K.
+    pub transmittance: f64,
+    /// Area in m², or for a thermal bridge its length in m or how many there are.
+    pub size: f64,
+}
+
+impl Loss {
+    pub fn w_k(&self) -> f64 {
+        self.transmittance * self.size
+    }
+}
+
 /// Heat losses per degree through the envelope, and its inner area.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Envelope {
@@ -495,33 +520,46 @@ impl Envelope {
         })
     }
 
-    pub fn of(project: &Project, zones: &[Zone]) -> Self {
-        let mut envelope = Self {
-            loss_w_k: 0.0,
-            area_m2: 0.0,
-        };
+    /// Every part of the envelope by itself.
+    pub fn losses(project: &Project, zones: &[Zone]) -> Vec<Loss> {
+        let mut losses = Vec::new();
         for zone in zones {
+            let mut add = |kind, name: &str, transmittance, size| {
+                losses.push(Loss {
+                    zone: zone.id,
+                    kind,
+                    name: name.to_owned(),
+                    transmittance,
+                    size,
+                });
+            };
             for part in &zone.parts {
-                let Some(u) = Self::part_u_w_m2k(project, part) else {
-                    continue;
-                };
-                envelope.loss_w_k += u * part.area_m2;
-                envelope.area_m2 += part.area_m2;
+                if let Some(u) = Self::part_u_w_m2k(project, part) {
+                    add(LossKind::Part, &part.name, u, part.area_m2);
+                }
             }
             for window in &zone.windows {
-                let u = project
-                    .window_type(window.window_type)
-                    .map_or(0.0, |w| w.u_w_m2k);
-                envelope.loss_w_k += u * window.area_m2;
-                envelope.area_m2 += window.area_m2;
+                let window_type = project.window_type(window.window_type);
+                let u = window_type.map_or(0.0, |w| w.u_w_m2k);
+                add(LossKind::Window, &window.name, u, window.area_m2);
             }
-            envelope.loss_w_k += zone
-                .thermal_bridges
-                .iter()
-                .map(ThermalBridge::loss_w_k)
-                .sum::<f64>();
+            for bridge in &zone.thermal_bridges {
+                let kind = LossKind::ThermalBridge;
+                add(kind, &bridge.name, bridge.psi_w_mk, bridge.length_m);
+            }
         }
-        envelope
+        losses
+    }
+
+    pub fn of(project: &Project, zones: &[Zone]) -> Self {
+        let losses = Self::losses(project, zones);
+        let areas = losses
+            .iter()
+            .filter(|loss| loss.kind != LossKind::ThermalBridge);
+        Self {
+            loss_w_k: losses.iter().map(Loss::w_k).sum(),
+            area_m2: areas.map(|loss| loss.size).sum(),
+        }
     }
 
     pub fn mean_u_w_m2k(&self) -> f64 {

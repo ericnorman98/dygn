@@ -84,7 +84,8 @@ mod film {
         film.press("escape")?;
         film.wait(0.5)?;
 
-        film.click("Yttervägg, träregel 290", Role::TreeItem)?;
+        film.click(&tr("nav.constructions"), Role::TreeItem)?;
+        film.click("Yttervägg, träregel 290", Role::Button)?;
         film.say("film.wall");
         film.wait(1.8)?;
         film.say("film.insulation");
@@ -105,6 +106,7 @@ mod film {
         film.look(WHOLE, 1.0)?;
 
         film.click("Bostad", Role::TreeItem)?;
+        film.click_part("section.parts")?;
         film.say("film.zone");
         film.wait(3.2)?;
 
@@ -232,6 +234,21 @@ mod film {
                 self.frame()?;
             }
             Ok(())
+        }
+
+        /// A part of the zone, whose tab also tells how many rows it holds.
+        fn click_part(&mut self, key: &str) -> Result<()> {
+            let name = tr(key);
+            let label = self.act(|window, cx| {
+                window.render_frame(cx);
+                let mut labels = window.elements().into_iter().filter_map(|element| {
+                    let is_tab = element.role() == Some(Role::Tab);
+                    is_tab.then(|| element.label().map(|label| label.to_string()))?
+                });
+                labels.find(|label| label.starts_with(name.as_ref()))
+            })?;
+            let label = label.ok_or_else(|| format!("no part is called {name}"))?;
+            self.click(&label, Role::Tab)
         }
 
         fn click(&mut self, label: &str, role: Role) -> Result<()> {

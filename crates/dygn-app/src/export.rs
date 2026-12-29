@@ -17,14 +17,15 @@ use rust_i18n::t;
 
 use crate::charts::axis;
 use crate::detail::{Drawing, LINE, figures, note};
-use crate::figures::{COST_COLUMNS, TOO_WARM_C, cost_rows, experience};
-use crate::flows::{ELECTRICITY, EMITTED, Flow, SUPPLIED, total};
-use crate::format::{comparison, day, editable, exact, number, rounded};
+use crate::figures::{COST_COLUMNS, TOO_WARM_C, cost_rows, experience, key_figures};
+use crate::flows::{ELECTRICITY, EMITTED, Flow, SUPPLIED, bought_electricity, total};
+use crate::format::{comparison, compass_point, day, editable, exact, number, rounded};
 use crate::lists::is_used;
 use crate::nav::List;
 use crate::pages::weekdays;
 use crate::results::{
-    SMALLEST_SHOWN_KWH, TYPICAL_USE, flow_unit, flows_hint, typical_cells, typical_use_hint,
+    SMALLEST_SHOWN_KWH, TYPICAL_USE, ZONE_COLUMNS, bought_rows, flow_unit, flows_hint, loss_tables,
+    typical_cells, typical_use_hint, zone_cells,
 };
 use crate::session::Calculation;
 use crate::text::{self, tr};
@@ -162,18 +163,26 @@ fn months_chart(months: &[Balance; 12]) -> String {
     svg + "</svg>"
 }
 
-fn flow_table(flows: &[Flow], calculation: &Calculation, has_total: bool) -> String {
+/// The flows of the year and its months, with a last row that sums them up.
+fn flow_table(
+    flows: &[Flow],
+    calculation: &Calculation,
+    (last, sum): (&str, &dyn Fn(&Balance) -> f64),
+) -> String {
     let results = &calculation.results;
     let unit = flow_unit(results);
-    let periods = || results.months.iter().chain([&results.year]);
+    let periods = || std::iter::once(&results.year).chain(&results.months);
     let month_keys: Vec<String> = (1..=12)
         .map(|month| format!("month.short_{month}"))
         .collect();
-    let header: Vec<&str> = std::iter::once("table.flow")
+    let header: Vec<&str> = ["table.flow", "table.year"]
+        .into_iter()
         .chain(month_keys.iter().map(String::as_str))
-        .chain(["table.year"])
         .collect();
-    let mut rows: Vec<Vec<String>> = flows
+    let last = std::iter::once(tr(last).to_string())
+        .chain(periods().map(|b| unit.show(sum(b))))
+        .collect();
+    let rows = flows
         .iter()
         .filter(|flow| periods().any(|b| (flow.value)(b) > 0.0))
         .map(|flow| {
@@ -181,15 +190,8 @@ fn flow_table(flows: &[Flow], calculation: &Calculation, has_total: bool) -> Str
                 .chain(periods().map(|b| unit.show((flow.value)(b))))
                 .collect()
         })
-        .collect();
-    if has_total {
-        rows.push(
-            std::iter::once(tr("chart.total").to_string())
-                .chain(periods().map(|b| unit.show(total(flows, b))))
-                .collect(),
-        );
-    }
-    table(&header, rows)
+        .chain([last]);
+    with_sum(&table(&header, rows))
 }
 
 fn legend(flows: &[Flow], months: &[Balance; 12]) -> String {
@@ -209,6 +211,96 @@ fn legend(flows: &[Flow], months: &[Balance; 12]) -> String {
 
 fn paragraph(text: &str) -> String {
     format!("<p>{}</p>", escape(text))
+}
+
+/// What isn't met has to stand out from what is, on paper as well. The verdict ends its cell.
+fn with_failures(table: &str) -> String {
+    let not_met = text::verdict(Some(false));
+    table.replace(
+        &format!("{not_met}</td>"),
+        &format!("<strong>{not_met}</strong></td>"),
+    )
+}
+
+/// A table whose last row sums up the others.
+fn with_sum(table: &str) -> String {
+    table.replacen("<table class=\"", "<table class=\"summed ", 1)
+}
+
+/// What most readers look for: the verdicts, and the figures that the program shows beside them.
+fn summary(calculation: &Calculation) -> String {
+    let mut rows = Vec::new();
+    if let Ok(rules) = &calculation.rules {
+        let line = |key: &str, r: &Requirement, unit: &str, decimals: usize| {
+            let (actual, limit) = comparison(r, decimals);
+            let limit = limit.map_or_else(String::new, |limit| {
+                format!(" ({} {limit})", tr("rule.at_most"))
+            });
+            let verdict = text::verdict(r.is_met());
+            vec![
+                tr(&format!("rule.{key}")).to_string(),
+                format!("{actual} {unit}{limit}. {verdict}"),
+            ]
+        };
+        let not_judged = || {
+            let name = tr("rule.energy_performance").to_string();
+            vec![name, tr("report.not_judged").to_string()]
+        };
+        rows.push(rules.energy_performance.as_ref().map_or_else(
+            |_| not_judged(),
+            |energy| line("energy_performance", energy, "kWh/m²", 1),
+        ));
+        rows.push(line("mean_u", &rules.mean_u, "W/m²K", 2));
+        rows.push(line("electric_power", &rules.electric_power, "W/m²", 1));
+        rows.push(vec![
+            tr("rule.fossil_free").to_string(),
+            text::verdict(rules.is_fossil_rule_met()).to_string(),
+        ]);
+    }
+    let figures = key_figures(&calculation.results).into_iter();
+    rows.extend(figures.map(|(key, value)| vec![tr(key).to_string(), value]));
+    with_failures(&table(&[], rows)) + &paragraph(&tr("report.powers_hint"))
+}
+
+/// What each zone needs, when there is more than one.
+fn zones(calculation: &Calculation) -> String {
+    let zones = &calculation.project.zones;
+    if zones.len() < 2 {
+        return String::new();
+    }
+    let rows = zones.iter().zip(&calculation.results.simulation.zones);
+    let rows = rows.map(|(zone, hours)| {
+        let name = std::iter::once(zone.name.clone());
+        name.chain(zone_cells(zone, hours)).collect()
+    });
+    format!("<h2>{}</h2>", escape(&tr("nav.zones"))) + &table(&ZONE_COLUMNS, rows)
+}
+
+fn losses(project: &Project) -> String {
+    // Each part has its loss among the inputs.
+    let kinds = loss_tables(project).into_iter().map(|losses| {
+        let [loss, share] = losses.sum;
+        vec![tr(losses.title).to_string(), loss, share]
+    });
+    let header = ["field.name", "field.loss", "table.share"];
+    paragraph(&tr("report.losses_hint")) + &table(&header, kinds) + &whole_envelope(project)
+}
+
+fn whole_envelope(project: &Project) -> String {
+    let envelope = Envelope::of(project, &project.zones);
+    table(
+        &[],
+        [
+            vec![
+                tr("report.envelope_area").to_string(),
+                format!("{} m²", number(envelope.area_m2, 1)),
+            ],
+            vec![
+                tr("report.envelope_loss").to_string(),
+                format!("{} W/K", number(envelope.loss_w_k, 2)),
+            ],
+        ],
+    )
 }
 
 fn rules(calculation: &Calculation) -> String {
@@ -266,6 +358,7 @@ fn rules(calculation: &Calculation) -> String {
             fossil,
         ],
     );
+    let requirements = with_failures(&requirements);
     let fact = |key: &str, value: String| vec![tr(&format!("rule.{key}")).to_string(), value];
     let facts = table(
         &[],
@@ -279,6 +372,15 @@ fn rules(calculation: &Calculation) -> String {
         ],
     );
     let typical = &rules.typical;
+    let sum = rules.energy_performance.as_ref().ok().map(|energy| {
+        vec![
+            tr("rule.energy_performance").to_string(),
+            String::new(),
+            String::new(),
+            format!("{} kWh/m²", number(energy.value, 2)),
+        ]
+    });
+    let carriers = typical.bought.building.iter();
     let carriers = table(
         &[
             "table.carrier",
@@ -286,16 +388,18 @@ fn rules(calculation: &Calculation) -> String {
             "table.weight",
             "table.weighted",
         ],
-        typical.bought.building.iter().map(|(carrier, kwh)| {
-            let weight = weighting_factor(*carrier);
-            let per_area = kwh / typical.floor_area_m2;
-            vec![
-                text::carrier(*carrier).to_string(),
-                format!("{} kWh/m²", number(per_area, 2)),
-                number(weight, 1),
-                format!("{} kWh/m²", number(weight * per_area, 2)),
-            ]
-        }),
+        carriers
+            .map(|(carrier, kwh)| {
+                let weight = weighting_factor(*carrier);
+                let per_area = kwh / typical.floor_area_m2;
+                vec![
+                    text::carrier(*carrier).to_string(),
+                    format!("{} kWh/m²", number(per_area, 2)),
+                    number(weight, 1),
+                    format!("{} kWh/m²", number(weight * per_area, 2)),
+                ]
+            })
+            .chain(sum),
     );
     let mut html = paragraph(&tr("report.scope")) + &requirements;
     if let Err(missing) = &rules.energy_performance {
@@ -308,7 +412,7 @@ fn rules(calculation: &Calculation) -> String {
     // Without the cooling, the parts would add up to a number that isn't the answer.
     if rules.energy_performance.is_ok() {
         html += &sub_heading("rule.weighting");
-        html += &carriers;
+        html += &with_sum(&carriers);
     }
     html += &sub_heading("report.typical_use");
     html += &paragraph(&typical_use_hint(project));
@@ -479,7 +583,7 @@ fn area(area_m2: f64) -> String {
 /// for it: BFS 2026:9, chapter 1, sections 20 and 23.
 fn inputs(project: &Project) -> String {
     let kilowatts = |watts: Option<f64>| exact_or_dash(watts.map(|watts| watts / 1000.0));
-    let mut html = sub_heading("report.inputs_zones");
+    let mut html = surroundings(project) + &sub_heading("report.inputs_zones");
     html += &table_with_texts(
         2,
         &[
@@ -868,7 +972,7 @@ fn systems(project: &Project) -> String {
         let text = t!(
             "report.collector",
             area = exact(collector.area_m2),
-            azimuth = exact(collector.orientation.azimuth_deg),
+            azimuth = azimuth(collector.orientation.azimuth_deg),
             tilt = exact(collector.orientation.tilt_deg),
             efficiency = percent(collector.zero_loss_efficiency),
             loss = exact(collector.loss_w_m2k),
@@ -880,7 +984,7 @@ fn systems(project: &Project) -> String {
         let text = t!(
             "report.cells",
             power = kilo(cells.peak_power_w),
-            azimuth = exact(cells.orientation.azimuth_deg),
+            azimuth = azimuth(cells.orientation.azimuth_deg),
             tilt = exact(cells.orientation.tilt_deg),
             ratio = percent(cells.performance_ratio)
         );
@@ -895,21 +999,39 @@ fn systems(project: &Project) -> String {
         );
         add("section.battery", text.into_owned());
     }
-    let site = &project.site;
-    let text = t!(
-        "report.site_values",
-        wind = percent(site.wind_share),
-        ground = percent(site.ground_reflectance),
-        conductivity = exact(site.ground_conductivity_w_mk)
-    );
-    add("report.site", text.into_owned());
     table(&[], rows)
+}
+
+/// What surrounds the building, besides the weather.
+fn surroundings(project: &Project) -> String {
+    let site = &project.site;
+    let rows = [
+        ("field.wind_share", percent(site.wind_share), "%"),
+        (
+            "field.ground_reflectance",
+            percent(site.ground_reflectance),
+            "%",
+        ),
+        (
+            "field.ground_conductivity",
+            exact(site.ground_conductivity_w_mk),
+            "W/mK",
+        ),
+    ];
+    let rows = rows.map(|(key, value, unit)| vec![tr(key).to_string(), format!("{value} {unit}")]);
+    sub_heading("section.site") + &table(&[], rows)
+}
+
+/// A direction in words and degrees.
+fn azimuth(azimuth_deg: f64) -> String {
+    let point = tr(&format!("compass_name.{}", compass_point(azimuth_deg)));
+    format!("{point} ({}°)", exact(azimuth_deg))
 }
 
 fn direction(orientation: Orientation) -> String {
     let text = t!(
         "report.faces",
-        azimuth = exact(orientation.azimuth_deg),
+        azimuth = azimuth(orientation.azimuth_deg),
         tilt = exact(orientation.tilt_deg)
     );
     text.into_owned()
@@ -953,6 +1075,8 @@ fn envelope(project: &Project) -> String {
                 area(part.area_m2),
                 Envelope::part_u_w_m2k(project, part)
                     .map_or_else(|| tr("report.excluded").to_string(), |u| number(u, 3)),
+                Envelope::part_u_w_m2k(project, part)
+                    .map_or_else(|| "–".to_owned(), |u| number(u * part.area_m2, 1)),
                 construction
                     .filter(|_| matches!(part.exposure, Exposure::Outdoor(_)))
                     .map_or_else(|| "–".to_owned(), |c| exact(c.leakage_50pa_l_sm2)),
@@ -968,6 +1092,7 @@ fn envelope(project: &Project) -> String {
                 exact(window.height_m),
                 area(window.area_m2),
                 kind.map_or_else(String::new, |k| exact(k.u_w_m2k)),
+                kind.map_or_else(String::new, |k| number(k.u_w_m2k * window.area_m2, 1)),
                 kind.map_or_else(String::new, |k| exact(k.leakage_50pa_l_sm2)),
             ]
         });
@@ -983,6 +1108,7 @@ fn envelope(project: &Project) -> String {
             "report.height",
             "table.area",
             "table.u_value",
+            "field.loss",
             "report.leakage",
         ],
         parts,
@@ -1021,20 +1147,6 @@ fn envelope(project: &Project) -> String {
         );
     }
     html += &details(project);
-    let envelope = Envelope::of(project, &project.zones);
-    html += &table(
-        &[],
-        [
-            vec![
-                tr("report.envelope_area").to_string(),
-                format!("{} m²", number(envelope.area_m2, 1)),
-            ],
-            vec![
-                tr("report.envelope_loss").to_string(),
-                format!("{} W/K", number(envelope.loss_w_k, 2)),
-            ],
-        ],
-    );
     html
 }
 
@@ -1147,6 +1259,7 @@ fn costs(calculation: &Calculation) -> String {
         &COST_COLUMNS,
         rows.map(|(name, values)| std::iter::once(name.into()).chain(values).collect()),
     );
+    let cost = with_sum(&cost);
     let prices_of = |price: &Price| {
         vec![
             text::carrier(price.carrier).to_string(),
@@ -1249,6 +1362,14 @@ fn comfort(project: &Project, calculation: &Calculation) -> String {
     paragraph("report.unmet_hint") + &table + &paragraph("chart.experience_hint") + &experience
 }
 
+/// A fact that every report should have, so that it is seen when it is missing.
+fn given(text: &str) -> String {
+    if text.trim().is_empty() {
+        return tr("report.not_given").to_string();
+    }
+    text.to_owned()
+}
+
 /// A page that any browser shows and prints. It holds everything it needs, in one file.
 pub fn report(calculation: &Calculation, date: &str) -> String {
     let project = &calculation.project;
@@ -1257,10 +1378,10 @@ pub fn report(calculation: &Calculation, date: &str) -> String {
     let facts = table(
         &[],
         [
-            ("field.property", info.property.clone()),
+            ("field.property", given(&info.property)),
             ("field.project_number", info.number.clone()),
-            ("field.company", info.company.clone()),
-            ("field.engineer", info.engineer.clone()),
+            ("field.company", given(&info.company)),
+            ("field.engineer", given(&info.engineer)),
             ("report.date", date.to_owned()),
             ("field.climate", calculation.climate.name.clone()),
             (
@@ -1292,34 +1413,30 @@ pub fn report(calculation: &Calculation, date: &str) -> String {
         .filter(|(_, value)| !value.trim().is_empty())
         .map(|(key, value)| vec![tr(key).to_string(), value]),
     );
-    let bought = results
-        .bought
-        .building
-        .iter()
-        .map(|(carrier, energy)| (text::carrier(*carrier), *energy))
-        .chain([(
-            tr("flow.activity_electricity"),
-            results.bought.activity_electricity,
-        )])
-        .map(|(name, energy)| {
-            vec![
-                name.to_string(),
-                number(energy, 0),
-                number(energy / results.floor_area_m2, 1),
-            ]
-        });
+    let bought = bought_rows(results).into_iter().map(|(name, energy, _)| {
+        vec![
+            name.to_string(),
+            number(energy, 0),
+            number(energy / results.floor_area_m2, 1),
+        ]
+    });
     let bought = table(
         &["table.carrier", "report.energy_kwh", "report.energy_kwh_m2"],
         bought,
     );
-    let title = escape(&info.name);
+    let name = match info.name.trim() {
+        "" => tr("problem.unnamed").to_string(),
+        name => name.to_owned(),
+    };
+    let title = escape(&name);
     let heading = |key: &str| format!("<h2>{}</h2>", escape(&tr(key)));
     let sections = [
         format!(
             "<header><p>{}</p><h1>{}</h1></header>{facts}",
             escape(&tr("report.title")),
-            breakable(&info.name)
+            breakable(&name)
         ),
+        heading("report.summary") + &summary(calculation),
         heading("nav.rules") + &rules(calculation),
         heading("chart.bought") + &format!("<p>{}</p>", escape(&tr("chart.bought_hint"))) + &bought,
         costs(calculation),
@@ -1336,11 +1453,25 @@ pub fn report(calculation: &Calculation, date: &str) -> String {
         heading("report.flows")
             + &paragraph(&flows_hint(flow_unit(results)))
             + &format!("<h3>{}</h3>", escape(&tr("table.supplied")))
-            + &flow_table(SUPPLIED, calculation, true)
+            + &flow_table(
+                SUPPLIED,
+                calculation,
+                ("chart.total", &|b| total(SUPPLIED, b)),
+            )
             + &format!("<h3>{}</h3>", escape(&tr("table.emitted")))
-            + &flow_table(EMITTED, calculation, true)
+            + &flow_table(
+                EMITTED,
+                calculation,
+                ("chart.total", &|b| total(EMITTED, b)),
+            )
             + &format!("<h3>{}</h3>", escape(&tr("table.electricity")))
-            + &flow_table(ELECTRICITY, calculation, false),
+            + &flow_table(
+                ELECTRICITY,
+                calculation,
+                ("table.bought_electricity", &bought_electricity),
+            ),
+        zones(calculation),
+        heading("nav.losses") + &losses(project),
         heading("report.inputs") + &inputs(project),
         heading("report.envelope") + &envelope(project) + &measures(&calculation.entered),
         format!(
@@ -1361,7 +1492,7 @@ pub fn report(calculation: &Calculation, date: &str) -> String {
         .collect();
     let foot = format!(
         "@page {{ @bottom-left {{ content: {}; }} }}",
-        css_text(&info.name)
+        css_text(&name)
     );
     format!(
         "<!DOCTYPE html><html lang=\"sv\"><head><meta charset=\"utf-8\"><title>{title}</title><style>{STYLE}{foot}</style></head><body>{body}</body></html>"
@@ -1510,7 +1641,30 @@ mod tests {
         assert!(rules(&calculated(&project)).contains(&allowed));
         project.plant.boiler.carrier = dygn_core::model::EnergyCarrier::FossilFuel;
         let forbidden = answer("rule.yes", "rule.no", "rule.not_met");
+        // What isn't met is in bold.
+        let not_met = tr("rule.not_met");
+        let forbidden = forbidden.replace(not_met.as_ref(), &format!("<strong>{not_met}</strong>"));
         assert!(rules(&calculated(&project)).contains(&forbidden));
+    }
+
+    #[test]
+    fn the_summary_tells_when_only_the_fossil_rule_is_broken() {
+        let mut project = example_house();
+        let not_met = format!("<strong>{}</strong>", tr("rule.not_met"));
+        assert!(!summary(&calculated(&project)).contains(&not_met));
+        project.plant.boiler.carrier = dygn_core::model::EnergyCarrier::FossilFuel;
+        let summary = summary(&calculated(&project));
+        assert_eq!(summary.matches(&not_met).count(), 1);
+        let name = tr("rule.fossil_free");
+        assert!(summary.contains(&format!("<td>{name}</td><td>{not_met}</td>")));
+    }
+
+    #[test]
+    fn a_report_without_a_name_says_so() {
+        let mut project = example_house();
+        project.info.name = " ".to_owned();
+        let page = report(&calculated(&project), "2026-12-29");
+        assert!(page.contains(&format!("<h1>{}</h1>", tr("problem.unnamed"))));
     }
 
     #[test]
@@ -1533,7 +1687,9 @@ mod tests {
         assert!(judged.energy_performance.is_err());
         let section = rules(&calculation);
         assert!(section.contains(tr("report.not_judged").as_ref()));
-        assert!(section.contains("Välj kylkälla"));
+        // The reader of the report has no program to choose anything in.
+        assert!(section.contains("kan inte bedömas utan komfortkyla"));
+        assert!(!section.contains(tr("error.choose_cooling").as_ref()));
         assert_eq!(section.matches("<td>Uppfyllt</td>").count(), 3);
         assert!(!section.contains(tr("rule.weighting").as_ref()));
     }
@@ -1616,7 +1772,7 @@ mod tests {
         let mut project = example_house();
         project.operating_cases[0].moisture_g_h_m2 = 2.5;
         let plain = report(&calculated(&project), "");
-        assert!(plain.contains("Fukt, g/h m²") && plain.contains("2,5"));
+        assert!(plain.contains("Fukt, g/h per m²") && plain.contains("2,5"));
         assert!(plain.contains("Relativ fuktighet"));
         assert!(!plain.contains("Kondens i kylbatteri"));
         let assumption = "BFS 2026:9 nämner inte befuktning.";
@@ -1705,8 +1861,8 @@ mod tests {
             "2 × 3 hål, 180 m djupa, 15 m isär. Mark 7,5 °C, 3,4 W/mK, borrhålsmotstånd 0,09 mK/W. Beräkningsår 12.",
             "Kylmaskin, köldfaktor 3,2 vid 35 °C ute och köldvatten 7 °C.",
             "Borrhål, högst 4 kW, när källan är kallare än 13 °C. Köldfaktor 25.",
-            "3 kW mot 95°, lutning 27°",
-            "3 kW mot 265°, lutning 27°",
+            "3 kW mot öster (95°), lutning 27°",
+            "3 kW mot väster (265°), lutning 27°",
             "9,5 kWh, 4 kW, verkningsgrad 88 %",
             "Såld solel",
         ] {
@@ -1951,12 +2107,12 @@ mod tests {
     fn a_detail_tells_how_it_was_measured_and_what_it_leaves_to_the_user() {
         let mut project = with_everything();
         let html = envelope(&project);
-        assert!(html.contains("<td>Förbi bjälklag och innerväggar</td>"));
+        assert!(html.contains("<td>Totala invändiga mått</td>"));
         assert!(html.contains("Karm: 1,1 × 0,1") && html.contains("<td>−0,110 W/mK</td>"));
         project.details[0].deductions[0].value = -1.1;
         assert!(envelope(&project).contains("<td>0,110 W/mK</td>"));
         project.details[0].passes_partitions = false;
-        assert!(envelope(&project).contains("<td>Mellan bjälklag och innerväggar</td>"));
+        assert!(envelope(&project).contains("<td>Invändiga mått per rum</td>"));
     }
 
     #[test]

@@ -156,13 +156,18 @@ pub enum Problem {
         min: f64,
         max: f64,
     },
-    /// The named reference points to something that doesn't exist.
+    /// The named reference points to something that doesn't exist, or nothing has been entered yet.
     Missing(&'static str),
     NoZones,
     NoEnvelope,
     NonPositiveLoss,
     NoCoolingSource,
-    InvalidSchedule,
+    /// A time with a date that doesn't exist.
+    ImpossibleDates,
+    /// A time that ends before it starts, or after midnight.
+    ImpossibleHours,
+    /// None of the chosen weekdays is between the dates.
+    WeekdayOutsideDates,
     InvalidRating,
     ImpossibleCop,
     /// The radiators would get colder water in colder weather.
@@ -187,6 +192,8 @@ pub enum Problem {
 /// A row in one of the tables of a place: a layer, a surface, a window or a time.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
+    /// Several tables of a place can have a field with the same name.
+    pub table: &'static str,
     pub index: usize,
     pub name: String,
 }
@@ -218,14 +225,27 @@ impl Findings {
     }
 
     /// Checks each row of a table, so that what is found says which row it is in.
-    fn rows<T>(&mut self, rows: &[T], name: fn(&T) -> &str, mut check: impl FnMut(&mut Self, &T)) {
+    fn rows<T>(
+        &mut self,
+        table: &'static str,
+        rows: &[T],
+        name: fn(&T) -> &str,
+        mut check: impl FnMut(&mut Self, &T),
+    ) {
         for (index, row) in rows.iter().enumerate() {
-            self.row(index, name(row), |findings| check(findings, row));
+            self.row(table, index, name(row), |findings| check(findings, row));
         }
     }
 
-    fn row(&mut self, index: usize, name: &str, check: impl FnOnce(&mut Self)) {
+    fn row(
+        &mut self,
+        table: &'static str,
+        index: usize,
+        name: &str,
+        check: impl FnOnce(&mut Self),
+    ) {
         self.row = Some(Row {
+            table,
             index,
             name: name.to_owned(),
         });
@@ -237,6 +257,15 @@ impl Findings {
     fn range(&mut self, place: Place, field: &'static str, value: f64, min: f64, max: f64) {
         if !(min..=max).contains(&value) {
             self.add(place, Problem::OutOfRange { field, min, max });
+        }
+    }
+
+    /// A size that a new row or zone starts without. Zero is then no value but a missing one.
+    fn size(&mut self, place: Place, field: &'static str, value: f64, min: f64, max: f64) {
+        if value == 0.0 {
+            self.add(place, Problem::Missing(field));
+        } else {
+            self.range(place, field, value, min, max);
         }
     }
 
@@ -281,12 +310,13 @@ fn check_areas(zone: &Zone, findings: &mut Findings) {
     let at = Place::Zone(zone.id);
     let before = findings.found.len();
     findings.rows(
+        "measures",
         &zone.measures,
         |_| "",
         |findings, measure| {
             findings.range(at, "count", measure.count, -1e4, 1e4);
-            findings.range(at, "width_m", measure.width_m, SMALLEST, 1e4);
-            findings.range(at, "height_m", measure.height_m, SMALLEST, 1e4);
+            findings.size(at, "width_m", measure.width_m, SMALLEST, 1e4);
+            findings.size(at, "height_m", measure.height_m, SMALLEST, 1e4);
             let is_there = match measure.of {
                 Measured::Floor => true,
                 Measured::Part(index) => index < zone.parts.len(),
@@ -298,6 +328,7 @@ fn check_areas(zone: &Zone, findings: &mut Findings) {
         },
     );
     findings.rows(
+        "windows",
         &zone.windows,
         |window| &window.name,
         |findings, window| match window.sits_in.map(|part| zone.parts.get(part)) {
@@ -316,21 +347,24 @@ fn check_areas(zone: &Zone, findings: &mut Findings) {
         window.sits_in = None;
     }
     let whole = with_areas(&whole);
-    findings.range(at, "floor_area", whole.floor_area_m2, 1.0, ANY_AREA);
+    findings.size(at, "floor_area", whole.floor_area_m2, 1.0, ANY_AREA);
     findings.rows(
+        "windows",
         &whole.windows,
         |window| &window.name,
-        |findings, window| findings.range(at, "area", window.area_m2, SMALLEST, ANY_AREA),
+        |findings, window| findings.size(at, "area", window.area_m2, SMALLEST, ANY_AREA),
     );
     findings.rows(
+        "parts",
         &whole.parts,
         |part| &part.name,
-        |findings, part| findings.range(at, "area", part.area_m2, SMALLEST, ANY_AREA),
+        |findings, part| findings.size(at, "area", part.area_m2, SMALLEST, ANY_AREA),
     );
     if findings.found.len() > before {
         return;
     }
     findings.rows(
+        "parts",
         &with_areas(zone).parts,
         |part| &part.name,
         // Nothing is left of a wall that is all glass.
@@ -341,15 +375,15 @@ fn check_areas(zone: &Zone, findings: &mut Findings) {
 fn check_zone(project: &Project, zone: &Zone, findings: &mut Findings) {
     let at = Place::Zone(zone.id);
     check_areas(zone, findings);
-    findings.range(at, "air_volume", zone.air_volume_m3, 1.0, 1e7);
+    findings.size(at, "air_volume", zone.air_volume_m3, 1.0, 1e7);
     findings.range(at, "storeys", f64::from(zone.storeys), 1.0, 200.0);
     findings.range(at, "supply_air", zone.supply_air_l_s, 0.0, 1e6);
     findings.range(at, "exhaust_air", zone.exhaust_air_l_s, 0.0, 1e6);
-    for limit in [zone.max_heating_w, zone.max_cooling_w]
-        .into_iter()
-        .flatten()
-    {
-        findings.range(at, "max_power", limit, 0.0, 1e9);
+    for (field, limit) in [
+        ("max_heating", zone.max_heating_w),
+        ("max_cooling", zone.max_cooling_w),
+    ] {
+        findings.range(at, field, limit.unwrap_or(0.0), 0.0, 1e9);
     }
     if let Some(surface_c) = zone.cooler_surface_c {
         findings.range(at, "cooler_surface", surface_c, 0.0, WARMEST_COOLER_C);
@@ -359,13 +393,14 @@ fn check_zone(project: &Project, zone: &Zone, findings: &mut Findings) {
         findings.range(at, "lowest_humidity", lowest, 0.05, 0.7);
     }
     findings.rows(
+        "parts",
         &zone.parts,
         |part| &part.name,
         |findings, part| {
             findings.range(at, "height", part.height_m, -50.0, 1000.0);
             match part.exposure {
                 Exposure::Ground { perimeter_m } => {
-                    findings.range(at, "perimeter", perimeter_m, SMALLEST, 1e5);
+                    findings.size(at, "perimeter", perimeter_m, SMALLEST, 1e5);
                 }
                 Exposure::Unheated { reduction } => {
                     findings.range(at, "reduction", reduction, 0.0, 1.0);
@@ -380,6 +415,7 @@ fn check_zone(project: &Project, zone: &Zone, findings: &mut Findings) {
         },
     );
     findings.rows(
+        "windows",
         &zone.windows,
         |window| &window.name,
         |findings, window| {
@@ -392,6 +428,7 @@ fn check_zone(project: &Project, zone: &Zone, findings: &mut Findings) {
         },
     );
     findings.rows(
+        "thermal_bridges",
         &zone.thermal_bridges,
         |bridge| &bridge.name,
         |findings, bridge| {
@@ -402,14 +439,15 @@ fn check_zone(project: &Project, zone: &Zone, findings: &mut Findings) {
                 }
                 Some(_) => {}
             }
-            findings.range(at, "length", bridge.length_m, 0.0, 1e6);
+            findings.size(at, "length", bridge.length_m, 0.0, 1e6);
         },
     );
     for (index, air) in zone.air_from.iter().enumerate() {
         let from = project
             .zone_index(air.zone)
             .map(|from| &project.zones[from]);
-        findings.row(index, from.map_or("", |from| &from.name), |findings| {
+        let name = from.map_or("", |from| &from.name);
+        findings.row("air_from", index, name, |findings| {
             findings.range(at, "air_from", air.flow_l_s, 0.0, 1e5);
             findings.other_zone(project, zone, air.zone);
         });
@@ -440,16 +478,22 @@ fn check_zone(project: &Project, zone: &Zone, findings: &mut Findings) {
         }
     }
     findings.rows(
+        "schedule",
         &zone.schedule,
         |_| "",
         |findings, r| {
-            if !(1..=365).contains(&r.first_day)
-                || !(1..=365).contains(&r.last_day)
-                || r.from_hour >= r.to_hour
-                || r.to_hour > 24
-                || !(0..365).any(|day| r.applies(day, usize::from(day % 7), r.from_hour))
-            {
-                findings.add(at, Problem::InvalidSchedule);
+            let days = 1..=365;
+            let problem = if !days.contains(&r.first_day) || !days.contains(&r.last_day) {
+                Some(Problem::ImpossibleDates)
+            } else if r.from_hour >= r.to_hour || r.to_hour > 24 {
+                Some(Problem::ImpossibleHours)
+            } else if !(0..365).any(|day| r.applies(day, usize::from(day % 7), r.from_hour)) {
+                Some(Problem::WeekdayOutsideDates)
+            } else {
+                None
+            };
+            if let Some(problem) = problem {
+                findings.add(at, problem);
             }
         },
     );
@@ -475,10 +519,11 @@ fn check_library(project: &Project, findings: &mut Findings) {
             findings.add(at, Problem::NoLayers);
         }
         findings.rows(
+            "layers",
             &construction.layers,
             |layer| &layer.material.name,
             |findings, layer| {
-                findings.range(at, "thickness", layer.thickness_m, SMALLEST, 20.0);
+                findings.size(at, "thickness", layer.thickness_m, SMALLEST, 20.0);
                 findings.conductivity(at, &layer.material);
                 findings.range(at, "density", layer.material.density_kg_m3, 0.0, 25_000.0);
                 findings.range(
@@ -591,6 +636,7 @@ fn check_prices(prices: &Prices, findings: &mut Findings) {
     findings.range(at, "sold_electricity_price", sold, 0.0, 100.0);
     let mut priced = Vec::new();
     findings.rows(
+        "prices",
         &prices.carriers,
         |_| "",
         |findings, price| {
@@ -644,7 +690,7 @@ fn check_plant(project: &Project, findings: &mut Findings) {
     findings.range(at, "circulation_loss", plant.circulation_loss_w, 0.0, 1e7);
     findings.range(
         at,
-        "useful_share",
+        "circulation_useful",
         plant.circulation_loss_useful_share,
         0.0,
         1.0,
@@ -656,13 +702,14 @@ fn check_plant(project: &Project, findings: &mut Findings) {
         0.0,
         1e7,
     );
-    findings.range(at, "supply_temperature", plant.supply_c_coldest, 15.0, 95.0);
-    findings.range(at, "supply_temperature", plant.supply_c_warmest, 15.0, 95.0);
+    findings.range(at, "supply_coldest", plant.supply_c_coldest, 15.0, 95.0);
+    findings.range(at, "supply_warmest", plant.supply_c_warmest, 15.0, 95.0);
     if plant.supply_c_warmest > plant.supply_c_coldest {
         findings.add(at, Problem::ReversedSupplyCurve);
     }
     findings.range(at, "hot_water_temperature", plant.hot_water_c, 30.0, 95.0);
     findings.rows(
+        "heat_pumps",
         &plant.heat_pumps,
         |_| "",
         |findings, pump| check_heat_pump(pump, findings),
@@ -672,7 +719,7 @@ fn check_plant(project: &Project, findings: &mut Findings) {
     }
     if let Some(collector) = plant.solar_collector {
         findings.orientation(at, collector.orientation);
-        findings.range(at, "collector_area", collector.area_m2, 0.0, ANY_AREA);
+        findings.range(at, "area", collector.area_m2, 0.0, ANY_AREA);
         findings.range(
             at,
             "collector_efficiency",
@@ -684,11 +731,12 @@ fn check_plant(project: &Project, findings: &mut Findings) {
         findings.range(at, "tank", collector.tank_l, 1.0, 1e8);
     }
     findings.rows(
+        "solar_cells",
         &plant.solar_cells,
         |_| "",
         |findings, cells| {
             findings.orientation(at, cells.orientation);
-            findings.range(at, "cell_power", cells.peak_power_w, 0.0, 1e9);
+            findings.range(at, "peak_power", cells.peak_power_w, 0.0, 1e9);
             findings.range(at, "performance_ratio", cells.performance_ratio, 0.0, 1.0);
         },
     );
@@ -701,8 +749,8 @@ fn check_plant(project: &Project, findings: &mut Findings) {
 
 fn check_heat_pump(pump: &HeatPump, findings: &mut Findings) {
     let at = Place::Plant;
-    findings.range(at, "heat_pump_power", pump.rated_heat_w, 1.0, 1e8);
-    findings.range(at, "heat_pump_cop", pump.rated_cop, 1.0, 15.0);
+    findings.size(at, "rated_heat", pump.rated_heat_w, 1.0, 1e8);
+    findings.range(at, "rated_cop", pump.rated_cop, 1.0, 15.0);
     findings.range(at, "rated_source", pump.rated_source_c, -70.0, 95.0);
     findings.range(at, "rated_supply", pump.rated_supply_c, 0.0, 95.0);
     if pump.rated_source_c >= pump.rated_supply_c {
@@ -711,9 +759,9 @@ fn check_heat_pump(pump: &HeatPump, findings: &mut Findings) {
         findings.add(at, Problem::ImpossibleCop);
     }
     match pump.source {
-        HeatSource::Ground { brine_c } => findings.range(at, "brine", brine_c, -70.0, 95.0),
+        HeatSource::Ground { brine_c } => findings.range(at, "source_limit", brine_c, -70.0, 95.0),
         HeatSource::ExhaustAir { coldest_c } => {
-            findings.range(at, "coldest_exhaust", coldest_c, -20.0, 20.0);
+            findings.range(at, "source_limit", coldest_c, -20.0, 20.0);
         }
         HeatSource::OutdoorAir => {}
     }
@@ -840,6 +888,7 @@ const THINNEST_BLOCK_M: f64 = 1e-5;
 fn check_detail(detail: &Detail, findings: &mut Findings) {
     let at = Place::Detail(detail.id);
     findings.rows(
+        "blocks",
         &detail.blocks,
         |block| match &block.fill {
             Fill::Solid(material) => &material.name,
@@ -868,6 +917,7 @@ fn check_detail(detail: &Detail, findings: &mut Findings) {
         },
     );
     findings.rows(
+        "detail_deductions",
         &detail.deductions,
         |deduction| &deduction.name,
         |findings, deduction| {
@@ -950,7 +1000,11 @@ mod tests {
             validate(&project),
             [Finding {
                 place: Place::Zone(1),
-                row: Some(Row { index: 2, name }),
+                row: Some(Row {
+                    table: "windows",
+                    index: 2,
+                    name
+                }),
                 problem: Problem::OutOfRange {
                     field: "area",
                     min: SMALLEST,
@@ -958,6 +1012,49 @@ mod tests {
                 },
             }]
         );
+    }
+
+    #[test]
+    fn a_size_of_zero_has_not_been_entered_yet() {
+        let mut project = example_house();
+        let zone = &mut project.zones[0];
+        zone.parts[1].area_m2 = 0.0;
+        zone.windows[2].area_m2 = 0.0;
+        let missing = validate(&project).into_iter().map(|finding| {
+            let row = finding.row.unwrap();
+            (row.table, row.index, finding.problem)
+        });
+        let area = || Problem::Missing("area");
+        assert_eq!(
+            missing.collect::<Vec<_>>(),
+            [("windows", 2, area()), ("parts", 1, area())]
+        );
+        type Change = fn(&mut Zone);
+        let changes: [(Change, &str); 4] = [
+            (|zone| zone.floor_area_m2 = 0.0, "floor_area"),
+            (|zone| zone.air_volume_m3 = 0.0, "air_volume"),
+            (
+                |zone| zone.parts[5].exposure = Exposure::Ground { perimeter_m: 0.0 },
+                "perimeter",
+            ),
+            (
+                |zone| {
+                    zone.measures.push(Measure {
+                        of: Measured::Floor,
+                        count: 1.0,
+                        width_m: 0.0,
+                        height_m: 5.0,
+                    });
+                },
+                "width_m",
+            ),
+        ];
+        for (change, field) in changes {
+            let mut project = example_house();
+            change(&mut project.zones[0]);
+            let found = validate(&project);
+            assert_eq!(found[0].problem, Problem::Missing(field));
+        }
     }
 
     #[test]
@@ -1069,9 +1166,14 @@ mod tests {
     #[test]
     fn inactive_and_backwards_schedule_intervals_are_reported() {
         let mut project = example_house();
-        for (from_hour, to_hour, enabled) in
-            [(22, 6, true), (9, 9, true), (24, 24, true), (0, 24, false)]
-        {
+        let hours = Problem::ImpossibleHours;
+        for (from_hour, to_hour, enabled, expected) in [
+            (22, 6, true, &hours),
+            (9, 9, true, &hours),
+            (24, 24, true, &hours),
+            (0, 25, true, &hours),
+            (0, 24, false, &Problem::WeekdayOutsideDates),
+        ] {
             project.zones[0].schedule = vec![ScheduleRule {
                 operating_case: 3,
                 first_day: 355,
@@ -1080,8 +1182,16 @@ mod tests {
                 from_hour,
                 to_hour,
             }];
-            assert!(!validate(&project).is_empty(), "{from_hour}..{to_hour}");
+            let problem = &validate(&project)[0].problem;
+            assert_eq!(problem, expected, "{from_hour}..{to_hour}");
         }
+        for (first_day, last_day) in [(0, 10), (366, 10), (355, 0), (355, 366)] {
+            let rule = &mut project.zones[0].schedule[0];
+            (rule.first_day, rule.last_day) = (first_day, last_day);
+            assert_eq!(validate(&project)[0].problem, Problem::ImpossibleDates);
+        }
+        let rule = &mut project.zones[0].schedule[0];
+        (rule.first_day, rule.last_day) = (355, 10);
         let rule = &mut project.zones[0].schedule[0];
         rule.weekdays = [true; 7];
         assert!(validate(&project).is_empty());
@@ -1100,7 +1210,7 @@ mod tests {
                 from_hour: 8,
                 to_hour: 18,
             }];
-            assert_eq!(validate(&project)[0].problem, Problem::InvalidSchedule);
+            assert_eq!(validate(&project)[0].problem, Problem::WeekdayOutsideDates);
             // Including 2 January gives the rule ten hours in either period.
             project.zones[0].schedule[0].last_day = 2;
             assert!(validate(&project).is_empty());

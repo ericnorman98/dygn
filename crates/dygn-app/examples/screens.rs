@@ -17,7 +17,10 @@ mod screens {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use dygn_app::{ExportReport, FetchYear, List, MainWindow, Page, init, toggle_theme};
+    use dygn_app::{
+        ExportReport, FetchYear, Find, List, MainWindow, NewProject, Page, ZonePart, init,
+        toggle_theme,
+    };
     use dygn_core::compliance::Level;
     use dygn_core::library;
     use dygn_core::model::{
@@ -166,11 +169,17 @@ mod screens {
             ("case", Page::Item(List::OperatingCases, 1)),
             ("unit", Page::Item(List::AirHandlingUnits, 1)),
             ("zone", Page::Item(List::Zones, 2)),
+            ("zone-surfaces", Page::ZonePart(ZonePart::Surfaces, 2)),
+            ("zone-windows", Page::ZonePart(ZonePart::Windows, 2)),
+            ("zone-bridges", Page::ZonePart(ZonePart::ThermalBridges, 2)),
+            ("zone-ventilation", Page::ZonePart(ZonePart::Ventilation, 2)),
+            ("zone-operation", Page::ZonePart(ZonePart::Operation, 2)),
             ("detail", Page::Item(List::Details, 1)),
             ("detail-point", Page::Item(List::Details, 2)),
             ("detail-list", Page::List(List::Details)),
             ("plant", Page::Plant),
             ("balance", Page::Balance),
+            ("losses", Page::Losses),
             ("flows", Page::Flows),
             ("hours", Page::Hours),
         ] {
@@ -190,8 +199,11 @@ mod screens {
                 ("case", Page::Item(List::OperatingCases, 1)),
                 ("unit", Page::Item(List::AirHandlingUnits, 1)),
                 ("zone", Page::Item(List::Zones, 1)),
+                ("zone-surfaces", Page::ZonePart(ZonePart::Surfaces, 1)),
+                ("zone-windows", Page::ZonePart(ZonePart::Windows, 1)),
                 ("plant", Page::Plant),
                 ("balance", Page::Balance),
+                ("losses", Page::Losses),
                 ("flows", Page::Flows),
                 ("hours", Page::Hours),
                 ("rules", Page::Rules),
@@ -201,12 +213,18 @@ mod screens {
             screen.cx.update(toggle_theme);
         }
 
-        // The years whose weather can be fetched.
-        screen.dispatch(Page::Project, Box::new(FetchYear))?;
-        screen.save("fetch-year")?;
-        screen.cx.update_window(screen.handle, |_, window, cx| {
-            window.close_all_dialogs(cx);
-        })?;
+        let dialogs: [(&str, Box<dyn Action>); 3] = [
+            ("fetch-year", Box::new(FetchYear)),
+            ("find", Box::new(Find)),
+            ("new-project", Box::new(NewProject)),
+        ];
+        for (name, action) in dialogs {
+            screen.dispatch(Page::Project, action)?;
+            screen.save(name)?;
+            screen.cx.update_window(screen.handle, |_, window, cx| {
+                window.close_all_dialogs(cx);
+            })?;
+        }
 
         // What can't be judged or looks doubtful: an existing office without cooling.
         screen.edit(|project| {

@@ -726,6 +726,13 @@ impl Zone {
         self.measures.iter().any(|measure| measure.of == what)
     }
 
+    /// The area that the measurements of something give together, when it has any.
+    pub fn measured_area_m2(&self, what: Measured) -> Option<f64> {
+        let areas = self.measures.iter().filter(|m| m.of == what);
+        self.is_measured(what)
+            .then(|| areas.map(Measure::area_m2).sum())
+    }
+
     /// Removes a part with its measurements. The windows in it stay, but sit in no part.
     pub fn remove_part(&mut self, index: usize) {
         self.parts.remove(index);

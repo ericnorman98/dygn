@@ -15,8 +15,8 @@ Packa upp filen och starta `dygn.exe` på Windows eller `dygn` på Linux.
   som företaget sköter kan IT-avdelningen behöva godkänna programmet först.
 - **Linux, 64 bitar.** Grafikdrivrutinen behöver stöd för Vulkan.
 
-Dygn öppnar en exempelvilla på 160 m² i Göteborg när du startar programmet eller väljer
-**Arkiv → Nytt projekt**. Spara ditt projekt med **Arkiv → Spara som**. Om Dygn eller datorn stängs
+Dygn öppnar en exempelvilla på 160 m² i Göteborg när du startar programmet. Under
+**Arkiv → Nytt projekt** väljer du villa, flerbostadshus, kontor eller exempelvillan. Spara ditt projekt med **Arkiv → Spara som**. Om Dygn eller datorn stängs
 av innan du har sparat får du frågan om du vill öppna en kopia av arbetet nästa gång.
 
 ## Projekt och resultat
@@ -26,7 +26,7 @@ av innan du har sparat får du frågan om du vill öppna en kopia av arbetet nä
    kan byta den.
 2. Ange material och skikttjocklekar under **Byggdelar**. Under **Fönstertyper** anger du
    U-värde, g-värde, glasandel och eventuella solskydd.
-3. Rita detaljer under **Köldbryggor** om du vill beräkna deras Ψ- eller χ-värden. Annars skriver du
+3. Rita detaljer under **Köldbryggsdetaljer** om du vill beräkna deras Ψ- eller χ-värden. Annars skriver du
    in värdena i zonen.
 4. Ange börvärden, andel av fullt luftflöde, internlaster och fukttillskott under **Driftfall**. Där
    kan du också låta Dygn bedöma komforten. Under **Luftbehandling** anger du fläktarnas SFP och
@@ -40,9 +40,11 @@ av innan du har sparat får du frågan om du vill öppna en kopia av arbetet nä
 7. Ange energipriser under **Projekt och plats** om du vill se årets energikostnad.
 
 Nyckeltalen uppdateras när du ändrar indata. **Energibalans** visar tillförd och avgiven värme
-samt köpt energi och energikostnad. **Energiflöden** visar månads- och årsvärden i kWh eller MWh.
+samt köpt energi och energikostnad. **Värmeförluster** visar hur mycket varje yta, fönster och
+köldbrygga släpper igenom. **Energiflöden** visar månads- och årsvärden i kWh eller MWh.
 **Temperatur och effekt** visar också luftfuktighet, andel missnöjda (PPD) och solvärmelast. Årsvyn
-visar dygnsmedelvärden. Välj en månad för att se timvärden för en zon. Under **Kontrollera gärna** pekar Dygn ut indata som är tillåtna men ovanliga, till exempel en byggnad utan tak.
+visar dygnsmedelvärden. Välj en månad för att se timvärden för en zon. Under
+**Att kontrollera** pekar Dygn ut indata som är tillåtna men ovanliga, till exempel en byggnad utan tak.
 
 - **Arkiv → Skapa rapport** sparar en HTML-fil med resultat, indata och antaganden. Skriv ut rapporten eller spara den som PDF i webbläsaren.
 - **Arkiv → Exportera timvärden** sparar en CSV-fil med en rad per timme och kolumner för varje zon.
