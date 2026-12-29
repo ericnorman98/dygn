@@ -18,6 +18,7 @@ use rust_i18n::t;
 
 use crate::detail;
 use crate::format::{editable, number};
+use crate::nav::Target;
 
 pub fn tr(key: &str) -> SharedString {
     debug_assert!(
@@ -258,6 +259,21 @@ pub fn finding(finding: &Finding) -> SharedString {
         row.name.clone()
     };
     format!("{row}: {problem}").into()
+}
+
+/// What a field is called, with its row when it is in a table.
+pub fn field(at: &Target) -> SharedString {
+    let key = at.field.as_deref().unwrap_or_default();
+    let mut names = key.splitn(3, '-');
+    let row = |row: &str| row.parse().ok().map(|index: usize| index + 1);
+    match (names.next(), names.next().and_then(row), names.next()) {
+        (Some(table), Some(number), Some(column)) => {
+            let table = tr(&format!("section.{table}"));
+            let row = t!("problem.row_in", table = table, number = number);
+            format!("{row}, {}", tr(&format!("field.{column}"))).into()
+        }
+        _ => tr(&format!("field.{key}")),
+    }
 }
 
 pub fn place(project: &Project, place: Place) -> SharedString {

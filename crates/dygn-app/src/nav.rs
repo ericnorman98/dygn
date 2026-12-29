@@ -1,7 +1,7 @@
 //! The places in the program, as shown in the navigation.
 
 use dygn_core::doubts::Doubt;
-use dygn_core::model::{Exposure, Id, Project};
+use dygn_core::model::{Exposure, Id, Project, Zone};
 use dygn_core::validate::{Finding, Place, Problem};
 use gpui_kit::SharedString;
 use gpui_kit::component::tree::TreeItem;
@@ -326,6 +326,7 @@ impl Page {
 }
 
 /// Something the user can look for.
+#[derive(Clone)]
 pub struct Find {
     pub title: SharedString,
     /// Other words for it.
@@ -334,83 +335,138 @@ pub struct Find {
 }
 
 /// Everything that can be looked for: the pages, and what is on them under the names people use.
-pub fn finds(project: &Project) -> Vec<Find> {
-    let page = |page: Page| Find {
+/// What every zone has is looked for in the zone that `current` belongs to.
+pub fn finds(project: &Project, current: Page) -> Vec<Find> {
+    let words = |key: &str| tr(&format!("page_words.{key}"));
+    let page = |page: Page, words: SharedString| Find {
         title: page.title(project),
-        words: SharedString::default(),
+        words,
         target: page.into(),
     };
-    let mut finds = vec![page(Page::Project), page(Page::Plant)];
-    finds.extend(Page::RESULTS.map(page));
-    for list in List::ALL {
-        finds.push(page(Page::List(list)));
-        let items = list.items(project).into_iter();
-        finds.extend(items.map(|(id, _)| page(Page::Item(list, id))));
+    let zones = project.zones.iter();
+    let here = match current.in_navigation() {
+        Page::Item(List::Zones, id) => zones.clone().position(|zone| zone.id == id),
+        _ => None,
+    };
+    let here = here.unwrap_or(0);
+    let mut finds = Vec::new();
+    if let Some(zone) = project.zones.get(here) {
+        finds.extend(topics_in(zone).into_iter().map(|(key, target)| {
+            let mut find = topic(key, target);
+            if project.zones.len() > 1 {
+                find.title = format!("{} – {}", find.title, zone.name).into();
+            }
+            find
+        }));
     }
-    for zone in &project.zones {
+    // The zone that the user is in stands first.
+    let zones = zones.clone().skip(here).chain(zones.take(here));
+    for zone in zones {
+        let general = Page::Item(List::Zones, zone.id);
+        finds.push(page(general, words("zone")));
         finds.extend(ZonePart::ALL.map(|part| Find {
             title: format!("{} – {}", zone.name, part.title()).into(),
-            words: SharedString::default(),
+            words: words(part.key()),
             target: Page::ZonePart(part, zone.id).into(),
         }));
     }
-    let topic = |(key, target): (&str, Target)| Find {
-        title: tr(&format!("topic.{key}")),
-        words: tr(&format!("topic_words.{key}")),
-        target,
-    };
-    finds.extend(topics(project).into_iter().map(topic));
+    finds.extend(topics(project).into_iter().map(|(key, to)| topic(key, to)));
+    finds.push(page(Page::Project, words("project")));
+    finds.push(page(Page::Plant, words("plant")));
+    finds.extend(Page::RESULTS.map(|result| page(result, words(&result.id()))));
+    for list in List::ALL {
+        finds.push(page(Page::List(list), words(list.key())));
+        if list != List::Zones {
+            let items = list.items(project).into_iter();
+            finds.extend(items.map(|(id, _)| page(Page::Item(list, id), SharedString::default())));
+        }
+    }
     finds
 }
 
-/// What engineers look for by name, and where it is.
+/// The things that have every word of the query in their names, and then those that only go under
+/// such words.
+pub fn found(finds: &[Find], query: &str) -> Vec<Find> {
+    let query = query.to_lowercase();
+    let has_all = |text: &str| {
+        let text = text.to_lowercase();
+        query.split_whitespace().all(|word| text.contains(word))
+    };
+    let (named, others): (Vec<_>, Vec<_>) = finds
+        .iter()
+        .filter(|find| has_all(&format!("{} {}", find.title, find.words)))
+        .cloned()
+        .partition(|find| has_all(&find.title));
+    named.into_iter().chain(others).collect()
+}
+
+fn topic(key: &str, target: Target) -> Find {
+    Find {
+        title: tr(&format!("topic.{key}")),
+        words: tr(&format!("topic_words.{key}")),
+        target,
+    }
+}
+
+/// What engineers look for by name in a zone, and where it is.
+fn topics_in(zone: &Zone) -> Vec<(&'static str, Target)> {
+    let part = |part, field: &'static str| Target::field(Page::ZonePart(part, zone.id), field);
+    let mut parts = zone.parts.iter();
+    // The pipes are in the floor, and the floor is a part of the library.
+    let floor = parts.find(|part| match part.exposure {
+        Exposure::Ground { .. } => true,
+        Exposure::Outdoor(orientation) => orientation.tilt_deg > 90.0,
+        _ => false,
+    });
+    let floor = floor.map_or(Page::List(List::Constructions).into(), |floor| {
+        let page = Page::Item(List::Constructions, floor.construction);
+        Target::field(page, "has_floor_heating")
+    });
+    vec![
+        ("floor_heating", floor),
+        (
+            "zone_size",
+            Target::field(Page::Item(List::Zones, zone.id), "floor_area"),
+        ),
+        ("orientation", part(ZonePart::Windows, "windows-0-azimuth")),
+        ("horizon", part(ZonePart::Windows, "windows-0-horizon")),
+        ("ground", part(ZonePart::Surfaces, "parts-0-exposure")),
+        ("measures", part(ZonePart::Surfaces, "measures-0")),
+        ("airflow", part(ZonePart::Ventilation, "supply_air")),
+        ("power_limits", part(ZonePart::Ventilation, "max_heating")),
+        ("humidity", part(ZonePart::Ventilation, "humidifies")),
+    ]
+}
+
+/// What engineers look for by name in the rest of the project, and where it is.
 fn topics(project: &Project) -> Vec<(&'static str, Target)> {
     let plant = |field: &'static str| Target::field(Page::Plant, field);
-    let mut topics = vec![
-        ("climate_file", Target::field(Page::Project, "climate")),
-        ("costs", Page::Project.into()),
+    let site = |field: &'static str| Target::field(Page::Project, field);
+    let case = project.operating_cases.first().map(|case| case.id);
+    let case = |field: &'static str| {
+        case.map_or(Page::List(List::OperatingCases).into(), |id| {
+            Target::field(Page::Item(List::OperatingCases, id), field)
+        })
+    };
+    vec![
+        ("ground_reflectance", site("ground_reflectance")),
+        ("wind", site("wind_share")),
+        ("climate_file", site("climate")),
+        ("costs", site("has_prices")),
         ("heat_pumps", plant("heat_pumps-0")),
-        ("boreholes", plant("borehole_rows")),
+        ("boreholes", plant("has_boreholes")),
+        ("boiler", plant("boiler_carrier")),
         ("cooling", plant("cooling_source")),
-        ("free_cooling", plant("free_cooling_source")),
+        ("free_cooling", plant("has_free_cooling")),
         ("solar_cells", plant("solar_cells-0")),
-        ("solar_collector", plant("collector_efficiency")),
-        ("battery", plant("battery_capacity")),
+        ("solar_collector", plant("has_collector")),
+        ("battery", plant("has_battery")),
         ("hot_water", plant("hot_water_temperature")),
         ("deductions", plant("outdoor_air_deduction")),
-        ("level", Page::Rules.into()),
-        ("loads", Page::List(List::OperatingCases).into()),
-        ("shading", Page::List(List::WindowTypes).into()),
-        ("bridge_details", Page::List(List::Details).into()),
-    ];
-    if let Some(zone) = project.zones.first() {
-        let part = |part, field: &'static str| Target::field(Page::ZonePart(part, zone.id), field);
-        topics.extend([
-            (
-                "thermal_bridges",
-                part(ZonePart::ThermalBridges, "thermal_bridges-0"),
-            ),
-            ("orientation", part(ZonePart::Windows, "windows-0-azimuth")),
-            ("horizon", part(ZonePart::Windows, "windows-0-horizon")),
-            ("ground", part(ZonePart::Surfaces, "parts-0-exposure")),
-            ("measures", part(ZonePart::Surfaces, "measures-0")),
-            ("airflow", part(ZonePart::Ventilation, "supply_air")),
-            ("humidity", part(ZonePart::Ventilation, "lowest_humidity")),
-            ("schedule", part(ZonePart::Operation, "schedule-0")),
-        ]);
-        let mut parts = zone.parts.iter();
-        // The pipes are in the floor, and the floor is a part of the library.
-        let floor = parts.find(|part| match part.exposure {
-            Exposure::Ground { .. } => true,
-            Exposure::Outdoor(orientation) => orientation.tilt_deg > 90.0,
-            _ => false,
-        });
-        let floor = floor.map_or(Page::List(List::Constructions), |floor| {
-            Page::Item(List::Constructions, floor.construction)
-        });
-        topics.push(("floor_heating", floor.into()));
-    }
-    topics
+        ("loads", case("people")),
+        ("comfort", case("judges_comfort")),
+        ("airing", case("airs")),
+    ]
 }
 
 /// The navigation, together with the page of every item in it. The headings have no page.
@@ -491,6 +547,86 @@ mod tests {
             }),
             [Target::from(zone(ZonePart::Surfaces))]
         );
+    }
+
+    #[test]
+    fn what_engineers_call_things_leads_to_them() {
+        let project = example_house();
+        let finds = finds(&project, Page::Balance);
+        let first = |query: &str| found(&finds, query).first().map(|find| find.target.clone());
+        let part = |part| Page::ZonePart(part, 1);
+        let field = |page, name: &'static str| Some(Target::field(page, name));
+        for (query, target) in [
+            ("albedo", field(Page::Project, "ground_reflectance")),
+            ("Markreflektion", field(Page::Project, "ground_reflectance")),
+            ("köldbrygga", Some(part(ZonePart::ThermalBridges).into())),
+            ("köldbryggor", Some(part(ZonePart::ThermalBridges).into())),
+            (
+                "skuggning",
+                field(part(ZonePart::Windows), "windows-0-horizon"),
+            ),
+            (
+                "fönster riktning",
+                field(part(ZonePart::Windows), "windows-0-azimuth"),
+            ),
+            (
+                "orientering",
+                field(part(ZonePart::Windows), "windows-0-azimuth"),
+            ),
+            ("atemp", field(Page::Item(List::Zones, 1), "floor_area")),
+            ("fjärrvärme", field(Page::Plant, "boiler_carrier")),
+            ("bergvärme", field(Page::Plant, "heat_pumps-0")),
+            (
+                "befuktning",
+                field(part(ZonePart::Ventilation), "humidifies"),
+            ),
+            ("sfp", Some(Page::List(List::AirHandlingUnits).into())),
+            ("dvut", Some(Page::Rules.into())),
+            ("effektbehov", Some(Page::Hours.into())),
+        ] {
+            assert_eq!(first(query), target, "{query}");
+        }
+        for query in [
+            "golvvärme",
+            "solavskärmning",
+            "u-värde",
+            "luftläckning",
+            "ppd",
+            "övertemperatur",
+            "personlast",
+            "återvinning",
+            "tidskonstant",
+            "elpris",
+            "borrhål",
+            "solceller",
+            "frikyla",
+            "vvc",
+        ] {
+            assert!(first(query).is_some(), "{query}");
+        }
+        assert_eq!(first("xyz"), None);
+        // Every word has to be there.
+        assert_eq!(first("fönster xyz"), None);
+    }
+
+    #[test]
+    fn what_a_zone_has_is_looked_for_in_the_zone_that_is_shown() {
+        let mut project = example_house();
+        let mut other = project.zones[0].clone();
+        other.id = 2;
+        other.name = "Garage".to_owned();
+        project.zones.push(other);
+        let first = |current| {
+            let finds = finds(&project, current);
+            let find = found(&finds, "befuktning").first().cloned();
+            find.map(|find| (find.target.page, find.title))
+        };
+        let in_garage = Page::ZonePart(ZonePart::Ventilation, 2);
+        let (page, title) = first(Page::ZonePart(ZonePart::Surfaces, 2)).unwrap();
+        assert_eq!(page, in_garage);
+        assert!(title.contains("Garage"), "{title}");
+        let (page, _) = first(Page::Balance).unwrap();
+        assert_eq!(page, Page::ZonePart(ZonePart::Ventilation, 1));
     }
 
     #[test]

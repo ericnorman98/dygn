@@ -9,12 +9,13 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::native_menu::NativeMenu;
 use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{IndexPath, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div,
-    px,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window, div, px,
 };
 use rust_i18n::t;
 
@@ -370,6 +371,12 @@ impl TextField {
             }
             InputEvent::Change => {
                 let text = input.read(cx).value();
+                // The value may have been saved since the user came here.
+                if !self.session.read(cx).is_editing(&self.description.at)
+                    && !self.is_unreadable(cx)
+                {
+                    self.before = (self.conversion.show)(self.session.read(cx).project());
+                }
                 let is_value = self.apply(&text, cx);
                 if !is_value {
                     // Half a number on the way here was no choice of value. What the user typed
@@ -560,6 +567,14 @@ impl<T> Options<T> {
 
 /// More lines than this get a search field.
 const MOST_WITHOUT_SEARCH: usize = 12;
+/// How wide the lines of a dropdown in a table are. The columns are too narrow for the names.
+const TABLE_MENU_WIDTH: f32 = 320.0;
+
+/// Without a search field, a space chooses the marked line. So where a name has a space, typing it
+/// could choose something else.
+fn needs_search(titles: &[SharedString]) -> bool {
+    titles.len() > MOST_WITHOUT_SEARCH || titles.iter().any(|title| title.trim().contains(' '))
+}
 
 impl ChoiceField {
     pub fn build<T: Clone + 'static>(
@@ -585,8 +600,9 @@ impl ChoiceField {
         let at = description.at.clone();
         let session = session.clone();
         cx.new(|cx: &mut Context<Self>| {
-            let searchable = titles.len() > MOST_WITHOUT_SEARCH;
             let select = cx.new(|cx| {
+                // A name that can change here may get a space later.
+                let searchable = read_titles.is_some() || needs_search(&titles);
                 SelectState::new(lines(&titles), selected, window, cx).searchable(searchable)
             });
             let renaming = read_titles.map(|read_titles| {
@@ -658,14 +674,29 @@ impl Focusable for ChoiceField {
 
 impl Render for ChoiceField {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let is_in_table = self.description.row.is_some();
+        let chosen = self.select.read(cx).selected_index(cx);
+        let chosen = chosen.and_then(|index| self.titles.get(index.row)).cloned();
+        let tip = chosen.filter(|_| is_in_table);
         v_flex()
+            .id(SharedString::from(format!(
+                "choice-{}",
+                self.description.key()
+            )))
             .w_full()
             .gap_1()
+            // The column may be too narrow for the whole name.
+            .when_some(tip, |field, tip| {
+                field.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            })
             .children(self.description.label(cx))
             .child(
                 Select::new(&self.select)
                     .id(self.description.key())
                     .small()
+                    .when(is_in_table, |select| {
+                        select.menu_width(px(TABLE_MENU_WIDTH))
+                    })
                     .w_full()
                     .placeholder(tr("action.select"))
                     .search_placeholder(tr("action.search"))

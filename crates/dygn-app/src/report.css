@@ -19,7 +19,8 @@ table, tr { break-inside: avoid; }
 .texts-2, .texts-3, .texts-4 { break-inside: auto; }
 th, td { text-align: right; padding: .22rem .35rem; border-bottom: 1px solid #ddd6c7; font-size: 9pt; }
 th { color: #626777; font-weight: 600; }
-th:first-child, td:first-child { text-align: left; }
+th:first-child, td:first-child { text-align: left; min-width: 6.5rem; }
+.summed tbody tr:last-child td { font-weight: 600; }
 .texts-2 :is(th, td):nth-child(-n+2), .texts-3 :is(th, td):nth-child(-n+3), .texts-4 :is(th, td):nth-child(-n+4), .texts-5 :is(th, td), .facts td { text-align: left; }
 .facts td:first-child { width: 16rem; color: #626777; }
 svg { width: 100%; height: auto; break-inside: avoid; break-after: avoid; }

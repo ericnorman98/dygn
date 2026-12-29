@@ -85,7 +85,7 @@ mod film {
         film.wait(0.5)?;
 
         film.click(&tr("nav.constructions"), Role::TreeItem)?;
-        film.click("Yttervägg, träregel 290", Role::TreeItem)?;
+        film.click("Yttervägg, träregel 290", Role::Button)?;
         film.say("film.wall");
         film.wait(1.8)?;
         film.say("film.insulation");

@@ -1144,3 +1144,309 @@ fn a_narrow_window_gives_the_key_figures_place_to_the_tables(cx: &mut TestAppCon
     narrow.act(cx, |window, cx| window.click("figures", cx));
     assert!(field_width(&narrow, cx) <= beside_figures);
 }
+
+/// Whether what has a label is on screen.
+fn is_shown(opened: &Opened, label: &str, cx: &mut TestAppContext) -> bool {
+    opened.act(cx, |window, _| !window.find_all_by_label(label).is_empty())
+}
+
+#[gpui_kit::test]
+fn the_keyboard_goes_on_after_a_checkbox(cx: &mut TestAppContext) {
+    let opened = open(cx);
+    let session = session_of(&opened, cx);
+    let has_prices = |cx: &mut TestAppContext| {
+        session.read_with(cx, |session, _| session.project().prices.is_some())
+    };
+    opened.show(Page::Project, cx);
+    let before = has_prices(cx);
+    session.update(cx, |session, cx| {
+        session.go_to(Target::field(Page::Project, "has_prices"), cx);
+    });
+    opened.settle(cx);
+    press(&opened, &["space"], cx);
+    assert_eq!(has_prices(cx), !before);
+    // The form was built anew, and the checkbox still has the focus.
+    press(&opened, &["space"], cx);
+    assert_eq!(has_prices(cx), before);
+    press(&opened, &["ctrl-z"], cx);
+    assert_eq!(has_prices(cx), !before);
+}
+
+#[gpui_kit::test]
+fn undo_leaves_text_that_does_not_count_elsewhere(cx: &mut TestAppContext) {
+    let opened = open(cx);
+    let session = session_of(&opened, cx);
+    let texts = |cx: &mut TestAppContext| {
+        session.read_with(cx, |session, _| {
+            let texts = session.unreadable().iter();
+            texts
+                .map(|(at, text)| {
+                    (
+                        at.field.clone().unwrap_or_default().to_string(),
+                        text.to_string(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    let expected = |field: &str| vec![(field.to_owned(), "1x".to_owned())];
+    opened.show(Page::ZonePart(ZonePart::Surfaces, 1), cx);
+    opened.fill("parts-2-area", "1x", cx);
+    opened.act(cx, |window, cx| window.click("parts-0-remove", cx));
+    opened.settle(cx);
+    assert_eq!(texts(cx), expected("parts-1-area"));
+    // The text goes back with its row, and forth again.
+    press(&opened, &["ctrl-z"], cx);
+    assert_eq!(texts(cx), expected("parts-2-area"));
+    press(&opened, &["ctrl-y"], cx);
+    assert_eq!(texts(cx), expected("parts-1-area"));
+    // In the field itself, undo brings the value of the project back.
+    let parts = part_names(&session, cx);
+    opened.act(cx, |window, cx| window.click("parts-1-area", cx));
+    opened.settle(cx);
+    press(&opened, &["ctrl-z"], cx);
+    assert_eq!(texts(cx), []);
+    assert_eq!(part_names(&session, cx), parts, "nothing else is undone");
+    let area_m2 = session.read_with(cx, |s, _| s.project().zones[0].parts[1].area_m2);
+    let shown = opened.act(cx, |window, _| {
+        window.find("parts-1-area").value().map(str::to_owned)
+    });
+    let shown = shown.map(|text| text.replace(',', ".").parse());
+    assert_eq!(shown, Some(Ok(area_m2)));
+}
+
+#[gpui_kit::test]
+fn a_name_with_a_space_can_be_typed_to_choose_it(cx: &mut TestAppContext) {
+    let opened = open(cx);
+    let session = session_of(&opened, cx);
+    let name = "Yttervägg tegel";
+    let id = session.update(cx, |session, cx| {
+        session.edit_layout(
+            |project| {
+                let mut wall = project.constructions[0].clone();
+                wall.id = 99;
+                wall.name = "Yttervägg tegel".to_owned();
+                project.constructions.push(wall);
+            },
+            cx,
+        );
+        let added = session.project().constructions.last();
+        added.filter(|wall| wall.name == name).map(|wall| wall.id)
+    });
+    opened.show(Page::ZonePart(ZonePart::Surfaces, 1), cx);
+    opened.act(cx, |window, cx| window.click("parts-0-construction", cx));
+    opened.settle(cx);
+    opened.act(cx, |window, cx| window.input("yttervägg tegel", cx));
+    opened.settle(cx);
+    press(&opened, &["enter"], cx);
+    let chosen = session.read_with(cx, |s, _| s.project().zones[0].parts[0].construction);
+    assert_eq!(Some(chosen), id);
+}
+
+#[gpui_kit::test]
+fn older_results_lead_to_what_is_wrong(cx: &mut TestAppContext) {
+    let opened = open(cx);
+    opened.show(Page::Balance, cx);
+    assert!(opened.act(cx, |window, _| window.try_find("to-fault").is_none()));
+    opened.show(Page::Plant, cx);
+    opened.fill("hot_water_temperature", "0", cx);
+    opened.show(Page::Balance, cx);
+    opened.act(cx, |window, cx| window.click("to-fault", cx));
+    opened.settle(cx);
+    assert_eq!(page_of(&opened, cx), Page::Plant);
+}
+
+#[gpui_kit::test]
+fn the_status_bar_opens_what_there_is_to_look_at(cx: &mut TestAppContext) {
+    let opened = open_with_size(1200.0, 800.0, cx);
+    let session = session_of(&opened, cx);
+    let has_button =
+        |cx: &mut TestAppContext| opened.act(cx, |window, _| window.try_find("status").is_some());
+    assert!(!has_button(cx), "nothing is wrong with the example");
+    session.update(cx, |session, cx| {
+        session.edit_layout(|p| p.plant.hot_water_c = 0.0, cx);
+    });
+    opened.settle(cx);
+    let is_open = |cx: &mut TestAppContext| {
+        opened.act(cx, |window, _| window.try_find("finding-0").is_some())
+    };
+    assert!(!is_open(cx));
+    opened.act(cx, |window, cx| window.click("status", cx));
+    opened.settle(cx);
+    assert!(is_open(cx));
+}
+
+#[gpui_kit::test]
+fn the_list_of_details_leads_to_the_bridges_of_the_zone(cx: &mut TestAppContext) {
+    let opened = open(cx);
+    opened.show(Page::List(List::Details), cx);
+    opened.act(cx, |window, cx| window.click("to-bridges", cx));
+    opened.settle(cx);
+    let bridges = Page::ZonePart(ZonePart::ThermalBridges, 1);
+    assert_eq!(page_of(&opened, cx), bridges);
+}
+
+#[gpui_kit::test]
+fn the_navigation_leads_to_the_same_part_of_the_next_zone(cx: &mut TestAppContext) {
+    let opened = open(cx);
+    let session = session_of(&opened, cx);
+    session.update(cx, |session, cx| {
+        session.edit_layout(
+            |project| {
+                let mut zone = project.zones[0].clone();
+                zone.id = 2;
+                zone.name = "Garage".to_owned();
+                project.zones.push(zone);
+            },
+            cx,
+        );
+    });
+    opened.show(Page::ZonePart(ZonePart::Windows, 1), cx);
+    press(&opened, &["f6", "down"], cx);
+    assert_eq!(page_of(&opened, cx), Page::ZonePart(ZonePart::Windows, 2));
+    // Who has gone back to the first tab stays there.
+    opened.show(Page::Item(List::Zones, 2), cx);
+    press(&opened, &["f6", "up"], cx);
+    assert_eq!(page_of(&opened, cx), Page::Item(List::Zones, 1));
+    // Enter goes on in the page.
+    press(&opened, &["enter"], cx);
+    opened.act(cx, |window, cx| window.input("Bostad", cx));
+    opened.settle(cx);
+    let name = session.read_with(cx, |s, _| s.project().zones[0].name.clone());
+    assert_eq!(name, "Bostad");
+}
+
+#[gpui_kit::test]
+fn a_project_typed_in_from_nothing_is_compared_when_it_is_saved(cx: &mut TestAppContext) {
+    let opened = open(cx);
+    let session = session_of(&opened, cx);
+    let has_baseline =
+        |cx: &mut TestAppContext| session.read_with(cx, |session, _| session.baseline.is_some());
+    assert!(has_baseline(cx), "the example is a whole building");
+    let example = session.read_with(cx, |session, _| session.project().clone());
+    session.update(cx, |session, cx| {
+        session.start_new(Start::Office, cx);
+        session.edit_layout(|project| *project = example, cx);
+    });
+    opened.settle(cx);
+    assert!(opened.bought_kwh(cx) > 0.0);
+    assert!(!has_baseline(cx));
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    session.update(cx, |session, cx| {
+        let path = directory.path().join("Kontor.dygn");
+        session.save(&path, cx).expect("the project is saved");
+    });
+    assert!(has_baseline(cx));
+}
+
+#[gpui_kit::test]
+fn the_name_and_the_tabs_stay_while_a_page_scrolls(cx: &mut TestAppContext) {
+    let opened = open_with_size(1440.0, 500.0, cx);
+    opened.show(Page::ZonePart(ZonePart::Surfaces, 1), cx);
+    let tops = |cx: &mut TestAppContext| {
+        opened.act(cx, |window, _| {
+            let tab = window.find_by_label(&tr("zone_part.general"));
+            (
+                tab.bounds().top(),
+                window.find("parts-0-area").bounds().top(),
+            )
+        })
+    };
+    let (tab, field) = tops(cx);
+    press(&opened, &["pagedown"], cx);
+    let (tab_after, field_after) = tops(cx);
+    assert_eq!(tab, tab_after);
+    assert!(field_after < field);
+}
+
+#[gpui_kit::test]
+fn tab_reaches_a_page_of_results_so_that_it_can_be_scrolled(cx: &mut TestAppContext) {
+    let opened = open_with_size(1440.0, 400.0, cx);
+    press(&opened, &["f6"], cx);
+    opened.show(Page::Rules, cx);
+    let top = |cx: &mut TestAppContext| {
+        opened.act(cx, |window, _| {
+            let level = window.find_by_label(&tr("level.existing"));
+            level.bounds().top()
+        })
+    };
+    let before = top(cx);
+    press(&opened, &["f6", "enter", "pagedown"], cx);
+    assert!(top(cx) < before);
+}
+
+#[gpui_kit::test]
+fn the_keyboard_raises_a_row_and_reaches_the_button_below_the_last(cx: &mut TestAppContext) {
+    let opened = open(cx);
+    let session = session_of(&opened, cx);
+    opened.show(Page::ZonePart(ZonePart::Surfaces, 1), cx);
+    let before = part_names(&session, cx);
+    let last = before.len() - 1;
+    let field = format!("parts-{last}-area");
+    opened.act(cx, |window, cx| window.click(field, cx));
+    opened.settle(cx);
+    press(&opened, &["down", "enter"], cx);
+    assert_eq!(part_names(&session, cx).len(), before.len() + 1);
+    // Layers can change places.
+    opened.show(Page::Item(List::Constructions, 1), cx);
+    let layers = |cx: &mut TestAppContext| {
+        session.read_with(cx, |session, _| {
+            let layers = session.project().constructions[0].layers.iter();
+            layers
+                .map(|layer| layer.material.name.clone())
+                .collect::<Vec<_>>()
+        })
+    };
+    let at_first = layers(cx);
+    opened.act(cx, |window, cx| window.click("layers-1-thickness", cx));
+    opened.settle(cx);
+    press(&opened, &["alt-up"], cx);
+    let raised = layers(cx);
+    assert_eq!(raised[0], at_first[1]);
+    assert_eq!(raised[1], at_first[0]);
+}
+
+#[gpui_kit::test]
+fn a_used_construction_leads_to_the_row_that_uses_it(cx: &mut TestAppContext) {
+    let opened = open(cx);
+    let session = session_of(&opened, cx);
+    let used = session.read_with(cx, |s, _| s.project().zones[0].parts[2].construction);
+    opened.show(Page::Item(List::Constructions, used), cx);
+    let name = part_names(&session, cx).swap_remove(2);
+    let link = opened.act(cx, |window, _| {
+        let elements = window.elements().into_iter();
+        let mut labels = elements.filter_map(|e| e.label().map(str::to_owned));
+        labels.find(|label| label.ends_with(&name))
+    });
+    let link = link.expect("a link to the row");
+    opened.act(cx, |window, cx| {
+        let at = window.find_by_label(&link).bounds().center();
+        window.pointer_down(at, MouseButton::Left, cx);
+        window.pointer_up(at, MouseButton::Left, cx);
+    });
+    opened.settle(cx);
+    opened.act(cx, |window, cx| window.input("Ny ", cx));
+    opened.settle(cx);
+    assert!(part_names(&session, cx)[2].contains("Ny"));
+}
+
+#[gpui_kit::test]
+fn what_is_only_missing_is_not_called_wrong(cx: &mut TestAppContext) {
+    let opened = open(cx);
+    let session = session_of(&opened, cx);
+    session.update(cx, |session, cx| session.start_new(Start::Office, cx));
+    opened.settle(cx);
+    let is_incomplete =
+        |cx: &mut TestAppContext| session.read_with(cx, |session, _| session.is_incomplete());
+    assert!(is_incomplete(cx));
+    assert!(is_shown(&opened, &tr("status.to_fill_in"), cx));
+    // A text that is no value is a fault, and so is an impossible one.
+    opened.show(Page::Plant, cx);
+    opened.fill("hot_water_temperature", "5x", cx);
+    assert!(!is_incomplete(cx));
+    opened.fill("hot_water_temperature", "0", cx);
+    assert!(!is_incomplete(cx));
+    assert!(is_shown(&opened, &tr("status.invalid"), cx));
+    opened.fill("hot_water_temperature", "55", cx);
+    assert!(is_incomplete(cx));
+}

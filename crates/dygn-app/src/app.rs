@@ -22,19 +22,20 @@ use gpui_kit::component::tree::{TreeState, tree};
 use gpui_kit::component::{
     Disableable as _, IconName, Sizable as _, ThemeMode, TitleBar, WindowExt as _, h_flex, v_flex,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Action, AnyView, App, AppContext as _, AsyncWindowContext, Context, Entity, FocusHandle,
     Focusable as _, FontWeight, InteractiveElement as _, IntoElement, KeyBinding, Menu, MenuItem,
-    ParentElement as _, PathPromptOptions, Pixels, PromptLevel, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window,
-    WindowOptions, actions, div, px, size,
+    ParentElement as _, PathPromptOptions, Pixels, PromptLevel, Render, ScrollHandle,
+    ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    WeakEntity, Window, WindowOptions, actions, div, px, size,
 };
 use rust_i18n::t;
 
 use crate::export;
 use crate::fields::{TABLE_FIELD, label};
-use crate::figures::Figures;
-use crate::form::{Builder, FormView, RowEdit, Stop};
+use crate::figures::{Figures, OLDER_OPACITY};
+use crate::form::{Builder, FormView, RowEdit, Stop, forget_removed};
 use crate::format::number;
 use crate::lists::ListView;
 use crate::nav::{self, List, Page, Target, ZonePart};
@@ -61,6 +62,7 @@ actions!(
         ToggleTheme,
         ToggleFigures,
         FocusNavigation,
+        EnterPage,
         Find,
         NextPart,
         PreviousPart,
@@ -72,6 +74,7 @@ actions!(
         ScrollToEnd,
         RowAbove,
         RowBelow,
+        RaiseRow,
         CopyRow,
         RemoveRow,
         About,
@@ -90,6 +93,10 @@ const FIGURES_WIDTH: f32 = 290.0;
 const WIDEST_PAGE: f32 = 1280.0;
 /// How far an arrow key scrolls.
 const SCROLL_STEP: Pixels = px(60.0);
+/// A name in the navigation with more letters than this may be cut off.
+const LONGEST_SEEN: usize = 22;
+/// The key context that the toolkit gives the navigation.
+const TREE: &str = "Tree";
 
 pub struct MainWindow {
     session: Entity<Session>,
@@ -100,6 +107,8 @@ pub struct MainWindow {
     tree: Entity<TreeState>,
     tree_pages: Vec<(SharedString, Page)>,
     open_lists: Vec<List>,
+    /// The part of a zone that was shown last. The navigation leads to the same part of a zone.
+    zone_part: Option<ZonePart>,
     /// The version of the project's layout that the page was built for.
     built_for: u64,
     focus: FocusHandle,
@@ -147,6 +156,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("down", ScrollDown, Some(PAGE)),
         KeyBinding::new("home", ScrollToStart, Some(PAGE)),
         KeyBinding::new("end", ScrollToEnd, Some(PAGE)),
+        KeyBinding::new("enter", EnterPage, Some(TREE)),
     ]);
     // The toolkit binds some of these to editing of long texts, and there are none here.
     let in_fields = format!("{CONTEXT} > Input");
@@ -168,9 +178,11 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("up", RowAbove, Some(&in_tables)),
         KeyBinding::new("down", RowBelow, Some(&in_tables)),
         KeyBinding::new("enter", RowBelow, Some(&in_tables)),
+        KeyBinding::new("alt-up", RaiseRow, Some(&in_tables)),
         KeyBinding::new("ctrl-d", CopyRow, Some(&in_tables)),
         KeyBinding::new("ctrl-delete", RemoveRow, Some(&in_tables)),
         // The dropdowns of a table are on the page too.
+        KeyBinding::new("alt-up", RaiseRow, Some(PAGE)),
         KeyBinding::new("ctrl-d", CopyRow, Some(PAGE)),
         KeyBinding::new("ctrl-delete", RemoveRow, Some(PAGE)),
     ]);
@@ -287,6 +299,7 @@ impl MainWindow {
                 tree,
                 tree_pages: Vec::new(),
                 open_lists: vec![List::Zones],
+                zone_part: None,
                 built_for: 0,
                 focus: cx.focus_handle(),
                 page_focus: cx.focus_handle(),
@@ -330,10 +343,16 @@ impl MainWindow {
     fn build(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         let session = self.session.clone();
         self.built_for = session.read(cx).layout_version;
-        if page != self.page {
+        let is_new_page = page != self.page;
+        if is_new_page {
             self.scroll = ScrollHandle::new();
         }
         self.page = page;
+        match page {
+            Page::ZonePart(part, _) => self.zone_part = Some(part),
+            Page::Item(List::Zones, _) => self.zone_part = None,
+            _ => {}
+        }
         self.stops.clear();
         self.form = None;
         self.view = match page {
@@ -359,11 +378,19 @@ impl MainWindow {
             self.open_lists.push(list);
         }
         self.update_tree(cx);
+        if is_new_page {
+            self.tree.update(cx, |tree, _| {
+                if let Some(index) = tree.selected_index() {
+                    tree.scroll_to_item(index, ScrollStrategy::Nearest);
+                }
+            });
+        }
         cx.notify();
     }
 
     /// The field with a key, or what comes nearest: the same column in the row above when the row
-    /// was the last one and is gone, or the first field of the row.
+    /// was the last one and is gone, the first field of the row, or the button that adds one to an
+    /// empty table.
     fn stop(&self, key: &str) -> Option<&Stop> {
         let find = |key: &str| self.stops.iter().find(|stop| stop.key == key);
         if let Some(stop) = find(key) {
@@ -379,10 +406,13 @@ impl MainWindow {
                     .is_some_and(|(other, index, _)| other == table && index == row)
             })
         };
-        first_in(row).or_else(|| {
+        let above = || {
             let above = row.checked_sub(1)?;
             find(&format!("{table}-{above}-{column}")).or_else(|| first_in(above))
-        })
+        };
+        first_in(row)
+            .or_else(above)
+            .or_else(|| find(&format!("{table}-add")))
     }
 
     /// Goes on in a field, or on the page when it has no such field. Shortcuts and menus reach the
@@ -421,6 +451,7 @@ impl MainWindow {
         let was_in = self.stops.iter();
         let mut was_in = was_in.filter(|stop| stop.focus.contains_focused(window, cx));
         let was_in = was_in.next().map(|stop| stop.key.clone());
+        let was_on_page = self.page_focus.contains_focused(window, cx);
         let is_new_page = page != self.page;
         if has_new_layout || is_new_page {
             self.build(page, window, cx);
@@ -432,9 +463,9 @@ impl MainWindow {
             self.enter(target.field.as_deref(), window, cx);
         } else if is_new_page {
             self.enter(None, window, cx);
-        } else if has_new_layout && let Some(was_in) = was_in {
+        } else if has_new_layout && was_on_page {
             // The form was built anew. Go on in the same field.
-            match self.stop(&was_in) {
+            match was_in.and_then(|was_in| self.stop(&was_in)) {
                 Some(stop) => window.focus(&stop.focus, cx),
                 None => self.enter(None, window, cx),
             }
@@ -470,6 +501,10 @@ impl MainWindow {
         let selected = tree.selected_item().and_then(|item| page_of(&item.id));
         self.open_lists = open_lists;
         if let Some(page) = selected.filter(|page| *page != self.page.in_navigation()) {
+            let page = match (page, self.zone_part) {
+                (Page::Item(List::Zones, id), Some(part)) => Page::ZonePart(part, id),
+                _ => page,
+            };
             // The arrow keys go on in the navigation.
             let stays = self.tree.read(cx).focus_handle(cx).is_focused(window);
             self.build(page, window, cx);
@@ -482,15 +517,21 @@ impl MainWindow {
     fn on_undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
         let mut stops = self.stops.iter();
         let current = stops.find(|stop| stop.focus.contains_focused(window, cx));
-        let is_unreadable = current.is_some_and(|stop| {
-            let field = Target::field(self.page, stop.key.clone());
-            self.session.read(cx).unreadable_at(&field).is_some()
+        let field = current.map(|stop| Target::field(self.page, stop.key.clone()));
+        let field = field.filter(|field| self.session.read(cx).unreadable_at(field).is_some());
+        self.session.update(cx, |session, cx| match field {
+            // The text never reached the project, so there is no step to take back.
+            Some(field) => session.forget_unreadable(&field, cx),
+            None => session.undo(cx),
         });
-        if is_unreadable {
-            // The text never reached the project, so the field takes it back itself.
-            cx.propagate();
-        } else {
-            self.session.update(cx, Session::undo);
+        forget_removed(window, cx);
+    }
+
+    /// Goes from the navigation to the first field of the page, or to the page itself.
+    fn enter_page(&mut self, _: &EnterPage, window: &mut Window, cx: &mut Context<Self>) {
+        match self.stops.first() {
+            Some(stop) => stop.enter(window, cx),
+            None => window.focus(&self.page_focus, cx),
         }
     }
 
@@ -505,8 +546,10 @@ impl MainWindow {
             return;
         };
         let key = format!("{table}-{row}-{column}");
-        let mut stops = self.stops.iter();
-        if let Some(stop) = stops.find(|stop| stop.key == key.as_str()) {
+        let add = format!("{table}-add");
+        let find = |key: &str| self.stops.iter().find(|stop| stop.key == key);
+        // Below the last row is the button that adds another.
+        if let Some(stop) = find(&key).or_else(|| find(&add)) {
             stop.enter(window, cx);
         }
     }
@@ -558,19 +601,21 @@ impl MainWindow {
     /// Lets the user look for a page or something on one.
     fn find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let session = self.session.clone();
-        let finds = nav::finds(session.read(cx).project());
+        let finds = nav::finds(session.read(cx).project(), self.page);
         let state = cx.new(|cx| CommandState::new(window, cx));
         let field = state.clone();
-        window.open_dialog(cx, move |dialog, _, _| {
-            let items = finds.iter().map(|find| {
-                CommandItem::new()
-                    .label(find.title.clone())
-                    .keywords([find.words.clone()])
-            });
+        window.open_dialog(cx, move |dialog, _, cx| {
+            // The toolkit looks for the whole text. Here the words may stand in any order.
+            let finds = nav::found(&finds, &state.read(cx).query(cx));
+            let items = finds
+                .iter()
+                .map(|find| CommandItem::new().label(find.title.clone()));
             let targets: Vec<_> = finds.iter().map(|find| find.target.clone()).collect();
             let session = session.clone();
             let command = Command::new(&state)
                 .items(items)
+                .filterable(false)
+                .on_query(|_, window, _| window.refresh())
                 .bordered(false)
                 .placeholder(tr("find.placeholder"))
                 .aria_label(tr("menu.find"))
@@ -589,7 +634,7 @@ impl MainWindow {
                 })
                 .on_cancel(|window, cx| window.close_dialog(cx));
             dialog
-                .title(tr("menu.find"))
+                .title(tr("menu.find_title"))
                 .width(px(560.0))
                 .child(command)
         });
@@ -731,6 +776,14 @@ impl MainWindow {
         })
         .unwrap_or(Ok(()))
         .map_err(|error| text::file_error(&error, "error.write_file"))?;
+        // Nobody is left to tell when the window has closed.
+        let _ = this.update_in(cx, |this, window, cx| {
+            let count = this.session.read(cx).unreadable().len();
+            if count > 0 {
+                let message = t!("status.not_all_saved", count = count).into_owned();
+                window.push_notification(Notification::warning(message), cx);
+            }
+        });
         Ok(true)
     }
 
@@ -1088,6 +1141,11 @@ impl MainWindow {
                 let question = question.into_owned().into();
                 let detail = tr("doubt.before_export_detail");
                 if !Self::confirms(question, detail, "doubt.export_anyway", cx).await {
+                    // The questions stand beside the key figures, which may be hidden.
+                    let _ = this.update(cx, |this, cx| {
+                        this.shows_figures = Some(true);
+                        cx.notify();
+                    });
                     return Ok(());
                 }
             }
@@ -1128,7 +1186,10 @@ impl MainWindow {
                 .accessibility_label(tr(tip))
                 .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
         };
-        let name = session.project().info.name.clone();
+        let name = match session.project().info.name.trim() {
+            "" => tr("problem.unnamed"),
+            name => name.to_owned().into(),
+        };
         let marker = if session.has_unsaved_changes() {
             format!(" – {}", tr("status.changed"))
         } else {
@@ -1226,8 +1287,11 @@ impl MainWindow {
                 );
             }
             let is_faulty = faulty.contains(&item.id);
-            let (state, is_open) = (state.clone(), entry.is_expanded());
+            let state = state.clone();
+            // The building's own zones stand out from what they are put together of.
+            let is_in_library = !entry.is_root() && !item.id.starts_with(List::Zones.key());
             let full_name = item.label.clone();
+            let may_be_cut = full_name.chars().count() > LONGEST_SEEN;
             let icon = if entry.is_expanded() {
                 IconName::ChevronDown
             } else {
@@ -1237,7 +1301,7 @@ impl MainWindow {
                 // Low enough for the results to stay in view on a laptop with a list open.
                 .py(px(2.0))
                 .rounded(px(4.0))
-                .text_color(if is_selected || entry.is_root() {
+                .text_color(if is_selected || !is_in_library {
                     p.on_night
                 } else {
                     p.quiet_on_night
@@ -1263,18 +1327,18 @@ impl MainWindow {
                                 .flex_1()
                                 .min_w(px(0.0))
                                 .truncate()
-                                .tooltip(move |window, cx| {
-                                    Tooltip::new(full_name.clone()).build(window, cx)
+                                .when(may_be_cut, |name| {
+                                    name.tooltip(move |window, cx| {
+                                        Tooltip::new(full_name.clone()).build(window, cx)
+                                    })
                                 })
-                                // A click on the name of an open list shows the list. The arrow
-                                // folds it.
+                                // A click on the name of a list shows the list. The arrow folds
+                                // it and opens it.
                                 .on_click(move |_, _, cx| {
-                                    if is_open {
-                                        cx.stop_propagation();
-                                        state.update(cx, |tree, cx| {
-                                            tree.set_selected_index(Some(index), cx);
-                                        });
-                                    }
+                                    cx.stop_propagation();
+                                    state.update(cx, |tree, cx| {
+                                        tree.set_selected_index(Some(index), cx);
+                                    });
                                 })
                                 .child(item.label.clone()),
                         )
@@ -1297,7 +1361,11 @@ impl MainWindow {
             .p_2()
             .track_focus(&focus)
             .border_2()
-            .border_color(if is_inside { p.accent } else { p.night })
+            .border_color(if is_inside && window.last_input_was_keyboard() {
+                p.accent
+            } else {
+                p.night
+            })
             .bg(p.night)
             .child(rows)
     }
@@ -1352,13 +1420,31 @@ impl MainWindow {
             }))
     }
 
-    fn status_bar(&self, cx: &App) -> impl IntoElement {
+    fn status_bar(&self, cx: &Context<Self>) -> impl IntoElement {
         let session = self.session.read(cx);
+        let doubts = session.calculation.as_ref().map_or(0, |c| c.doubts.len());
         let state = match &session.status {
-            Status::Calculating => tr("status.calculating"),
-            Status::Ready => tr("status.ready"),
-            Status::Invalid(_) => tr("status.invalid"),
             Status::Failed(_) => tr("status.failed"),
+            _ if session.is_incomplete() => tr("status.to_fill_in"),
+            _ if session.first_fault().is_some() => tr("status.invalid"),
+            Status::Calculating => tr("status.calculating"),
+            _ if doubts > 0 => t!("status.ready_with_doubts", count = doubts)
+                .into_owned()
+                .into(),
+            _ => tr("status.ready"),
+        };
+        // What there is to put right or look at stands beside the key figures, which may be hidden.
+        let has_more = doubts > 0 || session.first_fault().is_some();
+        let state = if has_more {
+            let button = Button::new("status").link().small().label(state);
+            button
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.shows_figures = Some(true);
+                    cx.notify();
+                }))
+                .into_any_element()
+        } else {
+            label(state, cx).into_any_element()
         };
         let fetching = self
             .fetching
@@ -1382,7 +1468,7 @@ impl MainWindow {
             },
         );
         StatusBar::new()
-            .left(label(state, cx))
+            .left(state)
             .left(label(climate.unwrap_or_default(), cx))
             .left(label(fetching.unwrap_or_default(), cx))
             .right(label(file, cx))
@@ -1401,9 +1487,12 @@ impl Render for MainWindow {
             Page::Item(List::Zones, id) => Some(self.zone_tabs(id, cx)),
             _ => None,
         };
-        let content = v_flex()
-            .p_6()
-            .gap_6()
+        // The name and the parts of the page stay in sight while the rest scrolls.
+        let header = v_flex()
+            .px_6()
+            .pt_6()
+            .pb_3()
+            .gap_4()
             .max_w(px(WIDEST_PAGE))
             .child(
                 div()
@@ -1414,22 +1503,47 @@ impl Render for MainWindow {
             )
             .children(tabs)
             .children(is_stale.then(|| {
-                div()
+                let to_fault = session.first_fault().map(|fault| {
+                    let button = Button::new("to-fault").link().small();
+                    button.label(tr("status.show_fault")).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            let fault = fault.clone();
+                            this.session
+                                .update(cx, |session, cx| session.go_to(fault, cx));
+                        },
+                    ))
+                });
+                h_flex()
                     .p_3()
+                    .gap_3()
                     .rounded(px(4.0))
                     .bg(p.accent_soft)
                     .child(tr("status.stale"))
-            }))
+                    .children(to_fault)
+            }));
+        let content = div()
+            .px_6()
+            .pt_3()
+            .pb_6()
+            .max_w(px(WIDEST_PAGE))
+            .opacity(if is_stale { OLDER_OPACITY } else { 1.0 })
             .child(self.view.clone());
-        let page = div()
+        let scrolled = div()
             .id(self.page.id())
+            .flex_1()
+            .min_h(px(0.0))
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .child(content)
+            .vertical_scrollbar(&self.scroll);
+        // A result page may have nothing else that Tab can stop at.
+        let focus = self.page_focus.clone().tab_stop(self.page.is_result());
+        let page = v_flex()
             .key_context(PAGE)
-            .track_focus(&self.page_focus)
+            .track_focus(&focus)
             .flex_1()
             .min_w(px(0.0))
             .h_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
             .on_action(cx.listener(|this, _: &PageUp, _, cx| {
                 this.scroll_by(-this.page_step(), cx);
             }))
@@ -1450,14 +1564,17 @@ impl Render for MainWindow {
             .on_action(cx.listener(|this, _: &RowBelow, window, cx| {
                 this.go_to_row(1, window, cx);
             }))
+            .on_action(cx.listener(|this, _: &RaiseRow, window, cx| {
+                this.edit_row(RowEdit::Raise, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &CopyRow, window, cx| {
                 this.edit_row(RowEdit::Copy, window, cx);
             }))
             .on_action(cx.listener(|this, _: &RemoveRow, window, cx| {
                 this.edit_row(RowEdit::Remove, window, cx);
             }))
-            .child(content)
-            .vertical_scrollbar(&self.scroll);
+            .child(header)
+            .child(scrolled);
         v_flex()
             .size_full()
             .key_context(CONTEXT)
@@ -1478,7 +1595,11 @@ impl Render for MainWindow {
             .on_action(cx.listener(Self::on_export_report))
             .on_action(cx.listener(Self::on_export_hours))
             .on_action(cx.listener(Self::on_undo))
-            .on_action(cx.listener(|this, _: &Redo, _, cx| this.session.update(cx, Session::redo)))
+            .on_action(cx.listener(|this, _: &Redo, window, cx| {
+                this.session.update(cx, Session::redo);
+                forget_removed(window, cx);
+            }))
+            .on_action(cx.listener(Self::enter_page))
             .on_action(cx.listener(|_, _: &ToggleTheme, _, cx| theme::toggle(cx)))
             .on_action(cx.listener(|this, _: &FocusNavigation, window, cx| {
                 this.focus_navigation(window, cx);
@@ -1566,6 +1687,48 @@ mod tests {
     fn messages(window: AnyWindowHandle, cx: &mut TestAppContext) -> usize {
         cx.update_window(window, |_, window, cx| window.notifications(cx).len())
             .unwrap()
+    }
+
+    #[gpui_kit::test]
+    fn everything_that_can_be_looked_for_is_there(cx: &mut TestAppContext) {
+        let (window, view) = opened(cx);
+        let session = view.read_with(cx, |view, _| view.session.clone());
+        let starts = [
+            Start::Example,
+            Start::House,
+            Start::Apartments,
+            Start::Office,
+        ];
+        for start in starts {
+            session.update(cx, |session, cx| session.start_new(start, cx));
+            cx.run_until_parked();
+            let finds = session.read_with(cx, |session, _| {
+                nav::finds(session.project(), Page::Balance)
+            });
+            for find in finds {
+                let (page, field) = (find.target.page, find.target.field.clone());
+                session.update(cx, |session, cx| session.go_to(find.target, cx));
+                cx.run_until_parked();
+                cx.update_window(window, |_, window, cx| {
+                    let view = view.read(cx);
+                    assert_eq!(view.page, page, "{}", find.title);
+                    let Some(field) = field else {
+                        return;
+                    };
+                    let stop = view.stop(&field);
+                    let stop = stop.unwrap_or_else(|| panic!("{}: {field}", find.title));
+                    // An empty table has the button that adds a row instead.
+                    let table = field.split('-').next().unwrap();
+                    let first_in_row = format!("{field}-");
+                    let is_there = stop.key == field
+                        || stop.key.starts_with(&first_in_row)
+                        || stop.key == format!("{table}-add");
+                    assert!(is_there, "{}: {} for {field}", find.title, stop.key);
+                    assert!(stop.focus.contains_focused(window, cx), "{}", find.title);
+                })
+                .unwrap();
+            }
+        }
     }
 
     #[gpui_kit::test]

@@ -14,8 +14,9 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Action, AnyElement, AnyView, App, AppContext as _, Bounds, Context, Entity, FocusHandle,
-    Focusable, FontWeight, IntoElement, ParentElement as _, Pixels, Render, RenderOnce,
-    ScrollHandle, SharedString, Styled as _, Subscription, Window, canvas, div, px,
+    Focusable, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    Render, RenderOnce, ScrollHandle, SharedString, Styled as _, Subscription, Window, canvas, div,
+    px,
 };
 use rust_i18n::t;
 
@@ -46,6 +47,8 @@ pub enum Cell {
     Toggle {
         key: SharedString,
         name: SharedString,
+        focus: FocusHandle,
+        reveal: Rc<Flag<bool>>,
         is_on: Rc<dyn Fn(&Project) -> bool>,
         set: Switch,
     },
@@ -67,7 +70,8 @@ pub struct Row {
     pub remove: Edit,
 }
 
-/// Something on a page that can have the focus.
+/// Something on a page that can have the focus. What the toolkit gives a focus of its own stands in
+/// a box, and the box hands the focus on.
 pub struct Stop {
     pub key: SharedString,
     pub focus: FocusHandle,
@@ -106,6 +110,8 @@ pub enum Section {
         columns: Vec<Column>,
         rows: Vec<Row>,
         add: Edit,
+        add_focus: FocusHandle,
+        reveal: Rc<Flag<bool>>,
     },
     /// Where something is used, with ways there.
     Links {
@@ -310,12 +316,27 @@ impl<'a> Builder<'a> {
         set: impl Fn(&mut Project, bool) + 'static,
     ) -> Cell {
         let description = self.describe(key, "");
+        let (key, reveal) = (description.key(), description.reveal);
         Cell::Toggle {
-            key: description.key(),
+            focus: self.boxed(key.clone(), reveal.clone()),
+            reveal,
+            key,
             name: description.name,
             is_on: Rc::new(is_on),
             set: Rc::new(set),
         }
+    }
+
+    /// Makes a stop of something that the toolkit gives a focus of its own.
+    fn boxed(&mut self, key: SharedString, reveal: Rc<Flag<bool>>) -> FocusHandle {
+        let focus = self.cx.focus_handle();
+        self.stops.push(Stop {
+            key,
+            focus: focus.clone(),
+            text: None,
+            reveal,
+        });
+        focus
     }
 
     /// Turns an optional value on, starting at `initial`, or off.
@@ -325,10 +346,12 @@ impl<'a> Builder<'a> {
         F: for<'x> Fn(&'x mut Project) -> Option<&'x mut Option<T>> + 'static,
     {
         let description = self.describe(key, "");
-        let (key, name) = (description.key(), description.name);
+        let (key, name, reveal) = (description.key(), description.name, description.reveal);
         let find: Lens<Option<T>> = lens(find);
         let current = find.clone();
         Cell::Toggle {
+            focus: self.boxed(key.clone(), reveal.clone()),
+            reveal,
             key,
             name,
             is_on: Rc::new(move |project| {
@@ -405,14 +428,19 @@ impl<'a> Builder<'a> {
                 title: if unit.is_empty() {
                     title
                 } else {
-                    format!("{title}, {unit}").into()
+                    // The unit goes along to the next line with the word before it.
+                    format!("{title},\u{a0}{unit}").into()
                 },
                 weight: *weight,
             }
         });
         let columns = columns.collect();
+        let reveal: Rc<Flag<bool>> = Rc::default();
+        let add_focus = self.boxed(format!("{key}-add").into(), reveal.clone());
         self.sections.push(Section::Table {
             key,
+            add_focus,
+            reveal,
             hint: tr(&format!("hint.{key}")),
             columns,
             rows,
@@ -441,6 +469,11 @@ pub enum RowEdit {
 
 /// There is one message about what was removed at a time.
 struct Removed;
+
+/// Takes the message away when it no longer holds.
+pub fn forget_removed(window: &mut Window, cx: &mut App) {
+    window.remove_notification::<Removed>(cx);
+}
 
 const FIELD_WIDTH: f32 = 210.0;
 const ROW_BUTTON_WIDTH: f32 = 26.0;
@@ -471,9 +504,10 @@ fn scroll_to(bounds: Bounds<Pixels>, scroll: &ScrollHandle, window: &mut Window)
     window.refresh();
 }
 
-/// Says that something was removed, and how to get it back.
-pub fn tell_removed(window: &mut Window, cx: &mut App) {
-    let message = Notification::info(tr("action.removed")).id::<Removed>();
+/// Says what was removed, and how to get it back.
+pub fn tell_removed(what: &str, window: &mut Window, cx: &mut App) {
+    let message = t!("action.removed", what = what).into_owned();
+    let message = Notification::info(message).id::<Removed>();
     window.push_notification(message, cx);
 }
 
@@ -498,25 +532,11 @@ impl FormView {
     fn cell(&self, cell: &Cell, cx: &App) -> AnyElement {
         let project = self.session.read(cx).project();
         match cell {
-            Cell::Field { view, reveal, .. } => {
-                let (reveal, scroll) = (reveal.clone(), self.scroll.clone());
-                let finder = canvas(
-                    |_, _, _| {},
-                    move |bounds, (), window, _| {
-                        if reveal.take() {
-                            // The page knows its size after this frame.
-                            window.on_next_frame(move |window, _| {
-                                scroll_to(bounds, &scroll, window);
-                            });
-                        }
-                    },
-                );
-                div()
-                    .relative()
-                    .child(view.clone())
-                    .child(finder.absolute().size_full())
-                    .into_any_element()
-            }
+            Cell::Field { view, reveal, .. } => div()
+                .relative()
+                .child(view.clone())
+                .child(self.finder(reveal))
+                .into_any_element(),
             Cell::Computed {
                 name,
                 value,
@@ -536,12 +556,15 @@ impl FormView {
             Cell::Toggle {
                 key,
                 name,
+                focus,
+                reveal,
                 is_on,
                 set,
             } => {
                 let (session, set) = (self.session.clone(), set.clone());
                 let at = Target::field(self.page, key.clone());
-                h_flex()
+                self.focus_box(focus, reveal)
+                    .flex()
                     .h_full()
                     .items_end()
                     .pb_1()
@@ -561,6 +584,49 @@ impl FormView {
             }
             Cell::Empty | Cell::Covered => div().into_any_element(),
         }
+    }
+
+    /// Scrolls to what it lies over when the page is asked to show that.
+    fn finder(&self, reveal: &Rc<Flag<bool>>) -> impl IntoElement + use<> {
+        let (reveal, scroll) = (reveal.clone(), self.scroll.clone());
+        canvas(
+            |_, _, _| {},
+            move |bounds, (), window, _| {
+                if reveal.take() {
+                    // The page knows its size after this frame.
+                    window.on_next_frame(move |window, _| {
+                        scroll_to(bounds, &scroll, window);
+                    });
+                }
+            },
+        )
+        .absolute()
+        .size_full()
+    }
+
+    /// Something with a focus of its own, such as a checkbox. The box can be told to take the
+    /// focus, and gives it to what is in it.
+    fn focus_box(&self, focus: &FocusHandle, reveal: &Rc<Flag<bool>>) -> gpui_kit::Div {
+        let handle = focus.clone();
+        let hand_on = canvas(
+            |_, _, _| {},
+            move |_, (), window, cx| {
+                if handle.is_focused(window) {
+                    // Several frames may be drawn before this is done, and once is enough.
+                    let handle = handle.clone();
+                    window.defer(cx, move |window, cx| {
+                        if handle.is_focused(window) {
+                            window.focus_next(cx);
+                        }
+                    });
+                }
+            },
+        );
+        div()
+            .relative()
+            .track_focus(&focus.clone().tab_stop(false))
+            .child(hand_on.absolute().size_full())
+            .child(self.finder(reveal))
     }
 
     /// Does something with a row, if it is possible there. The user goes on in the same column.
@@ -606,7 +672,9 @@ impl FormView {
             }
         });
         if matches!(edit, RowEdit::Remove) {
-            tell_removed(window, cx);
+            let table = tr(&format!("section.{table}"));
+            let row = t!("problem.row_in", table = table, number = index + 1);
+            tell_removed(&row, window, cx);
         }
     }
 
@@ -668,7 +736,7 @@ impl FormView {
         key: &'static str,
         columns: &[Column],
         rows: &[Row],
-        add: &Edit,
+        (add, add_focus, reveal): (&Edit, &FocusHandle, &Rc<Flag<bool>>),
         cx: &Context<Self>,
     ) -> AnyElement {
         let p = palette(cx);
@@ -741,17 +809,19 @@ impl FormView {
             }))
             .child(
                 h_flex().child(
-                    Button::new(SharedString::from(format!("{key}-add")))
-                        .small()
-                        .outline()
-                        .icon(IconName::Plus)
-                        .label(tr(&format!("add.{key}")))
-                        .on_click(move |_, _, cx| {
-                            let (add, new_row) = (add.clone(), new_row.clone());
-                            session.update(cx, |session, cx| {
-                                session.edit_then_go(new_row, move |project| add(project), cx);
-                            });
-                        }),
+                    self.focus_box(add_focus, reveal).child(
+                        Button::new(SharedString::from(format!("{key}-add")))
+                            .small()
+                            .outline()
+                            .icon(IconName::Plus)
+                            .label(tr(&format!("add.{key}")))
+                            .on_click(move |_, _, cx| {
+                                let (add, new_row) = (add.clone(), new_row.clone());
+                                session.update(cx, |session, cx| {
+                                    session.edit_then_go(new_row, move |project| add(project), cx);
+                                });
+                            }),
+                    ),
                 ),
             )
             .into_any_element()
@@ -789,23 +859,29 @@ impl RenderOnce for Hint {
         } else {
             "action.more"
         };
+        let has_more = !rest.is_empty();
+        let more = has_more.then(|| {
+            let button = Button::new(id).link().xsmall().label(tr(action));
+            button.on_click(move |_, _, cx| {
+                is_open.update(cx, |is_open, cx| {
+                    *is_open = !*is_open;
+                    cx.notify();
+                });
+            })
+        });
         v_flex()
             .max_w(px(760.0))
             .items_start()
-            .child(label(first.into(), cx))
-            .children((!rest.is_empty()).then(|| {
-                v_flex()
-                    .items_start()
-                    .when(shows_all, |hint| hint.child(label(rest.into(), cx)))
-                    .child(Button::new(id).link().xsmall().label(tr(action)).on_click(
-                        move |_, _, cx| {
-                            is_open.update(cx, |is_open, cx| {
-                                *is_open = !*is_open;
-                                cx.notify();
-                            });
-                        },
-                    ))
-            }))
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_x_2()
+                    .child(label(first.into(), cx))
+                    .children(more),
+            )
+            .when(has_more && shows_all, |hint| {
+                hint.child(label(rest.into(), cx))
+            })
     }
 }
 
@@ -845,10 +921,12 @@ impl Render for FormView {
                 columns,
                 rows,
                 add,
+                add_focus,
+                reveal,
             } => v_flex()
                 .gap_3()
                 .child(heading(tr(&format!("section.{key}")), Some(hint.clone())))
-                .child(self.table(key, columns, rows, add, cx)),
+                .child(self.table(key, columns, rows, (add, add_focus, reveal), cx)),
             Section::Actions(actions) => {
                 let buttons = actions.iter().enumerate().map(|(index, (name, action))| {
                     let action = action.boxed_clone();
@@ -874,10 +952,12 @@ impl Render for FormView {
                             session.update(cx, |session, cx| session.go_to(target, cx));
                         })
                 });
+                let is_empty = links.len() == 0;
                 v_flex()
                     .gap_2()
                     .child(heading(title.clone(), None))
                     .child(h_flex().flex_wrap().gap_3().children(links))
+                    .children(is_empty.then(|| label(tr("list.not_used"), cx)))
             }
             Section::View { title, hint, view } => v_flex()
                 .gap_3()

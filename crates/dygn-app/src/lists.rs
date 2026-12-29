@@ -40,36 +40,42 @@ pub fn users(list: List, project: &Project, id: Id) -> Vec<(SharedString, Target
     let mut users = Vec::new();
     for zone in &project.zones {
         let general = Page::Item(List::Zones, zone.id);
-        let mut add = |uses: bool, page: Page, thing: Option<&str>| {
+        let mut add = |uses: bool, target: Target, thing: Option<&str>| {
             if uses {
                 let name = thing.map_or_else(
                     || zone.name.clone(),
                     |thing| format!("{} – {thing}", zone.name),
                 );
-                users.push((name.into(), page.into()));
+                users.push((name.into(), target));
             }
         };
-        let part = |part| Page::ZonePart(part, zone.id);
+        let part = |part| Target::from(Page::ZonePart(part, zone.id));
+        let row = |part, table, index| Target::row(Page::ZonePart(part, zone.id), table, index);
         match list {
             List::Constructions => {
-                for x in &zone.parts {
+                for (i, x) in zone.parts.iter().enumerate() {
                     let uses = x.construction == id;
-                    add(uses, part(ZonePart::Surfaces), Some(&x.name));
+                    add(uses, row(ZonePart::Surfaces, "parts", i), Some(&x.name));
                 }
             }
             List::WindowTypes => {
-                for x in &zone.windows {
+                for (i, x) in zone.windows.iter().enumerate() {
                     let uses = x.window_type == id;
-                    add(uses, part(ZonePart::Windows), Some(&x.name));
+                    add(uses, row(ZonePart::Windows, "windows", i), Some(&x.name));
                 }
             }
             List::Details => {
-                for x in &zone.thermal_bridges {
+                for (i, x) in zone.thermal_bridges.iter().enumerate() {
                     let uses = x.detail == Some(id);
-                    add(uses, part(ZonePart::ThermalBridges), Some(&x.name));
+                    add(
+                        uses,
+                        row(ZonePart::ThermalBridges, "thermal_bridges", i),
+                        Some(&x.name),
+                    );
                 }
             }
             List::OperatingCases => {
+                let general = Target::field(general, "operating_case");
                 add(zone.operating_case == id, general, None);
                 let mut times = zone.schedule.iter();
                 let uses = times.any(|rule| rule.operating_case == id);
@@ -78,13 +84,14 @@ pub fn users(list: List, project: &Project, id: Id) -> Vec<(SharedString, Target
             }
             List::AirHandlingUnits => {
                 let uses = zone.air_handling_unit == Some(id);
-                add(uses, part(ZonePart::Ventilation), None);
+                let page = Page::ZonePart(ZonePart::Ventilation, zone.id);
+                add(uses, Target::field(page, "air_handling_unit"), None);
             }
             List::Zones => {
                 let exposure = Exposure::Zone { id };
-                for x in &zone.parts {
+                for (i, x) in zone.parts.iter().enumerate() {
                     let uses = x.exposure == exposure;
-                    add(uses, part(ZonePart::Surfaces), Some(&x.name));
+                    add(uses, row(ZonePart::Surfaces, "parts", i), Some(&x.name));
                 }
                 let uses = zone.air_from.iter().any(|air| air.zone == id);
                 let name = tr("section.air_from");
@@ -216,11 +223,15 @@ fn summary(list: List, project: &Project, id: Id) -> String {
             .construction(id)
             .map(|c| format!("U {} W/m²K", number(wall_u_value(c), 3))),
         List::WindowTypes => project.window_type(id).map(|w| {
-            format!(
+            let glass = format!(
                 "U {} W/m²K, g {} %",
                 number(w.u_w_m2k, 2),
                 number(w.solar_factor * 100.0, 0)
-            )
+            );
+            match w.shading {
+                Some(_) => format!("{glass}, {}", tr("list.shaded")),
+                None => glass,
+            }
         }),
         List::Details => detail::value(project, id).map(|value| match project.detail(id) {
             Some(detail) if detail.is_point => format!("χ {} W/K", number(value, 3)),
@@ -331,7 +342,8 @@ impl Render for ListView {
                         view.change_then_open(|p, new_id| copy(list, p, id, new_id), cx);
                     },
                 )))
-                .child(
+                .child({
+                    let removed = name.clone();
                     button(
                         match (in_use, list) {
                             (true, List::Zones) if is_only => "remove_last_zone",
@@ -351,13 +363,34 @@ impl Render for ListView {
                                 let page = Page::List(list);
                                 session.edit_then_go(page, |p| remove(list, p, id), cx);
                             });
-                            tell_removed(window, cx);
+                            tell_removed(&removed, window, cx);
                         },
-                    )),
-                )
+                    ))
+                })
         });
         let rows: Vec<_> = rows.collect();
-        v_flex().w_full().max_w(px(820.0)).children(rows).child(
+        let hint = label(tr(&format!("list.hint_{}", list.key())), cx);
+        // Who looks for thermal bridges finds this list first, and most of them are in the zones.
+        let zone = project.zones.first().filter(|_| list == List::Details);
+        let to_bridges = zone.map(|zone| {
+            let page = Page::ZonePart(ZonePart::ThermalBridges, zone.id);
+            Button::new("to-bridges")
+                .link()
+                .small()
+                .label(tr("list.to_bridges"))
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.session
+                        .update(cx, |session, cx| session.go_to(page, cx));
+                }))
+        });
+        let hint = h_flex()
+            .flex_wrap()
+            .gap_x_2()
+            .pb_3()
+            .child(hint)
+            .children(to_bridges);
+        let page = v_flex().w_full().max_w(px(820.0)).child(hint);
+        page.children(rows).child(
             h_flex().pt_3().child(
                 Button::new("add-item")
                     .small()

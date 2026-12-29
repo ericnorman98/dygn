@@ -115,9 +115,7 @@ pub fn build(page: Page, b: &mut Builder) {
         && list != List::Zones
     {
         let used_in = users(list, b.session.read(b.cx).project(), id);
-        if !used_in.is_empty() {
-            b.links("used_in", used_in);
-        }
+        b.links("used_in", used_in);
     }
 }
 
@@ -1226,12 +1224,12 @@ fn windows(b: &mut Builder, id: Id, current: &Zone) {
     let columns = [
         ("name", 1.8),
         ("sits_in", 2.0),
-        ("window_type", 2.3),
+        ("window_type", 2.2),
         ("area", 1.0),
         ("azimuth", 1.2),
-        ("tilt", 0.8),
-        ("height", 0.8),
-        ("horizon", 1.3),
+        ("tilt", 0.95),
+        ("height", 1.05),
+        ("horizon", 1.05),
     ];
     let first = references(b, List::WindowTypes)
         .first()
@@ -1254,13 +1252,16 @@ fn windows(b: &mut Builder, id: Id, current: &Zone) {
             });
         }
     });
-    let walls = move |p: &Project| {
+    // A window sits in something that faces the outdoor air. What is wrong already is shown.
+    let walls = move |p: &Project, chosen: Option<usize>| {
         let mut walls = vec![(tr("choice.already_deducted"), None)];
         if let Some(zone) = p.zones.iter().find(|z| z.id == id) {
             let parts = zone.parts.iter().enumerate();
             walls.extend(
                 parts
-                    .filter(|(_, part)| part.exposure != Exposure::Internal)
+                    .filter(|(i, part)| {
+                        matches!(part.exposure, Exposure::Outdoor(_)) || chosen == Some(*i)
+                    })
                     .map(|(i, part)| (part.name.clone().into(), Some(i))),
             );
         }
@@ -1278,7 +1279,10 @@ fn windows(b: &mut Builder, id: Id, current: &Zone) {
             })),
             // The window faces the way its wall does, and its fields have to show that.
             rebuilds: true,
-            ..plain(walls(b.session.read(b.cx).project()))
+            ..plain(walls(
+                b.session.read(b.cx).project(),
+                current.windows[i].sits_in,
+            ))
         };
         Row {
             cells: vec![

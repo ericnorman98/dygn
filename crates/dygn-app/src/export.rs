@@ -191,7 +191,7 @@ fn flow_table(
                 .collect()
         })
         .chain([last]);
-    table(&header, rows)
+    with_sum(&table(&header, rows))
 }
 
 fn legend(flows: &[Flow], months: &[Balance; 12]) -> String {
@@ -211,6 +211,20 @@ fn legend(flows: &[Flow], months: &[Balance; 12]) -> String {
 
 fn paragraph(text: &str) -> String {
     format!("<p>{}</p>", escape(text))
+}
+
+/// What isn't met has to stand out from what is, on paper as well. The verdict ends its cell.
+fn with_failures(table: &str) -> String {
+    let not_met = text::verdict(Some(false));
+    table.replace(
+        &format!("{not_met}</td>"),
+        &format!("<strong>{not_met}</strong></td>"),
+    )
+}
+
+/// A table whose last row sums up the others.
+fn with_sum(table: &str) -> String {
+    table.replacen("<table class=\"", "<table class=\"summed ", 1)
 }
 
 /// What most readers look for: the verdicts, and the figures that the program shows beside them.
@@ -238,10 +252,14 @@ fn summary(calculation: &Calculation) -> String {
         ));
         rows.push(line("mean_u", &rules.mean_u, "W/m²K", 2));
         rows.push(line("electric_power", &rules.electric_power, "W/m²", 1));
+        rows.push(vec![
+            tr("rule.fossil_free").to_string(),
+            text::verdict(rules.is_fossil_rule_met()).to_string(),
+        ]);
     }
     let figures = key_figures(&calculation.results).into_iter();
     rows.extend(figures.map(|(key, value)| vec![tr(key).to_string(), value]));
-    table(&[], rows) + &paragraph(&tr("report.powers_hint"))
+    with_failures(&table(&[], rows)) + &paragraph(&tr("report.powers_hint"))
 }
 
 /// What each zone needs, when there is more than one.
@@ -259,14 +277,13 @@ fn zones(calculation: &Calculation) -> String {
 }
 
 fn losses(project: &Project) -> String {
-    let tables = loss_tables(project).into_iter();
-    let tables: String = tables
-        .map(|losses| {
-            let title = escape(&tr(losses.title));
-            format!("<h3>{title}</h3>") + &table(&losses.columns, losses.rows)
-        })
-        .collect();
-    paragraph(&tr("chart.losses_hint")) + &tables + &whole_envelope(project)
+    // Each part has its loss among the inputs.
+    let kinds = loss_tables(project).into_iter().map(|losses| {
+        let [loss, share] = losses.sum;
+        vec![tr(losses.title).to_string(), loss, share]
+    });
+    let header = ["field.name", "field.loss", "table.share"];
+    paragraph(&tr("report.losses_hint")) + &table(&header, kinds) + &whole_envelope(project)
 }
 
 fn whole_envelope(project: &Project) -> String {
@@ -341,12 +358,7 @@ fn rules(calculation: &Calculation) -> String {
             fossil,
         ],
     );
-    // What isn't met has to stand out from what is, on paper as well.
-    let not_met = text::verdict(Some(false));
-    let requirements = requirements.replace(
-        &format!("<td>{not_met}</td>"),
-        &format!("<td><strong>{not_met}</strong></td>"),
-    );
+    let requirements = with_failures(&requirements);
     let fact = |key: &str, value: String| vec![tr(&format!("rule.{key}")).to_string(), value];
     let facts = table(
         &[],
@@ -400,7 +412,7 @@ fn rules(calculation: &Calculation) -> String {
     // Without the cooling, the parts would add up to a number that isn't the answer.
     if rules.energy_performance.is_ok() {
         html += &sub_heading("rule.weighting");
-        html += &carriers;
+        html += &with_sum(&carriers);
     }
     html += &sub_heading("report.typical_use");
     html += &paragraph(&typical_use_hint(project));
@@ -1247,6 +1259,7 @@ fn costs(calculation: &Calculation) -> String {
         &COST_COLUMNS,
         rows.map(|(name, values)| std::iter::once(name.into()).chain(values).collect()),
     );
+    let cost = with_sum(&cost);
     let prices_of = |price: &Price| {
         vec![
             text::carrier(price.carrier).to_string(),
@@ -1411,13 +1424,17 @@ pub fn report(calculation: &Calculation, date: &str) -> String {
         &["table.carrier", "report.energy_kwh", "report.energy_kwh_m2"],
         bought,
     );
-    let title = escape(&info.name);
+    let name = match info.name.trim() {
+        "" => tr("problem.unnamed").to_string(),
+        name => name.to_owned(),
+    };
+    let title = escape(&name);
     let heading = |key: &str| format!("<h2>{}</h2>", escape(&tr(key)));
     let sections = [
         format!(
             "<header><p>{}</p><h1>{}</h1></header>{facts}",
             escape(&tr("report.title")),
-            breakable(&info.name)
+            breakable(&name)
         ),
         heading("report.summary") + &summary(calculation),
         heading("nav.rules") + &rules(calculation),
@@ -1475,7 +1492,7 @@ pub fn report(calculation: &Calculation, date: &str) -> String {
         .collect();
     let foot = format!(
         "@page {{ @bottom-left {{ content: {}; }} }}",
-        css_text(&info.name)
+        css_text(&name)
     );
     format!(
         "<!DOCTYPE html><html lang=\"sv\"><head><meta charset=\"utf-8\"><title>{title}</title><style>{STYLE}{foot}</style></head><body>{body}</body></html>"
@@ -1631,6 +1648,26 @@ mod tests {
     }
 
     #[test]
+    fn the_summary_tells_when_only_the_fossil_rule_is_broken() {
+        let mut project = example_house();
+        let not_met = format!("<strong>{}</strong>", tr("rule.not_met"));
+        assert!(!summary(&calculated(&project)).contains(&not_met));
+        project.plant.boiler.carrier = dygn_core::model::EnergyCarrier::FossilFuel;
+        let summary = summary(&calculated(&project));
+        assert_eq!(summary.matches(&not_met).count(), 1);
+        let name = tr("rule.fossil_free");
+        assert!(summary.contains(&format!("<td>{name}</td><td>{not_met}</td>")));
+    }
+
+    #[test]
+    fn a_report_without_a_name_says_so() {
+        let mut project = example_house();
+        project.info.name = " ".to_owned();
+        let page = report(&calculated(&project), "2026-12-29");
+        assert!(page.contains(&format!("<h1>{}</h1>", tr("problem.unnamed"))));
+    }
+
+    #[test]
     fn the_report_says_first_that_nothing_was_judged() {
         let mut project = example_house();
         project.zones[0].floor_area_m2 = 49.0;
@@ -1735,7 +1772,7 @@ mod tests {
         let mut project = example_house();
         project.operating_cases[0].moisture_g_h_m2 = 2.5;
         let plain = report(&calculated(&project), "");
-        assert!(plain.contains("Fukt, g/h m²") && plain.contains("2,5"));
+        assert!(plain.contains("Fukt, g/h per m²") && plain.contains("2,5"));
         assert!(plain.contains("Relativ fuktighet"));
         assert!(!plain.contains("Kondens i kylbatteri"));
         let assumption = "BFS 2026:9 nämner inte befuktning.";

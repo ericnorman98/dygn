@@ -124,7 +124,7 @@ pub fn bought_rows(results: &Results) -> Vec<(SharedString, f64, bool)> {
         .collect();
     let of_building = bought.building.iter().map(|(_, energy)| energy).sum();
     rows.push((tr("table.bought_by_building"), of_building, true));
-    let activity = tr("flow.activity_electricity");
+    let activity = tr("table.bought_for_activity");
     rows.push((activity, bought.activity_electricity, false));
     rows
 }
@@ -172,6 +172,8 @@ fn zone_table(calculation: &Calculation, cx: &App) -> impl IntoElement {
 /// What one kind of part lets through.
 pub struct LossTable {
     pub title: &'static str,
+    /// What all of them let through together, in W/K, and their share of the envelope.
+    pub sum: [String; 2],
     pub columns: [&'static str; 5],
     /// The largest loss is first, and the sum of them all last.
     pub rows: Vec<Vec<String>>,
@@ -181,7 +183,14 @@ pub struct LossTable {
 pub fn loss_tables(project: &Project) -> Vec<LossTable> {
     let losses = Envelope::losses(project, &project.zones);
     let whole = losses.iter().map(Loss::w_k).sum::<f64>();
-    let share = |w_k: f64| format!("{} %", number(100.0 * w_k / whole, 0));
+    let share = |w_k: f64| {
+        let percent = 100.0 * w_k / whole;
+        // A small part isn't nothing.
+        if percent > 0.0 && percent < 1.0 {
+            return "<1 %".to_owned();
+        }
+        format!("{} %", number(percent, 0))
+    };
     let zone_name = |id| {
         let mut zones = project.zones.iter();
         zones
@@ -232,8 +241,9 @@ pub fn loss_tables(project: &Project) -> Vec<LossTable> {
                 share(sum),
             ];
             let rows: Vec<_> = rows.chain([total]).collect();
-            (!losses.is_empty()).then_some(LossTable {
+            (!losses.is_empty()).then(|| LossTable {
                 title,
+                sum: [number(sum, 1), share(sum)],
                 columns: ["field.name", value, size, "field.loss", "table.share"],
                 rows,
             })
@@ -244,7 +254,19 @@ pub fn loss_tables(project: &Project) -> Vec<LossTable> {
 fn losses_page(calculation: &Calculation, cx: &App) -> AnyElement {
     let project = &calculation.project;
     let envelope = Envelope::of(project, &project.zones);
-    let tables = loss_tables(project).into_iter().map(|table| {
+    let tables = loss_tables(project);
+    let fact = |name: SharedString, value: String| {
+        h_flex()
+            .py(px(3.0))
+            .text_size(px(13.0))
+            .child(div().w(px(360.0)).child(name))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(value))
+    };
+    let kinds: Vec<_> = tables
+        .iter()
+        .map(|table| fact(tr(table.title), table.sum.join(" W/K, ")))
+        .collect();
+    let tables = tables.into_iter().map(|table| {
         let last = table.rows.len() - 1;
         let rows = table.rows.into_iter().enumerate().map(|(i, mut cells)| {
             let name = cells.remove(0).into();
@@ -271,17 +293,11 @@ fn losses_page(calculation: &Calculation, cx: &App) -> AnyElement {
             format!("{} W/m²K", number(envelope.mean_u_w_m2k(), 3)),
         ),
     ];
-    let whole = whole.map(|(key, value)| {
-        h_flex()
-            .py(px(3.0))
-            .text_size(px(13.0))
-            .child(div().w(px(360.0)).child(tr(key)))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(value))
-    });
+    let whole = whole.map(|(key, value)| fact(tr(key), value));
     v_flex()
         .gap_8()
         .child(label(tr("chart.losses_hint"), cx))
-        .child(v_flex().children(whole))
+        .child(v_flex().children(kinds).children(whole))
         .children(tables)
         .into_any_element()
 }
@@ -345,6 +361,7 @@ fn balance_page(calculation: &Calculation, cx: &App) -> AnyElement {
 
 fn name_cell(name: SharedString) -> gpui_kit::Div {
     div()
+        .pr_2()
         .w(relative(0.25))
         .max_w(px(200.0))
         .flex_shrink_0()
@@ -366,6 +383,7 @@ fn table_header(names: &[SharedString], cx: &App) -> impl IntoElement {
                 div()
                     .flex_1()
                     .min_w(px(0.0))
+                    .pl_2()
                     .text_right()
                     .child(name.clone())
             }
@@ -387,11 +405,14 @@ fn table_row(
                 .border_color(palette(cx).line)
         })
         .child(name_cell(name))
-        .children(
-            values
-                .into_iter()
-                .map(|value| div().flex_1().text_right().child(value)),
-        )
+        .children(values.into_iter().map(|value| {
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .pl_2()
+                .text_right()
+                .child(value)
+        }))
 }
 
 /// The unit that keeps the widest figure in the flow tables readable.
@@ -829,11 +850,7 @@ impl ResultView {
                 .border_1()
                 .border_color(p.line)
                 .rounded(px(6.0))
-                .child(
-                    div()
-                        .flex_grow_1()
-                        .child(label(tr(&format!("rule.{key}")), cx)),
-                )
+                .child(label(tr(&format!("rule.{key}")), cx))
         };
         let requirement = |key: &str, requirement: &Requirement, unit: &str, decimals: usize| {
             let (actual, limit) = comparison(requirement, decimals);
@@ -852,6 +869,8 @@ impl ResultView {
                         .child(label(unit.to_owned().into(), cx)),
                 )
                 .children(gauge(requirement, cx))
+                // Only a gauge past its limit has a line of text, and the figures stay level.
+                .child(div().flex_grow_1())
                 .child(
                     h_flex()
                         .justify_between()

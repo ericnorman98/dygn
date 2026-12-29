@@ -8,6 +8,7 @@ use dygn_core::simulate::ZoneHour;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FontWeight, IntoElement, ParentElement as _,
     Render, SharedString, Styled as _, Subscription, Window, div, px,
@@ -32,7 +33,7 @@ pub const TOO_WARM_C: f64 = 26.0;
 /// More than these are only counted. The panel scrolls to them.
 const MOST_FINDINGS: usize = 40;
 /// Figures from before the input got its errors must not pass for the current ones.
-const OLDER_OPACITY: f32 = 0.45;
+pub const OLDER_OPACITY: f32 = 0.45;
 
 fn requirement(
     key: &str,
@@ -144,8 +145,14 @@ fn figure(name: SharedString, value: String) -> impl IntoElement {
         .justify_between()
         .gap_2()
         .text_size(px(13.0))
-        .child(name)
-        .child(div().font_weight(FontWeight::SEMIBOLD).child(value))
+        // A long name goes on below, so that the whole figure is in sight.
+        .child(div().flex_1().min_w(px(0.0)).child(name))
+        .child(
+            div()
+                .flex_shrink_0()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(value),
+        )
 }
 
 /// The highest power of all zones together in any hour.
@@ -155,6 +162,9 @@ pub fn peak_kw(results: &Results, power: fn(&ZoneHour) -> f64) -> f64 {
     let sums = hours.map(|hour| zones.iter().map(|zone| power(&zone[hour])).sum::<f64>());
     sums.fold(0.0, f64::max) / 1000.0
 }
+
+/// Hours that the building didn't keep its temperatures, in the zone where that is worst.
+pub const MISSES: [&str; 2] = ["figure.unmet_heating", "figure.unmet_cooling"];
 
 /// The key figures of the building besides those with a limit: what, and its value. The panel and
 /// the report show the same.
@@ -186,6 +196,14 @@ pub fn key_figures(results: &Results) -> Vec<(&'static str, String)> {
     if let Some(costs) = &results.costs {
         figures.push(("figure.cost", total_cost(costs)));
     }
+    let unmet = &results.simulation.unmet_hours;
+    let worst = [
+        unmet.iter().map(|zone| zone.heating).max(),
+        unmet.iter().map(|zone| zone.cooling).max(),
+    ];
+    let misses = MISSES.into_iter().zip(worst.map(Option::unwrap_or_default));
+    let misses = misses.filter(|(_, count)| *count > 0);
+    figures.extend(misses.map(|(key, count)| (key, hours(count))));
     figures
 }
 
@@ -201,24 +219,6 @@ fn figures(
     cx: &Context<Figures>,
 ) -> AnyElement {
     let results = &calculation.results;
-    let unmet = &results.simulation.unmet_hours;
-    let misses = [
-        (
-            "figure.unmet_heating",
-            unmet.iter().map(|u| u.heating).max().unwrap_or(0),
-        ),
-        (
-            "figure.unmet_cooling",
-            unmet.iter().map(|u| u.cooling).max().unwrap_or(0),
-        ),
-    ]
-    .into_iter()
-    .filter(|(_, hours)| *hours > 0)
-    .map(|(key, hours)| {
-        div()
-            .text_color(palette(cx).bad)
-            .child(figure(tr(key), format!("{} h", number(hours as f64, 0))))
-    });
     let rules = match &calculation.rules {
         Ok(rules) => requirements(rules, cx).into_any_element(),
         Err(error) => div()
@@ -244,25 +244,7 @@ fn figures(
     v_flex()
         .gap_6()
         .child(rules)
-        .children((!changes.is_empty()).then(|| {
-            v_flex()
-                .gap_2()
-                .child(label(tr("figure.change"), cx))
-                .children(changes.into_iter().map(|(key, by)| figure(tr(key), by)))
-        }))
-        .child(
-            v_flex()
-                .gap_2()
-                .pt_4()
-                .border_t_1()
-                .border_color(palette(cx).line)
-                .children(
-                    key_figures(results)
-                        .into_iter()
-                        .map(|(key, value)| figure(tr(key), value)),
-                )
-                .children(misses),
-        )
+        // Before the figures, since they may depend on the answers.
         .children(has_doubts.then(|| {
             v_flex()
                 .gap_3()
@@ -277,6 +259,25 @@ fn figures(
                 )
                 .children(doubts)
         }))
+        .children((!changes.is_empty()).then(|| {
+            v_flex()
+                .gap_2()
+                .child(label(tr("figure.change"), cx))
+                .children(changes.into_iter().map(|(key, by)| figure(tr(key), by)))
+        }))
+        .child(
+            v_flex()
+                .gap_2()
+                .pt_4()
+                .border_t_1()
+                .border_color(palette(cx).line)
+                .children(key_figures(results).into_iter().map(|(key, value)| {
+                    let is_bad = MISSES.contains(&key);
+                    div()
+                        .when(is_bad, |line| line.text_color(palette(cx).bad))
+                        .child(figure(tr(key), value))
+                })),
+        )
         .into_any_element()
 }
 
@@ -413,7 +414,8 @@ fn changes(before: &Calculation, now: &Calculation) -> Vec<(&'static str, String
 fn faults(session: &Session, cx: &Context<Figures>) -> AnyElement {
     let project = session.project();
     let unreadable = session.unreadable().iter().map(|(at, text)| {
-        let why = t!("problem.unreadable_text", text = text).into_owned();
+        let field = text::field(at);
+        let why = t!("problem.unreadable_text", field = field, text = text).into_owned();
         (at.page.title(project), at.clone(), why.into())
     });
     let findings = match &session.status {
@@ -428,6 +430,11 @@ fn faults(session: &Session, cx: &Context<Figures>) -> AnyElement {
         )
     });
     let all: Vec<_> = unreadable.chain(findings).collect();
+    let (title, color) = if session.is_incomplete() {
+        ("status.to_fill_in", palette(cx).ink)
+    } else {
+        ("status.invalid", palette(cx).bad)
+    };
     let more = all.len().saturating_sub(MOST_FINDINGS);
     let shown = all.into_iter().take(MOST_FINDINGS).enumerate();
     let shown = shown
@@ -436,9 +443,9 @@ fn faults(session: &Session, cx: &Context<Figures>) -> AnyElement {
         .gap_4()
         .child(
             div()
-                .text_color(palette(cx).bad)
+                .text_color(color)
                 .font_weight(FontWeight::SEMIBOLD)
-                .child(tr("status.invalid")),
+                .child(tr(title)),
         )
         .children(shown)
         .children(
