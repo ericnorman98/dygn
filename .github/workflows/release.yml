@@ -40,7 +40,9 @@ jobs:
         run: tools/release/start-windows.ps1 target/release/dygn.exe started.png
       - name: Start the program and take a picture of it
         if: runner.os == 'Linux'
-        run: xvfb-run --auto-servernum --server-args="-screen 0 1600x1000x24" tools/release/start-linux.sh target/release/dygn started.png
+        # Without Composite the window is 24 bits deep. The software driver in Ubuntu 22.04 always sends
+        # 24 bits, so a window of 32 bits stays black.
+        run: xvfb-run --auto-servernum --server-args="-screen 0 1600x1000x24 -extension Composite" tools/release/start-linux.sh target/release/dygn started.png
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
