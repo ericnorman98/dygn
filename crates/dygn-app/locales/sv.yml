@@ -818,10 +818,10 @@ film:
   insulation: Öka det yttre isolerskiktet från 50 till 200 mm.
   u_value: Väggens U-värde sjunker från 0,144 till 0,090 W/m²K.
   zone: Alla fyra ytterväggar har samma konstruktion.
-  balance: Köpt energi minskar från 17,7 till 17,0 kWh/m².
+  balance: Köpt energi minskar från 17,8 till 17,0 kWh/m².
   year: Årsvyn visar dygnsmedelvärden.
   month: Välj en månad för att se timvärden.
-  rules: Villans E-tal är nu 30,4 kWh/m². Gränsvärdet är 82,8 kWh/m².
+  rules: Villans E-tal är nu 30,6 kWh/m². Gränsvärdet är 82,8 kWh/m².
   theme: Byt mellan ljust och mörkt läge med månikonen.
 fetch:
   question: Vilket år ska vädret hämtas för?

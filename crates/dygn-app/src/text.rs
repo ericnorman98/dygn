@@ -500,8 +500,53 @@ mod tests {
     use std::collections::BTreeSet;
     use std::path::Path;
 
+    use dygn_core::climate::Climate;
+    use dygn_core::compliance::{Envelope, check};
+    use dygn_core::model::{ClimateChoice, Project};
+    use dygn_core::results::calculate;
+
+    use super::{number, tr};
+
     fn has(key: &str) -> bool {
         crate::_rust_i18n_try_translate("sv", key).is_some()
+    }
+
+    /// The captions are written by hand, and the results change with the weather and the physics.
+    #[test]
+    fn the_film_and_the_website_tell_what_the_program_shows() {
+        let mut project = dygn_core::library::example_house();
+        let ClimateChoice::Library(place) = &project.site.climate else {
+            panic!("the example has a place from the library");
+        };
+        let climate = Climate::from_library(place).unwrap();
+        let bought_kwh_m2 = |project: &Project| {
+            let results = calculate(project, &climate).unwrap();
+            number(results.bought.total() / results.floor_area_m2, 1)
+        };
+        let u_w_m2k = |project: &Project| {
+            let wall = &project.zones[0].parts[0];
+            number(Envelope::part_u_w_m2k(project, wall).unwrap(), 3)
+        };
+        let (bought, u) = (bought_kwh_m2(&project), u_w_m2k(&project));
+        project.constructions[0].layers[0].thickness_m = 0.2;
+        let bought = format!("från {bought} till {} kWh/m²", bought_kwh_m2(&project));
+        let u = format!("från {u} till {} W/m²K", u_w_m2k(&project));
+        let rules = check(&project, &climate, project.level).unwrap();
+        let energy = rules.energy_performance.unwrap();
+        let limit = number(energy.limit.unwrap(), 1);
+        let energy = format!(
+            "nu {} kWh/m². Gränsvärdet är {limit} kWh",
+            number(energy.value, 1)
+        );
+        let website = include_str!("../../../site/index.html");
+        for (text, figures) in [
+            (tr("film.u_value").as_ref(), &u),
+            (tr("film.balance").as_ref(), &bought),
+            (website, &bought),
+            (tr("film.rules").as_ref(), &energy),
+        ] {
+            assert!(text.contains(figures.as_str()), "{figures}");
+        }
     }
 
     #[test]
