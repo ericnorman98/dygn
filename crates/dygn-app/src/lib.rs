@@ -26,8 +26,8 @@ mod session;
 mod text;
 mod theme;
 
-pub use app::{ExportReport, FetchYear, MainWindow, init, window_options};
-pub use nav::{List, Page};
+pub use app::{ExportReport, FetchYear, Find, MainWindow, NewProject, init, window_options};
+pub use nav::{List, Page, Target, ZonePart};
 pub use recovery::folder as recovery_folder;
 pub use session::{Session, Status};
 pub use text::tr;

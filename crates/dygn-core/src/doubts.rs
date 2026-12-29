@@ -2,7 +2,10 @@
 //! engineer should look twice.
 
 use crate::climate::LibraryPlace;
-use crate::model::{ClimateChoice, Construction, Exposure, Id, Part, Project, Zone};
+use crate::library;
+use crate::model::{
+    Category, ClimateChoice, Construction, Exposure, Id, OperatingCase, Part, Project, Zone,
+};
 use crate::resolve::with_all_areas;
 use crate::results::Results;
 use crate::simulate::{ZoneHour, heated_from};
@@ -63,6 +66,17 @@ pub enum Doubt {
     DryCooling(Place),
     /// Humidity matters, but nobody gives off any moisture indoors.
     NoMoisture,
+    /// A thermal bridge without a value adds nothing.
+    EmptyBridge {
+        zone: Id,
+        bridge: usize,
+    },
+    /// Something that is bought costs nothing.
+    NoPrice,
+    /// The zone isn't a home, but its people and loads are those of one.
+    LivedInLikeAHome {
+        zone: Id,
+    },
     /// The weather in the library isn't from the place nearest to the municipality.
     WeatherFromElsewhere {
         nearest: &'static str,
@@ -249,6 +263,41 @@ fn forgotten_moisture(project: &Project, results: &Results) -> Vec<Doubt> {
     doubts
 }
 
+/// What a new row or zone starts with, and nobody has changed.
+fn not_filled_in(project: &Project) -> Vec<Doubt> {
+    let homes = library::operating_cases().into_iter().take(1);
+    let homes: Vec<_> = homes.map(|case| loads(&case)).collect();
+    let mut doubts = Vec::new();
+    for zone in &project.zones {
+        for (index, bridge) in zone.thermal_bridges.iter().enumerate() {
+            if bridge.detail.is_none() && bridge.psi_w_mk == 0.0 {
+                doubts.push(Doubt::EmptyBridge {
+                    zone: zone.id,
+                    bridge: index,
+                });
+            }
+        }
+        let is_home = matches!(zone.category, Category::SmallHouse | Category::Apartments);
+        let mut cases = project.cases_of(zone);
+        if !is_home && cases.all(|case| homes.contains(&loads(case))) {
+            doubts.push(Doubt::LivedInLikeAHome { zone: zone.id });
+        }
+    }
+    let mut prices = project.prices.iter().flat_map(|prices| &prices.carriers);
+    if prices.any(|price| price.energy_kr_kwh == 0.0) {
+        doubts.push(Doubt::NoPrice);
+    }
+    doubts
+}
+
+fn loads(case: &OperatingCase) -> [f64; 3] {
+    [
+        case.people_w_m2,
+        case.activity_electricity_w_m2,
+        case.hot_water_w_m2,
+    ]
+}
+
 /// Looks at a project as it was entered: once everything is worked out, it no longer tells which
 /// wall a window sits in.
 pub fn doubts(entered: &Project, results: &Results) -> Vec<Doubt> {
@@ -295,6 +344,7 @@ pub fn doubts(entered: &Project, results: &Results) -> Vec<Doubt> {
     }
     doubts.extend(partitions_entered_twice(project));
     doubts.extend(windows_and_fans(entered));
+    doubts.extend(not_filled_in(entered));
     for (zone, hours) in project.zones.iter().zip(&results.simulation.zones) {
         let warmest_c = hours
             .iter()
@@ -331,6 +381,7 @@ mod tests {
     use super::*;
     use crate::climate::Climate;
     use crate::library::example_house;
+    use crate::model::{EnergyCarrier, Price, Prices};
     use crate::results::calculate;
 
     fn doubts_after(change: impl FnOnce(&mut Project)) -> Vec<Doubt> {
@@ -389,6 +440,49 @@ mod tests {
             }
         });
         assert!(matches!(windows[0], Doubt::MostlyWindows { .. }));
+    }
+
+    #[test]
+    fn a_thermal_bridge_that_adds_nothing_is_pointed_out() {
+        let empty = |bridge| Doubt::EmptyBridge { zone: 1, bridge };
+        let without_value = doubts_after(|p| p.zones[0].thermal_bridges[0].psi_w_mk = 0.0);
+        assert_eq!(without_value, [empty(0)]);
+    }
+
+    #[test]
+    fn a_price_of_nothing_is_pointed_out() {
+        let price = |energy_kr_kwh| Price {
+            carrier: EnergyCarrier::Electricity,
+            energy_kr_kwh,
+            power_kr_kw_month: 50.0,
+            fixed_kr_year: 0.0,
+        };
+        let with = |price| {
+            doubts_after(move |p| {
+                p.prices = Some(Prices {
+                    carriers: vec![price],
+                    ..Prices::default()
+                });
+            })
+        };
+        assert_eq!(with(price(0.0)), [Doubt::NoPrice]);
+        assert_eq!(with(price(1.5)), []);
+    }
+
+    #[test]
+    fn an_office_that_is_lived_in_like_a_home_is_pointed_out() {
+        let office = |p: &mut Project| p.zones[0].category = Category::Office;
+        let lived_in = Doubt::LivedInLikeAHome { zone: 1 };
+        assert_eq!(doubts_after(office), std::slice::from_ref(&lived_in));
+        assert_eq!(
+            doubts_after(|p| p.zones[0].category = Category::Apartments),
+            []
+        );
+        let other_case = doubts_after(|p| {
+            office(p);
+            p.zones[0].operating_case = 3;
+        });
+        assert!(!other_case.contains(&lived_in));
     }
 
     #[test]

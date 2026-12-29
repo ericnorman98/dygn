@@ -2,12 +2,13 @@
 
 use dygn_core::results::Balance;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, PathBuilder, SharedString,
     StatefulInteractiveElement as _, Styled as _, canvas, div, point, px, relative,
 };
+use rust_i18n::t;
 
 use crate::flows::{EMITTED, Flow, SUPPLIED, total};
 use crate::format::number;
@@ -98,6 +99,7 @@ fn column(
     balance: &Balance,
     top: f64,
     title: SharedString,
+    is_dark: bool,
 ) -> impl IntoElement {
     let lines: Vec<String> = std::iter::once(title.to_string())
         .chain(
@@ -122,7 +124,7 @@ fn column(
                     .w_full()
                     .h(relative(share as f32))
                     .flex_shrink_0()
-                    .bg(flow.hsla())
+                    .bg(flow.hsla(is_dark))
             })
         }))
 }
@@ -136,6 +138,7 @@ pub fn months(balances: &[Balance; 12], height: f32, cx: &App) -> impl IntoEleme
     let ticks = axis(0.0, highest);
     let top = ticks.last().copied().unwrap_or(1.0);
     let name = |month: usize| tr(&format!("month.short_{}", month + 1));
+    let is_dark = cx.theme().is_dark();
     let bars = h_flex()
         .size_full()
         .children(balances.iter().enumerate().map(|(month, balance)| {
@@ -151,6 +154,7 @@ pub fn months(balances: &[Balance; 12], height: f32, cx: &App) -> impl IntoEleme
                     balance,
                     top,
                     heading("chart.supplied"),
+                    is_dark,
                 ))
                 .child(column(
                     format!("out-{month}").into(),
@@ -158,6 +162,7 @@ pub fn months(balances: &[Balance; 12], height: f32, cx: &App) -> impl IntoEleme
                     balance,
                     top,
                     heading("chart.emitted"),
+                    is_dark,
                 ))
         }));
     v_flex()
@@ -186,16 +191,86 @@ pub struct Mark {
     pub text: SharedString,
 }
 
+impl Curve {
+    /// Its lowest and highest value, for those who can't see it and for a quick answer.
+    fn range(&self, unit: &str) -> String {
+        let lowest = self.values.iter().copied().fold(f64::INFINITY, f64::min);
+        let highest = self
+            .values
+            .iter()
+            .copied()
+            .fold(f64::NEG_INFINITY, f64::max);
+        t!(
+            "curve.range",
+            lowest = number(lowest, 1),
+            highest = number(highest, 1),
+            unit = unit
+        )
+        .into_owned()
+    }
+}
+
+/// How a chart of curves is drawn.
+pub struct Frame<'a> {
+    pub id: &'static str,
+    pub unit: &'static str,
+    pub height: f32,
+    pub below: Vec<Mark>,
+    /// What to call a step of the curves.
+    pub step: &'a dyn Fn(usize) -> String,
+}
+
+/// So many places along a chart tell their values when the pointer is there.
+const MOST_READOUTS: usize = 124;
+
+/// Strips over the whole chart, each with the values of the step in its middle.
+fn readouts(curves: &[Curve], frame: &Frame) -> impl IntoElement + use<> {
+    let steps = curves.iter().map(|curve| curve.values.len()).max();
+    let steps = steps.unwrap_or(0);
+    let width = steps.div_ceil(MOST_READOUTS).max(1);
+    let strips = (0..steps).step_by(width).map(|first| {
+        let step = first + (width.min(steps - first)) / 2;
+        let values = curves.iter().filter_map(|curve| {
+            let value = number(*curve.values.get(step)?, 1);
+            Some(format!("{}: {value} {}", curve.name, frame.unit))
+        });
+        let lines: Vec<String> = std::iter::once((frame.step)(step)).chain(values).collect();
+        let tip: SharedString = lines.join("\n").into();
+        div()
+            .id(SharedString::from(format!("{}-{first}", frame.id)))
+            .flex_1()
+            .h_full()
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+    });
+    h_flex()
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .children(strips)
+}
+
 /// Curves over the same steps.
-pub fn curves(curves: Vec<Curve>, below: Vec<Mark>, height: f32, cx: &App) -> impl IntoElement {
+pub fn curves(curves: Vec<Curve>, frame: Frame, cx: &App) -> impl IntoElement + use<> {
     let all = || curves.iter().flat_map(|curve| curve.values.iter().copied());
     let ticks = axis(all().fold(0.0, f64::min), all().fold(0.0, f64::max));
     let (low, high) = (ticks[0], ticks[ticks.len() - 1]);
-    let legend = h_flex().gap_4().pl(px(AXIS_WIDTH)).children(
-        curves
-            .iter()
-            .map(|curve| legend_entry(curve.color, curve.name.clone(), None, cx)),
-    );
+    let legend = h_flex()
+        .flex_wrap()
+        .gap_4()
+        .pl(px(AXIS_WIDTH))
+        .children(curves.iter().map(|curve| {
+            let name = format!("{}, {}", curve.name, curve.range(frame.unit));
+            legend_entry(curve.color, name.into(), None, cx)
+        }));
+    let ranges: Vec<String> = curves
+        .iter()
+        .map(|curve| format!("{}: {}", curve.name, curve.range(frame.unit)))
+        .collect();
+    let readouts = readouts(&curves, &frame);
+    let Frame {
+        id, height, below, ..
+    } = frame;
     let drawing = canvas(
         |_, _, _| (),
         move |bounds, (), window, _| {
@@ -222,7 +297,11 @@ pub fn curves(curves: Vec<Curve>, below: Vec<Mark>, height: f32, cx: &App) -> im
         },
     )
     .size_full();
+    let drawing = div().relative().size_full().child(drawing).child(readouts);
     v_flex()
+        .id(id)
+        .role(gpui_kit::Role::Image)
+        .aria_label(ranges.join(". "))
         .w_full()
         .gap_2()
         .child(legend)

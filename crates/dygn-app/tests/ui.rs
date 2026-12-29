@@ -7,12 +7,15 @@
 
 use std::time::Duration;
 
-use dygn_app::{List, MainWindow, Page, Session, Status, init};
+use dygn_app::{List, MainWindow, Page, Session, Status, Target, ZonePart, init, tr};
+use dygn_core::library::Start;
 use dygn_core::model::{ClimateChoice, HeatSource, Measure, Measured};
 use gpui_kit::base::Root;
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{AnyWindowHandle, App, AppContext as _, Entity, TestAppContext, Window, px, size};
+use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::{
+    AnyWindowHandle, App, AppContext as _, Entity, MouseButton, TestAppContext, Window, px, size,
+};
 
 /// Tall enough for the longest page with any font, so that no test has to scroll.
 const HEIGHT: f32 = 2400.0;
@@ -23,13 +26,13 @@ struct Opened {
 }
 
 fn open(cx: &mut TestAppContext) -> Opened {
-    open_with_width(1440.0, cx)
+    open_with_size(1440.0, HEIGHT, cx)
 }
 
-fn open_with_width(width: f32, cx: &mut TestAppContext) -> Opened {
+fn open_with_size(width: f32, height: f32, cx: &mut TestAppContext) -> Opened {
     cx.update(init);
     let mut view = None;
-    let window = cx.open_window(size(px(width), px(HEIGHT)), |window, cx| {
+    let window = cx.open_window(size(px(width), px(height)), |window, cx| {
         let main = MainWindow::new(window, cx);
         view = Some(main.clone());
         Root::new(main, window, cx)
@@ -38,6 +41,7 @@ fn open_with_width(width: f32, cx: &mut TestAppContext) -> Opened {
         window: window.into(),
         view: view.expect("the window ran its builder"),
     };
+    opened.act(cx, |window, _| window.activate_window());
     opened.settle(cx);
     opened
 }
@@ -67,8 +71,9 @@ impl Opened {
 
     /// Replaces what is in a field, the way a person does.
     fn fill(&self, field: &'static str, text: &str, cx: &mut TestAppContext) {
+        // The field hears that it has the focus before anything is typed, as it does for a person.
+        self.act(cx, |window, cx| window.click(field, cx));
         self.act(cx, |window, cx| {
-            window.click(field, cx);
             window.press("ctrl-a", cx);
             window.input(text, cx);
         });
@@ -128,6 +133,7 @@ fn every_page_can_be_drawn(cx: &mut TestAppContext) {
         .flat_map(|list| [Page::List(list), Page::Item(list, 1)]);
     for page in lists
         .chain([Page::Item(List::Details, 2), Page::Project, Page::Plant])
+        .chain(ZonePart::ALL.map(|part| Page::ZonePart(part, 1)))
         .chain(Page::RESULTS)
     {
         opened.show(page, cx);
@@ -191,9 +197,16 @@ fn a_new_name_shows_at_once_where_it_can_be_chosen(cx: &mut TestAppContext) {
             cx,
         );
     });
-    opened.show(Page::Item(List::Zones, 1), cx);
+    let page = |part| Page::ZonePart(part, 1);
+    opened.show(page(ZonePart::Surfaces), cx);
     opened.fill("parts-0-name", "Gavel", cx);
-    for choice in ["windows-0-sits_in", "measures-0-measured"] {
+    for (part, choice) in [
+        (ZonePart::Surfaces, "measures-0-measured"),
+        (ZonePart::Windows, "windows-0-sits_in"),
+    ] {
+        if part == ZonePart::Windows {
+            opened.show(page(part), cx);
+        }
         let shown = opened.act(cx, |window, _| {
             window.find(choice).value().map(str::to_owned)
         });
@@ -227,7 +240,7 @@ fn an_impossible_value_is_explained_with_a_way_to_it(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_window_can_be_added_and_removed(cx: &mut TestAppContext) {
+fn a_new_row_counts_first_when_it_is_filled_in_and_can_be_removed(cx: &mut TestAppContext) {
     let opened = open(cx);
     let before = opened.bought_kwh(cx);
     let session = opened.view.read_with(cx, |view, _| view.session().clone());
@@ -236,11 +249,17 @@ fn a_window_can_be_added_and_removed(cx: &mut TestAppContext) {
             session.project().zones[0].thermal_bridges.len()
         })
     };
-    opened.show(Page::Item(List::Zones, 1), cx);
+    opened.show(Page::ZonePart(ZonePart::ThermalBridges, 1), cx);
     let at_first = count(cx);
     opened.act(cx, |window, cx| window.click("thermal_bridges-add", cx));
     opened.settle(cx);
     assert_eq!(count(cx), at_first + 1);
+    let is_missing = session.read_with(cx, |session, _| {
+        matches!(session.status, Status::Invalid(_))
+    });
+    assert!(is_missing, "nobody has said how long the bridge is");
+    opened.fill("thermal_bridges-5-psi", "0,2", cx);
+    opened.fill("thermal_bridges-5-length", "30", cx);
     assert!(opened.bought_kwh(cx) > before);
     opened.act(cx, |window, cx| {
         window.click("thermal_bridges-5-remove", cx)
@@ -274,7 +293,7 @@ fn a_saved_project_opens_again_as_it_was(cx: &mut TestAppContext) {
         assert!(session.has_unsaved_changes());
         session.save(&path, cx).expect("the project is saved");
         assert!(!session.has_unsaved_changes());
-        session.start_new(cx);
+        session.start_new(Start::Example, cx);
     });
     opened.settle(cx);
     assert_ne!(opened.bought_kwh(cx), saved);
@@ -338,10 +357,15 @@ fn unsaved_changes_are_kept_when_the_user_cancels(cx: &mut TestAppContext) {
     opened.show(Page::Balance, cx);
     opened.act(cx, |window, cx| window.press("ctrl-n", cx));
     cx.run_until_parked();
+    opened.settle(cx);
+    opened.act(cx, |window, cx| window.click("start-example", cx));
+    cx.run_until_parked();
     cx.simulate_prompt_answer("Avbryt");
     opened.settle(cx);
     assert_eq!(opened.bought_kwh(cx), changed);
     opened.act(cx, |window, cx| window.press("ctrl-n", cx));
+    opened.settle(cx);
+    opened.act(cx, |window, cx| window.click("start-example", cx));
     cx.run_until_parked();
     cx.simulate_prompt_answer("Spara inte");
     opened.settle(cx);
@@ -380,8 +404,8 @@ fn a_broken_file_is_refused_with_a_message(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn fields_in_a_wide_table_keep_their_width_in_a_small_window(cx: &mut TestAppContext) {
     let mut width_in = |window_width: f32| {
-        let opened = open_with_width(window_width, cx);
-        opened.show(Page::Item(List::Zones, 1), cx);
+        let opened = open_with_size(window_width, HEIGHT, cx);
+        opened.show(Page::ZonePart(ZonePart::Surfaces, 1), cx);
         opened.act(cx, |window, _| {
             window.find("parts-0-area").bounds().size.width
         })
@@ -424,7 +448,7 @@ fn the_saved_comparison_level_follows_the_project(cx: &mut TestAppContext) {
     });
     opened.settle(cx);
     assert_eq!(limit(cx), saved);
-    session.update(cx, |s, cx| s.start_new(cx));
+    session.update(cx, |s, cx| s.start_new(Start::Example, cx));
     opened.settle(cx);
     assert_eq!(limit(cx), default_limit);
 }
@@ -488,14 +512,14 @@ fn the_weather_follows_the_building_to_its_municipality(cx: &mut TestAppContext)
     assert_eq!(site(cx), at_first);
 
     // The engineer's own choices stay: another town, and a weather file.
-    let field = opened.view.entity_id();
+    let field = Target::field(Page::Project, "climate");
     session.update(cx, |session, cx| {
-        session.edit_field(field, |p| p.site.climate = library("uppsala"), cx);
+        session.edit_field(&field, |p| p.site.climate = library("uppsala"), cx);
     });
     assert_eq!(site(cx).1, library("uppsala"));
     let file = ClimateChoice::File("normalår.epw".to_owned());
     session.update(cx, |session, cx| {
-        session.edit_field(field, |p| p.site.climate = file.clone(), cx);
+        session.edit_field(&field, |p| p.site.climate = file.clone(), cx);
     });
     move_to("Sala", cx);
     assert_eq!(site(cx), ("Sala".to_owned(), file));
@@ -676,7 +700,14 @@ fn the_keyboard_reaches_the_navigation_and_leaves_it_again(cx: &mut TestAppConte
     });
     opened.settle(cx);
     let page = |cx: &mut TestAppContext| opened.view.read_with(cx, |view, _| view.page());
-    assert_eq!(page(cx), Page::List(List::Constructions));
+    assert_eq!(page(cx), Page::List(List::Zones));
+    // The arrow keys stay in the navigation after the page has changed.
+    opened.act(cx, |window, cx| window.press("down", cx));
+    opened.settle(cx);
+    assert_eq!(page(cx), Page::Item(List::Zones, 1));
+    // Tab leaves it for the page that was chosen.
+    opened.act(cx, |window, cx| window.press("f6", cx));
+    opened.act(cx, |window, cx| window.press("tab", cx));
 }
 
 #[gpui_kit::test]
@@ -704,13 +735,14 @@ fn every_kind_of_verdict_can_be_drawn(cx: &mut TestAppContext) {
             session.read_with(cx, |session, _| {
                 let calculation = session.calculation.as_ref().expect("calculated");
                 assert_eq!(calculation.rules.is_ok(), category == Category::Office);
-                assert_eq!(calculation.doubts.len(), 1);
+                // The air, and that people live there although it isn't a home.
+                assert_eq!(calculation.doubts.len(), 2);
             });
         }
     }
     opened.act(cx, |window, cx| window.click("doubt-0", cx));
     let page = opened.view.read_with(cx, |view, _| view.page());
-    assert_eq!(page, Page::Item(List::Zones, 1));
+    assert_eq!(page, Page::ZonePart(ZonePart::Ventilation, 1));
 }
 
 #[gpui_kit::test]
@@ -738,10 +770,377 @@ fn work_left_behind_stays_until_the_user_has_decided_about_it(cx: &mut TestAppCo
         "not answered"
     );
     // Each one is asked about, and only what the user doesn't want goes.
-    cx.simulate_prompt_answer("Släng kopian");
+    cx.simulate_prompt_answer("Ta bort kopian");
     cx.run_until_parked();
     assert_eq!(names(directory.path()).len(), 1);
-    cx.simulate_prompt_answer("Släng kopian");
+    cx.simulate_prompt_answer("Ta bort kopian");
     opened.settle(cx);
     assert!(names(directory.path()).is_empty());
+}
+
+#[gpui_kit::test]
+fn searching_in_a_long_list_of_choices_finds_the_right_one(cx: &mut TestAppContext) {
+    let opened = open(cx);
+    let session = opened.view.read_with(cx, |view, _| view.session().clone());
+    let municipality = |cx: &mut TestAppContext| {
+        session.read_with(cx, |session, _| session.project().site.municipality.clone())
+    };
+    let search = |text: &'static str, cx: &mut TestAppContext| {
+        opened.act(cx, |window, cx| window.click("municipality", cx));
+        opened.settle(cx);
+        opened.act(cx, |window, cx| window.input(text, cx));
+        opened.settle(cx);
+        opened.act(cx, |window, cx| window.press("enter", cx));
+        opened.settle(cx);
+    };
+    search("Lule", cx);
+    assert_eq!(municipality(cx), "Luleå");
+    // Nothing is chosen when nothing is found.
+    search("Xyz", cx);
+    assert_eq!(municipality(cx), "Luleå");
+}
+
+#[gpui_kit::test]
+fn typing_after_tab_replaces_what_the_field_holds(cx: &mut TestAppContext) {
+    let opened = open(cx);
+    let session = opened.view.read_with(cx, |view, _| view.session().clone());
+    opened.show(Page::Item(List::OperatingCases, 1), cx);
+    opened.act(cx, |window, cx| window.click("name", cx));
+    opened.settle(cx);
+    opened.act(cx, |window, cx| window.press("tab", cx));
+    opened.settle(cx);
+    opened.act(cx, |window, cx| window.input("20", cx));
+    opened.settle(cx);
+    session.read_with(cx, |session, _| {
+        assert_eq!(session.project().operating_cases[0].heat_to_c, 20.0);
+    });
+}
+
+#[gpui_kit::test]
+fn what_is_added_or_copied_in_a_list_opens_with_its_name_ready_to_type(cx: &mut TestAppContext) {
+    let opened = open(cx);
+    let session = opened.view.read_with(cx, |view, _| view.session().clone());
+    for list in List::ALL {
+        for button in ["add-item", "copy-1"] {
+            if list == List::Details && button == "copy-1" {
+                // The example has no detail, and the one added first gets number 1.
+                assert_eq!(session.read_with(cx, |s, _| s.project().details.len()), 1);
+            }
+            opened.show(Page::List(list), cx);
+            opened.act(cx, |window, cx| window.click(button, cx));
+            opened.settle(cx);
+            let page = opened.view.read_with(cx, |view, _| view.page());
+            let newest = session.read_with(cx, |session, _| {
+                list.items(session.project()).last().expect("an item").0
+            });
+            assert_eq!(page, Page::Item(list, newest), "{list:?} {button}");
+            opened.act(cx, |window, cx| window.input("Eget namn", cx));
+            opened.settle(cx);
+            let name = session.read_with(cx, |session, _| {
+                list.items(session.project())
+                    .last()
+                    .expect("an item")
+                    .1
+                    .clone()
+            });
+            assert_eq!(name, "Eget namn", "{list:?} {button}");
+        }
+    }
+}
+
+fn session_of(opened: &Opened, cx: &mut TestAppContext) -> Entity<Session> {
+    opened.view.read_with(cx, |view, _| view.session().clone())
+}
+
+fn page_of(opened: &Opened, cx: &mut TestAppContext) -> Page {
+    opened.view.read_with(cx, |view, _| view.page())
+}
+
+/// Presses keys one after the other, with the window drawn in between.
+fn press(opened: &Opened, keys: &[&str], cx: &mut TestAppContext) {
+    for key in keys {
+        opened.act(cx, |window, cx| window.press(key, cx));
+        opened.settle(cx);
+    }
+}
+
+fn part_names(session: &Entity<Session>, cx: &mut TestAppContext) -> Vec<String> {
+    session.read_with(cx, |session, _| {
+        let parts = &session.project().zones[0].parts;
+        parts.iter().map(|part| part.name.clone()).collect()
+    })
+}
+
+#[gpui_kit::test]
+fn tab_goes_to_the_first_field_of_a_page_that_was_just_opened(cx: &mut TestAppContext) {
+    let opened = open(cx);
+    let session = session_of(&opened, cx);
+    opened.show(Page::Item(List::OperatingCases, 1), cx);
+    press(&opened, &["tab"], cx);
+    opened.act(cx, |window, cx| window.input("Hemma", cx));
+    opened.settle(cx);
+    let name = session.read_with(cx, |s, _| s.project().operating_cases[0].name.clone());
+    assert_eq!(name, "Hemma");
+}
+
+#[gpui_kit::test]
+fn a_finding_leads_to_its_field(cx: &mut TestAppContext) {
+    let opened = open(cx);
+    let session = session_of(&opened, cx);
+    opened.show(Page::ZonePart(ZonePart::Windows, 1), cx);
+    opened.fill("windows-1-area", "-4", cx);
+    opened.show(Page::Balance, cx);
+    opened.act(cx, |window, cx| window.click("finding-0", cx));
+    opened.settle(cx);
+    assert_eq!(page_of(&opened, cx), Page::ZonePart(ZonePart::Windows, 1));
+    opened.act(cx, |window, cx| window.input("3", cx));
+    opened.settle(cx);
+    session.read_with(cx, |session, _| {
+        assert_eq!(session.project().zones[0].windows[1].area_m2, 3.0);
+        assert!(matches!(session.status, Status::Ready));
+    });
+}
+
+#[gpui_kit::test]
+fn text_that_does_not_count_stays_and_stops_the_report(cx: &mut TestAppContext) {
+    let opened = open(cx);
+    let case = Page::Item(List::OperatingCases, 1);
+    opened.show(case, cx);
+    opened.fill("heat_to", "2x", cx);
+    opened.show(Page::Balance, cx);
+    opened.act(cx, |window, cx| window.click("report", cx));
+    opened.settle(cx);
+    assert!(!cx.did_prompt_for_new_path());
+    assert_eq!(
+        page_of(&opened, cx),
+        case,
+        "the user is shown what is wrong"
+    );
+    let shown = opened.act(cx, |window, _| {
+        window.find("heat_to").value().map(str::to_owned)
+    });
+    assert_eq!(shown.as_deref(), Some("2x"));
+    // Asking again says the same thing once.
+    opened.act(cx, |window, cx| window.click("report", cx));
+    opened.settle(cx);
+    let messages = opened.act(cx, |window, cx| window.notifications(cx).len());
+    assert_eq!(messages, 1);
+}
+
+#[gpui_kit::test]
+fn a_double_click_removes_one_row(cx: &mut TestAppContext) {
+    let opened = open(cx);
+    let session = session_of(&opened, cx);
+    opened.show(Page::ZonePart(ZonePart::Surfaces, 1), cx);
+    let before = part_names(&session, cx);
+    opened.act(cx, |window, cx| window.double_click("parts-0-remove", cx));
+    opened.settle(cx);
+    assert_eq!(part_names(&session, cx), before[1..]);
+}
+
+#[gpui_kit::test]
+fn undo_shows_what_it_changed(cx: &mut TestAppContext) {
+    let opened = open(cx);
+    let session = session_of(&opened, cx);
+    let surfaces = Page::ZonePart(ZonePart::Surfaces, 1);
+    opened.show(surfaces, cx);
+    let before = part_names(&session, cx);
+    opened.act(cx, |window, cx| window.click("parts-1-remove", cx));
+    opened.settle(cx);
+    opened.show(Page::Balance, cx);
+    press(&opened, &["ctrl-z"], cx);
+    assert_eq!(page_of(&opened, cx), surfaces);
+    assert_eq!(part_names(&session, cx), before);
+}
+
+#[gpui_kit::test]
+fn undo_and_redo_can_only_be_clicked_when_there_is_something_to_do(cx: &mut TestAppContext) {
+    let opened = open(cx);
+    let disabled = |cx: &mut TestAppContext| {
+        opened.act(cx, |window, _| {
+            ["undo", "redo"].map(|id| window.find(id).disabled() == Some(true))
+        })
+    };
+    assert_eq!(disabled(cx), [true, true]);
+    opened.show(Page::Item(List::OperatingCases, 1), cx);
+    opened.fill("heat_to", "20", cx);
+    assert_eq!(disabled(cx), [false, true]);
+    press(&opened, &["ctrl-z"], cx);
+    assert_eq!(disabled(cx), [true, false]);
+}
+
+#[gpui_kit::test]
+fn the_keyboard_copies_removes_and_walks_between_rows(cx: &mut TestAppContext) {
+    let opened = open(cx);
+    let session = session_of(&opened, cx);
+    opened.show(Page::ZonePart(ZonePart::Surfaces, 1), cx);
+    let before = part_names(&session, cx);
+    opened.act(cx, |window, cx| window.click("parts-0-area", cx));
+    opened.settle(cx);
+    press(&opened, &["ctrl-d"], cx);
+    let copied = part_names(&session, cx);
+    assert_eq!(copied.len(), before.len() + 1);
+    assert_eq!(copied.last(), before.first());
+    // The user goes on in the same column of the copy.
+    opened.act(cx, |window, cx| window.input("12", cx));
+    opened.settle(cx);
+    session.read_with(cx, |session, _| {
+        let parts = &session.project().zones[0].parts;
+        assert_eq!(parts.last().map(|part| part.area_m2), Some(12.0));
+    });
+    press(&opened, &["ctrl-delete"], cx);
+    assert_eq!(part_names(&session, cx), before);
+    opened.act(cx, |window, cx| window.click("parts-0-area", cx));
+    opened.settle(cx);
+    press(&opened, &["enter", "down", "up"], cx);
+    opened.act(cx, |window, cx| window.input("33", cx));
+    opened.settle(cx);
+    session.read_with(cx, |session, _| {
+        assert_eq!(session.project().zones[0].parts[1].area_m2, 33.0);
+    });
+}
+
+#[gpui_kit::test]
+fn a_direction_and_a_sum_can_be_typed_as_people_say_them(cx: &mut TestAppContext) {
+    let opened = open(cx);
+    let session = session_of(&opened, cx);
+    opened.show(Page::ZonePart(ZonePart::Windows, 1), cx);
+    opened.fill("windows-0-azimuth", "sv", cx);
+    opened.fill("windows-0-area", "2*1,2*1,4", cx);
+    session.read_with(cx, |session, _| {
+        let window = &session.project().zones[0].windows[0];
+        assert_eq!(window.orientation.azimuth_deg, 225.0);
+        assert!((window.area_m2 - 3.36).abs() < 1e-9);
+    });
+}
+
+#[gpui_kit::test]
+fn a_new_building_starts_without_sizes(cx: &mut TestAppContext) {
+    let opened = open(cx);
+    let session = session_of(&opened, cx);
+    for (button, name) in [
+        ("start-house", Start::House),
+        ("start-apartments", Start::Apartments),
+        ("start-office", Start::Office),
+    ] {
+        press(&opened, &["ctrl-n"], cx);
+        opened.act(cx, |window, cx| window.click(button, cx));
+        opened.settle(cx);
+        session.read_with(cx, |session, _| {
+            assert_eq!(session.project(), &name.project());
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn searching_leads_to_floor_heating(cx: &mut TestAppContext) {
+    let opened = open(cx);
+    press(&opened, &["ctrl-k"], cx);
+    opened.act(cx, |window, cx| window.input("värmeslingor", cx));
+    opened.settle(cx);
+    press(&opened, &["enter"], cx);
+    let Page::Item(List::Constructions, id) = page_of(&opened, cx) else {
+        panic!("not on a construction");
+    };
+    // One click gives the layers their column.
+    let session = session_of(&opened, cx);
+    opened.act(cx, |window, cx| window.click("has_floor_heating", cx));
+    opened.settle(cx);
+    session.read_with(cx, |session, _| {
+        let floor = session.project().construction(id).expect("the floor");
+        assert!(floor.layers.iter().any(|layer| layer.heated_w_m2.is_some()));
+    });
+}
+
+#[gpui_kit::test]
+fn the_keyboard_scrolls_a_page(cx: &mut TestAppContext) {
+    let opened = open_with_size(1440.0, 500.0, cx);
+    opened.show(Page::Plant, cx);
+    let top = |cx: &mut TestAppContext| {
+        opened.act(cx, |window, _| {
+            window.find("hot_water_temperature").bounds().top()
+        })
+    };
+    let before = top(cx);
+    press(&opened, &["pagedown"], cx);
+    assert!(top(cx) < before);
+    press(&opened, &["home"], cx);
+    assert_eq!(top(cx), before);
+}
+
+#[gpui_kit::test]
+fn open_questions_are_mentioned_before_a_report(cx: &mut TestAppContext) {
+    let opened = open(cx);
+    let session = session_of(&opened, cx);
+    session.update(cx, |session, cx| {
+        session.edit_layout(|p| p.zones[0].exhaust_air_l_s = 300.0, cx);
+    });
+    opened.settle(cx);
+    opened.act(cx, |window, cx| window.click("report", cx));
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Avbryt");
+    opened.settle(cx);
+    assert!(!cx.did_prompt_for_new_path());
+    opened.act(cx, |window, cx| window.click("report", cx));
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Skapa ändå");
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_new_path());
+}
+
+/// Chooses a command in a menu with the pointer, as most people do.
+fn choose_in_menu(opened: &Opened, menu: &str, command: &str, cx: &mut TestAppContext) {
+    for label in [menu, command] {
+        opened.settle(cx);
+        opened.act(cx, |window, cx| {
+            let found = window
+                .elements()
+                .into_iter()
+                .find(|element| element.label().is_some_and(|found| found == label));
+            let target = found.unwrap_or_else(|| panic!("{label} is on screen"));
+            let center = target.bounds().center();
+            window.pointer_down(center, MouseButton::Left, cx);
+            window.pointer_up(center, MouseButton::Left, cx);
+        });
+    }
+    opened.settle(cx);
+}
+
+#[gpui_kit::test]
+fn a_dialog_from_a_menu_takes_the_focus_and_closes_with_escape(cx: &mut TestAppContext) {
+    let opened = open(cx);
+    for (menu, command) in [
+        ("menu.edit", "menu.fetch_year"),
+        ("menu.file", "menu.new"),
+        ("menu.view", "menu.find"),
+    ] {
+        choose_in_menu(&opened, &tr(menu), &tr(command), cx);
+        assert!(
+            opened.act(cx, |window, cx| window.has_active_dialog(cx)),
+            "{command}"
+        );
+        opened.act(cx, |window, cx| window.press("escape", cx));
+        opened.settle(cx);
+        assert!(
+            !opened.act(cx, |window, cx| window.has_active_dialog(cx)),
+            "{command}"
+        );
+    }
+}
+
+#[gpui_kit::test]
+fn a_narrow_window_gives_the_key_figures_place_to_the_tables(cx: &mut TestAppContext) {
+    let field_width = |opened: &Opened, cx: &mut TestAppContext| {
+        opened.show(Page::ZonePart(ZonePart::Surfaces, 1), cx);
+        opened.act(cx, |window, _| {
+            window.find("parts-0-area").bounds().size.width
+        })
+    };
+    let wide = open_with_size(1300.0, 800.0, cx);
+    let beside_figures = field_width(&wide, cx);
+    let narrow = open_with_size(1299.0, 800.0, cx);
+    assert!(field_width(&narrow, cx) > beside_figures);
+    // What the user chooses holds from then on.
+    narrow.act(cx, |window, cx| window.click("figures", cx));
+    assert!(field_width(&narrow, cx) <= beside_figures);
 }

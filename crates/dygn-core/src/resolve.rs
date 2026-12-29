@@ -12,13 +12,12 @@ const SAME_M2: f64 = 1e-6;
 /// The zone with the areas that follow from its measurements, and with the windows taken away
 /// from the parts they sit in. Nothing is left to work out in it.
 pub fn with_areas(zone: &Zone) -> Zone {
-    let mut zone = zone.clone();
-    let measures = std::mem::take(&mut zone.measures);
-    let measured_m2 = |what: Measured| {
-        let mut areas = measures.iter().filter(|m| m.of == what).peekable();
-        areas.peek()?;
-        Some(areas.map(|m| m.area_m2()).sum::<f64>())
+    let entered = zone;
+    let mut zone = Zone {
+        measures: Vec::new(),
+        ..entered.clone()
     };
+    let measured_m2 = |what: Measured| entered.measured_area_m2(what);
     if let Some(area_m2) = measured_m2(Measured::Floor) {
         zone.floor_area_m2 = area_m2;
     }

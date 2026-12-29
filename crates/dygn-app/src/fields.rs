@@ -1,25 +1,28 @@
 //! Form fields that show and change one value in the project.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use dygn_core::model::Project;
 use gpui_kit::base::input::{Copy, Cut, Paste, SelectAll};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::native_menu::NativeMenu;
-use gpui_kit::component::searchable_list::SearchableListItem;
+use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::{IndexPath, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement as _,
-    Render, SharedString, Styled as _, Subscription, Window, div, px,
+    App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div,
+    px,
 };
-
 use rust_i18n::t;
 
+use crate::form::Edit;
 use crate::format;
+use crate::nav::Target;
 use crate::session::Session;
-use crate::text::tr;
+use crate::text::{self, tr};
 use crate::theme::palette;
 
 /// Finds a value in the project. `None` when its row no longer exists.
@@ -84,6 +87,8 @@ type Read = Box<dyn Fn(&str) -> Option<Change>>;
 struct Conversion {
     show: Box<dyn Fn(&Project) -> String>,
     change: Read,
+    /// Said after the text, when it depends on the value.
+    remark: Option<fn(&str) -> SharedString>,
 }
 
 impl Conversion {
@@ -103,31 +108,58 @@ impl Conversion {
                     }
                 }))
             }),
+            remark: None,
         }
     }
 }
 
 pub struct TextField {
-    key: SharedString,
-    name: SharedString,
-    shows_label: bool,
-    unit: Option<SharedString>,
+    description: Description,
     input: Entity<InputState>,
     session: Entity<Session>,
     conversion: Conversion,
     /// What the field held when the user came to it.
     before: String,
-    wrong: bool,
-    _events: Subscription,
+    /// The whole window lost the focus while the user was in the field.
+    was_left_with_window: bool,
+    _subscriptions: [Subscription; 2],
 }
+
+/// The key context of a text field in a table. There, the arrow keys go between the rows.
+pub const TABLE_FIELD: &str = "TableField";
 
 /// What a field is called and how it is drawn.
 #[derive(Clone)]
 pub struct Description {
-    pub key: SharedString,
+    /// The page and the key of the field.
+    pub at: Target,
     pub name: SharedString,
-    pub shows_label: bool,
+    /// Which row of a table the field is in, for those who can't see it. There, the heading of the
+    /// column is the label.
+    pub row: Option<SharedString>,
     pub unit: Option<SharedString>,
+    /// The heading of a column can have the unit instead.
+    pub shows_unit: bool,
+    /// Set to have the page scroll until the field can be seen.
+    pub reveal: Rc<Cell<bool>>,
+}
+
+impl Description {
+    pub fn key(&self) -> SharedString {
+        self.at.field.clone().unwrap_or_default()
+    }
+
+    fn label(&self, cx: &App) -> Option<impl IntoElement> {
+        self.row.is_none().then(|| label(self.name.clone(), cx))
+    }
+
+    /// The name with the row, since nothing else on the field tells the rows apart.
+    pub fn spoken(&self) -> SharedString {
+        self.row.as_ref().map_or_else(
+            || self.name.clone(),
+            |row| format!("{}, {row}", self.name).into(),
+        )
+    }
 }
 
 impl TextField {
@@ -138,28 +170,26 @@ impl TextField {
         window: &mut Window,
         cx: &mut App,
     ) -> Entity<Self> {
-        let shown = (conversion.show)(session.read(cx).project());
-        let Description {
-            key,
-            name,
-            shows_label,
-            unit,
-        } = description;
+        let (before, shown) = {
+            let session = session.read(cx);
+            let before = (conversion.show)(session.project());
+            let unreadable = session.unreadable_at(&description.at);
+            let shown = unreadable.map_or_else(|| before.clone(), str::to_owned);
+            (before, shown)
+        };
         cx.new(|cx| {
-            let before = shown.clone();
             let input = cx.new(|cx| InputState::new(window, cx).default_value(shown));
             let events = cx.subscribe_in(&input, window, Self::on_input);
+            // The marks for what is wrong follow every calculation.
+            let changes = cx.observe(session, |_, _, cx| cx.notify());
             Self {
-                key,
-                name,
-                shows_label,
-                unit,
+                description,
                 input,
                 session: session.clone(),
                 conversion,
                 before,
-                wrong: false,
-                _events: events,
+                was_left_with_window: false,
+                _subscriptions: [events, changes],
             }
         })
     }
@@ -182,6 +212,64 @@ impl TextField {
                     }
                 }))
             }),
+            remark: None,
+        };
+        Self::build(description, conversion, session, window, cx)
+    }
+
+    /// A size that a new row starts without. Zero is shown as an empty field, and the other way
+    /// around.
+    pub fn size(
+        description: Description,
+        scale: f64,
+        find: Lens<f64>,
+        session: &Entity<Session>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Entity<Self> {
+        let unit = description.unit.clone().unwrap_or_default();
+        let shown = find.clone();
+        let conversion = Conversion {
+            show: Box::new(move |project| {
+                read(&shown, project)
+                    .filter(|size| *size != 0.0)
+                    .map_or_else(String::new, |size| format::editable(size * scale))
+            }),
+            change: Box::new(move |text| {
+                let size = match text.trim() {
+                    "" => 0.0,
+                    text => format::parse_with_unit(text, &unit)? / scale,
+                };
+                let find = find.clone();
+                Some(Box::new(move |project: &mut Project| {
+                    if let Some(value) = find(project) {
+                        *value = size;
+                    }
+                }))
+            }),
+            remark: None,
+        };
+        Self::build(description, conversion, session, window, cx)
+    }
+
+    /// A direction in degrees from the north, or as a point of the compass.
+    pub fn direction(
+        description: Description,
+        find: Lens<f64>,
+        session: &Entity<Session>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Entity<Self> {
+        let conversion = Conversion {
+            remark: Some(|text| {
+                let azimuth_deg = format::parse_direction(text);
+                let point = azimuth_deg.map(format::compass_point);
+                point.map_or_else(
+                    || "°".into(),
+                    |point| format!("° {}", tr(&format!("compass.{point}"))).into(),
+                )
+            }),
+            ..Conversion::simple(find, format::editable, format::parse_direction)
         };
         Self::build(description, conversion, session, window, cx)
     }
@@ -216,6 +304,7 @@ impl TextField {
                     }
                 }))
             }),
+            remark: None,
         };
         Self::build(description, conversion, session, window, cx)
     }
@@ -248,48 +337,105 @@ impl TextField {
         let Some(change) = (self.conversion.change)(text) else {
             return false;
         };
-        let field = cx.entity_id();
+        let field = &self.description.at;
         self.session
             .update(cx, |session, cx| session.edit_field(field, change, cx));
         true
+    }
+
+    fn is_unreadable(&self, cx: &App) -> bool {
+        let session = self.session.read(cx);
+        session.unreadable_at(&self.description.at).is_some()
     }
 
     fn on_input(
         &mut self,
         input: &Entity<InputState>,
         event: &InputEvent,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match event {
-            InputEvent::Focus if !self.wrong => {
-                self.before = (self.conversion.show)(self.session.read(cx).project());
+            InputEvent::Focus => {
+                if !self.is_unreadable(cx) {
+                    self.before = (self.conversion.show)(self.session.read(cx).project());
+                }
+                // Typing after Tab replaces the value, as in other programs. A click puts the
+                // cursor where the user wants it, and coming back to the window changes nothing.
+                let came_back = std::mem::take(&mut self.was_left_with_window);
+                if window.last_input_was_keyboard() && !came_back {
+                    self.select_all(window, cx);
+                    self.description.reveal.set(true);
+                }
             }
             InputEvent::Change => {
                 let text = input.read(cx).value();
-                self.wrong = !self.apply(&text, cx);
-                if self.wrong {
+                let is_value = self.apply(&text, cx);
+                if !is_value {
                     // Half a number on the way here was no choice of value. What the user typed
                     // stays in the field, with a note about what counts instead.
                     let before = self.before.clone();
                     self.apply(&before, cx);
                 }
+                let at = &self.description.at;
+                self.session.update(cx, |session, cx| {
+                    let text = (!is_value).then(|| text.to_string());
+                    session.set_unreadable(at, text, cx);
+                });
                 cx.notify();
             }
-            InputEvent::Blur => self.session.update(cx, |session, _| session.leave_field()),
-            InputEvent::Focus | InputEvent::PressEnter { .. } => {}
+            InputEvent::Blur => {
+                self.was_left_with_window = input.focus_handle(cx).is_focused(window);
+                self.session.update(cx, |session, _| session.leave_field());
+                if !self.was_left_with_window && !self.is_unreadable(cx) {
+                    self.show_value(window, cx);
+                }
+            }
+            InputEvent::PressEnter { .. } => {}
         }
     }
 
-    /// What the project counts with while the field holds something else.
-    fn note(&self, cx: &App) -> Option<SharedString> {
-        self.wrong.then(|| {
-            let value = (self.conversion.show)(self.session.read(cx).project());
-            let unit = self.unit.clone().unwrap_or_default();
-            let value = format!("{value} {unit}");
-            t!("problem.unreadable", value = value.trim())
-                .into_owned()
-                .into()
+    /// Writes the value the usual way, in the place of a sum or a unit that was typed.
+    fn show_value(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = (self.conversion.show)(self.session.read(cx).project());
+        if self.input.read(cx).value() != shown.as_str() {
+            self.input
+                .update(cx, |input, cx| input.set_value(shown, window, cx));
+        }
+    }
+
+    pub fn select_all(&self, window: &mut Window, cx: &mut App) {
+        self.input
+            .update(cx, |input, cx| input.select_all(window, cx));
+    }
+
+    /// A note with the name of the field, where that can't be seen beside it.
+    pub fn named(&self, note: &str) -> SharedString {
+        let name = &self.description.name;
+        if note.contains(name.as_ref()) {
+            note.to_owned().into()
+        } else {
+            format!("{name}: {note}").into()
+        }
+    }
+
+    /// What is wrong with the value, or what the project counts with while the field holds
+    /// something else.
+    pub fn note(&self, cx: &App) -> Option<SharedString> {
+        let session = self.session.read(cx);
+        let finding = session.finding_at(&self.description.at);
+        if !self.is_unreadable(cx) {
+            return finding.map(|finding| text::problem(&finding.problem));
+        }
+        let value = (self.conversion.show)(session.project());
+        let unit = self.description.unit.clone().unwrap_or_default();
+        let value = format!("{value} {unit}");
+        let value = value.trim();
+        Some(if value.is_empty() {
+            tr("problem.unreadable_without_value")
+        } else {
+            let note = t!("problem.unreadable", value = value);
+            note.into_owned().into()
         })
     }
 }
@@ -310,31 +456,40 @@ pub fn label(text: SharedString, cx: &App) -> impl IntoElement {
 impl Render for TextField {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
+        let note = self.note(cx);
+        let unit = self.description.unit.clone();
+        let unit = unit.filter(|_| self.description.shows_unit);
+        let unit = match self.conversion.remark {
+            Some(remark) => Some(remark(&self.input.read(cx).value())),
+            None => unit,
+        };
+        let is_in_table = self.description.row.is_some();
         v_flex()
             .w_full()
             .gap_1()
-            .when(self.shows_label, |field| {
-                field.child(label(self.name.clone(), cx))
-            })
+            .children(self.description.label(cx))
             .child(
                 h_flex()
                     .w_full()
-                    .when(self.wrong, |row| row.border_b_2().border_color(p.bad))
+                    .rounded(px(4.0))
+                    .when(is_in_table, |field| field.key_context(TABLE_FIELD))
                     .child(
                         Input::new(&self.input)
                             .small()
-                            .id(self.key.clone())
-                            .aria_label(self.name.clone())
+                            .id(self.description.key())
+                            .aria_label(self.description.spoken())
                             .context_menu(edit_menu)
-                            .when_some(self.unit.clone(), |input, unit| {
+                            .when(note.is_some(), |input| input.border_color(p.bad))
+                            .when_some(unit, |input, unit| {
                                 input.suffix(
                                     div().text_size(px(12.0)).text_color(p.quiet).child(unit),
                                 )
                             }),
                     ),
             )
+            // In a table the note is written under the whole row, where there is room for it.
             .children(
-                self.note(cx)
+                note.filter(|_| !is_in_table)
                     .map(|note| div().text_size(px(12.0)).text_color(p.bad).child(note)),
             )
     }
@@ -359,18 +514,18 @@ impl SearchableListItem for Line {
     }
 }
 
-fn lines(titles: &[SharedString]) -> Vec<Line> {
+/// The toolkit only searches in this kind of list. A plain one ignores what is typed.
+fn lines(titles: &[SharedString]) -> SearchableVec<Line> {
     let titles = titles.iter().cloned().enumerate();
-    titles.map(|(index, title)| Line { title, index }).collect()
+    let lines: Vec<_> = titles.map(|(index, title)| Line { title, index }).collect();
+    lines.into()
 }
 
 /// Picks one of a list of values.
 pub struct ChoiceField {
-    key: SharedString,
-    name: SharedString,
-    shows_label: bool,
+    description: Description,
     titles: Vec<SharedString>,
-    select: Entity<SelectState<Vec<Line>>>,
+    select: Entity<SelectState<SearchableVec<Line>>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -382,6 +537,8 @@ pub struct Options<T> {
     pub same: fn(&T, &T) -> bool,
     /// Puts the chosen value in the place of the current one.
     pub put: fn(&mut T, T),
+    /// What else the choice changes.
+    pub then: Option<Edit>,
     /// Whether the choice changes which fields the form has.
     pub rebuilds: bool,
     /// Reads the titles again after a change, when they are names that the same page can change.
@@ -394,6 +551,7 @@ impl<T> Options<T> {
             values,
             same,
             put: |current, new| *current = new,
+            then: None,
             rebuilds: false,
             titles: None,
         }
@@ -416,6 +574,7 @@ impl ChoiceField {
             values,
             same,
             put,
+            then,
             rebuilds,
             titles: read_titles,
         } = options;
@@ -423,15 +582,9 @@ impl ChoiceField {
             .and_then(|current| values.iter().position(|(_, value)| same(value, &current)))
             .map(IndexPath::new);
         let titles: Vec<_> = values.iter().map(|(title, _)| title.clone()).collect();
-        let Description {
-            key,
-            name,
-            shows_label,
-            ..
-        } = description;
+        let at = description.at.clone();
         let session = session.clone();
         cx.new(|cx: &mut Context<Self>| {
-            let field = cx.entity_id();
             let searchable = titles.len() > MOST_WITHOUT_SEARCH;
             let select = cx.new(|cx| {
                 SelectState::new(lines(&titles), selected, window, cx).searchable(searchable)
@@ -442,36 +595,40 @@ impl ChoiceField {
                     field.rename(titles, window, cx);
                 })
             });
-            let events = cx.subscribe(&select, move |_, _, event: &SelectEvent<Vec<Line>>, cx| {
-                let SelectEvent::Confirm(Some(index)) = event else {
-                    return;
-                };
-                let Some((_, new)) = values.get(*index) else {
-                    return;
-                };
-                // Choosing what is chosen already must not undo what was changed in it since.
-                let current = read(&find, session.read(cx).project());
-                if current.is_some_and(|current| same(new, &current)) {
-                    return;
-                }
-                let (find, new) = (find.clone(), new.clone());
-                let change = move |project: &mut Project| {
-                    if let Some(value) = find(project) {
-                        put(value, new);
+            let events = cx.subscribe(
+                &select,
+                move |_, _, event: &SelectEvent<SearchableVec<Line>>, cx| {
+                    let SelectEvent::Confirm(Some(index)) = event else {
+                        return;
+                    };
+                    let Some((_, new)) = values.get(*index) else {
+                        return;
+                    };
+                    // Choosing what is chosen already must not undo what was changed in it since.
+                    let current = read(&find, session.read(cx).project());
+                    if current.is_some_and(|current| same(new, &current)) {
+                        return;
                     }
-                };
-                session.update(cx, |session, cx| {
-                    if rebuilds {
-                        session.edit_layout(change, cx);
-                    } else {
-                        session.edit_field(field, change, cx);
-                    }
-                });
-            });
+                    let (find, new, then) = (find.clone(), new.clone(), then.clone());
+                    let change = move |project: &mut Project| {
+                        if let Some(value) = find(project) {
+                            put(value, new);
+                        }
+                        if let Some(then) = then {
+                            then(project);
+                        }
+                    };
+                    session.update(cx, |session, cx| {
+                        if rebuilds {
+                            session.edit_layout_at(Some(at.clone()), change, cx);
+                        } else {
+                            session.edit_field(&at, change, cx);
+                        }
+                    });
+                },
+            );
             Self {
-                key,
-                name,
-                shows_label,
+                description,
                 titles,
                 select,
                 _subscriptions: [events].into_iter().chain(renaming).collect(),
@@ -504,12 +661,10 @@ impl Render for ChoiceField {
         v_flex()
             .w_full()
             .gap_1()
-            .when(self.shows_label, |field| {
-                field.child(label(self.name.clone(), cx))
-            })
+            .children(self.description.label(cx))
             .child(
                 Select::new(&self.select)
-                    .id(self.key.clone())
+                    .id(self.description.key())
                     .small()
                     .w_full()
                     .placeholder(tr("action.select"))
@@ -520,7 +675,7 @@ impl Render for ChoiceField {
                             .text_color(palette(cx).quiet)
                             .child(tr("action.nothing_found"))
                     })
-                    .accessibility_label(self.name.clone()),
+                    .accessibility_label(self.description.spoken()),
             )
     }
 }

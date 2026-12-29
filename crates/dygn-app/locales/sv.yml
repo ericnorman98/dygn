@@ -21,11 +21,25 @@ menu:
   theme: Byt färgtema
   navigation: Gå till navigeringen
   about: Om Dygn
+  find: Sök i projektet…
+  figures: Visa eller dölj nyckeltal
+find:
+  placeholder: Sök efter en sida, en byggdel eller ett ämne, till exempel golvvärme
+start:
+  question: Vad är det för byggnad?
+  house: Villa
+  house_detail: Tom zon med driftfall och tekniska system för ett småhus.
+  apartments: Flerbostadshus
+  apartments_detail: Tom zon med driftfall och tekniska system för lägenheter.
+  office: Kontor
+  office_detail: Tom zon med driftfall för arbetstid och för natt och helg.
+  example: Exempelvilla
+  example_detail: En färdig villa på 160 m² att prova programmet med.
 nav:
   project: Projekt och plats
   constructions: Byggdelar
   window_types: Fönstertyper
-  details: Köldbryggor
+  details: Köldbryggsdetaljer
   operating_cases: Driftfall
   air_handling: Luftbehandling
   zones: Zoner
@@ -34,14 +48,76 @@ nav:
   flows: Energiflöden
   hours: Temperatur och effekt
   rules: Krav enligt BFS 2026:9
+  heading_building: BYGGNAD
+  heading_library: BIBLIOTEK
+  heading_results: RESULTAT
+  losses: Värmeförluster
+zone_part:
+  general: Allmänt
+  surfaces: Ytor
+  windows: Fönster och dörrar
+  thermal_bridges: Köldbryggor
+  ventilation: Ventilation och effekt
+  operation: Avvikande tider
+  fault: fel i indata
+topic:
+  climate_file: Klimatort och klimatfil
+  costs: Energipriser och energikostnad
+  heat_pumps: Värmepumpar
+  boreholes: Borrhål
+  cooling: Kyla
+  free_cooling: Frikyla
+  solar_cells: Solceller
+  solar_collector: Solfångare
+  battery: Batteri
+  hot_water: Tappvarmvatten
+  deductions: Avdrag vid normalt brukande
+  level: Kravnivå och E-tal
+  loads: Temperaturer och internlaster
+  shading: Solskydd
+  bridge_details: Beräkna en köldbrygga
+  thermal_bridges: Köldbryggor i zonen
+  orientation: Fönstrens riktning
+  horizon: Horisontskugga
+  ground: Ytor mot mark
+  measures: Mått från ritningar
+  airflow: Till- och frånluft
+  humidity: Fukt och befuktning
+  schedule: Avvikande tider
+  floor_heating: Golvvärme
+topic_words:
+  climate_file: väder klimatfil epw verkligt år smhi ort kommun
+  costs: pris kostnad elpris effektavgift kronor
+  heat_pumps: bergvärme luftvärme frånluftsvärmepump cop vp
+  boreholes: bergvärme energibrunn borrning geoenergi
+  cooling: kylmaskin komfortkyla fjärrkyla ac
+  free_cooling: bergkyla passiv kyla
+  solar_cells: sol pv solel paneler
+  solar_collector: solvärme
+  battery: lagring ellager
+  hot_water: varmvatten vvc cirkulation
+  deductions: behovsstyrning snålspolande
+  level: bbr bfs energiprestanda primärenergital um pel krav
+  loads: börvärde innetemperatur personvärme belysning hushållsel brukare driftfall
+  shading: skuggning markis persienn g-värde
+  bridge_details: psi ψ linjär punkt detalj balkong anslutning
+  thermal_bridges: psi ψ linjär punkt längd
+  orientation: orientering väderstreck azimut söder norr lutning
+  horizon: skuggning avskärmning grannhus träd horisontvinkel
+  ground: platta på mark grund källare perimeter omkrets
+  measures: mängder mängdning area yta uppmätning
+  airflow: ventilation luftflöde ftx frånluft l/s effekt
+  humidity: luftfuktighet kondens rf
+  schedule: schema helg natt nattsänkning semester drifttid
+  floor_heating: värmeslingor golvslingor vattenburen elgolv värmekabel tak
 section:
   project: Projekt
   site: Plats och klimat
   costs: Energikostnad
   prices: Energipriser
-  construction: Egenskaper
+  construction: Byggdel
   layers: Skikt
-  window_type: Egenskaper
+  window_type: Fönstertyp
   shading: Solskydd
   detail: Köldbrygga
   detail_outcome: Ritning och resultat
@@ -62,7 +138,6 @@ section:
   windows: Fönster och dörrar
   measures: Mått
   thermal_bridges: Köldbryggor
-  operation: Ordinarie drift
   schedule: Avvikande tider
   heat_pumps: Värmepumpar
   boreholes: Borrhål
@@ -74,42 +149,45 @@ section:
   solar_cells: Solceller
   battery: Batteri
   deductions: Avdrag vid normalt brukande
+  floor_heating: Golvvärme
+  used_in: Används i
 hint:
-  project: Ett nytt projekt börjar med en exempelvilla. Byt ut dess värden mot din byggnads.
-  site: När du väljer kommun väljs närmaste klimatort. Du kan byta den. Under Redigera kan du välja en egen klimatfil, eller hämta väder för ett verkligt år för att jämföra med uppmätt energianvändning. Vindhastigheten 100 % motsvarar vinden vid väderstationen.
+  project: Uppgifterna står på rapportens första sida.
+  site: När du väljer kommun väljs närmaste klimatort. Du kan byta den, välja en egen klimatfil eller hämta väder för ett verkligt år, till exempel för att jämföra med uppmätt energianvändning. Vindhastigheten 100 % motsvarar vinden vid väderstationen.
   costs: Ange vad energin kostar för att få årets kostnad i resultatet.
   prices: Lägg till en rad för varje energibärare som köps. Effektavgiften tas ut varje månad efter den högsta effekten under en timme. Elpriset gäller också hushålls- och verksamhetsel.
   operating_case: Fönstren öppnas när det är varmare än vädringsgränsen inne och svalare ute än inne. Högst 4 luftomsättningar per timme.
-  layers: Ange skikten utifrån och in. Ersätt vid behov bibliotekets materialdata med värden från produktbladet. Ligger rör eller kablar i skiktet, så ange hur mycket värme de högst avger per m². Zonen värms då i första hand av dem. Mellan två zoner styrs värmen av den zon som får mest av den. Lämna fältet tomt annars.
+  layers: Ange skikten utifrån och in. Ersätt vid behov bibliotekets materialdata med värden från produktbladet.
   shading: Solskyddet fälls ned när båda gränsvärdena överskrids.
   window_type: U-värdet gäller hela fönstret med karm. g-värdet gäller bara glaset.
   detail: Här beräknas en köldbrygga ur hur detaljen är byggd (SS-EN ISO 10211). Välj sedan detaljen i zonens tabell över köldbryggor. Välj också hur zonens ytor är mätta, eftersom köldbryggan är det som ytorna inte får med.
   detail_outcome: Färgerna visar temperaturen vid 0 °C ute och 20 °C inne. Temperaturfaktorn är 1 när den kallaste ytan inne är lika varm som rummet och 0 när den är lika kall som ute. Byggdelarna som ritningen skär av dras ifrån med det U-värde de har i ritningen.
-  blocks: Rita detaljen med rektanglar i mm, uteluft och inneluft medräknade. Där de överlappar gäller den nedersta raden. Det som inte är täckt släpper inte igenom någon värme, så låt byggdelarna fortsätta minst en meter från köldbryggan. Till en punkt ritas väggens tjocklek i bredd eller höjd.
+  blocks: Rita detaljen med rektanglar i mm, uteluft och inneluft medräknade. Där de överlappar gäller den nedersta raden. Det som inte är täckt släpper inte igenom någon värme, så låt byggdelarna fortsätta minst en meter från köldbryggan. För en punktköldbrygga ritas väggens tjocklek i bredd- eller höjdled, inte i djupled.
   detail_deductions: Dra ifrån det som räknas på annat håll, till exempel en platta på mark eller en fönsterkarm som ingår i fönstrets U-värde. Till en punkt dras också linjära köldbryggor ifrån, som Ψ gånger längd.
-  thermal_bridges: Lägg till detaljer under Köldbryggor för att beräkna Ψ-värdet. Annars skriver du in det. För punkter anges χ-värdet och antalet.
+  thermal_bridges: Skriv in Ψ-värdet, eller välj en detalj från Köldbryggsdetaljer så beräknas det. För punkter anges χ-värdet och antalet.
   zone: Välj den verksamhet i BFS 2026:9 som ligger närmast. Antal plan gäller hela byggnaden, även om zonen bara är en del av den.
   gains: Ange medeleffekten per m² Atemp under driftfallet. 1 W/m² dygnet runt blir 8,76 kWh/m² per år. Hissar och takvärme mot is räknas inte in. Fukttillskottet kommer från personer, matlagning och tvätt. En vilande person avger omkring 50 g/h.
   comfort: Dygn räknar ut hur stor andel som är missnöjda med värmen eller kylan (PPD enligt SS-EN ISO 7730) de timmar då någon är där. Kläderna anpassas mellan de lättaste och de varmaste. Stillasittande arbete motsvarar 1,2 met. Lätta sommarkläder är 0,5 clo och inomhuskläder på vintern 1,0 clo. Fukttillskottet och klimatfilens luftfuktighet påverkar resultatet något.
-  heat_recovery: Lägsta avluftstemperatur begränsar återvinningen, så att växlaren inte fryser. En roterande växlare tål kallare avluft än en plattväxlare. När växlaren ensam når tilluftens börvärde hålls återvinningen tillbaka, och då ger en högre verkningsgrad inget mer.
+  heat_recovery: Lägsta avluftstemperatur begränsar återvinningen, så att växlaren inte fryser. En roterande växlare tål kallare avluft än en plattväxlare. Återvinningen begränsas när tilluften når börvärdet. Då ger en högre verkningsgrad inget mer.
   air_handling_unit: SFP antas vara lika vid alla luftflöden. Återluft är den största andelen av tilluften som tas från rummen i stället för utifrån. Den minskar när uteluften räcker för att kyla. Vid normalt brukande är andelen konstant, och bara uteluften räknas mot kraven.
-  coils: Ange hur kall ytan i kylbatteriet är, så räknar Dygn med vattnet som kondenserar på den. Ytan är några grader varmare än köldbäraren.
+  coils: Ange kylbatteriets yttemperatur för att räkna med kondens. Ytan är några grader varmare än köldbäraren.
   zone_systems: Ett tomt effektfält innebär att effekten är obegränsad. Med golvvärme gäller den högsta värmeeffekten det som värmer rummet därutöver. Ange 0 om golvvärmen är ensam.
   boost: Luftflödet ökar jämnt från driftfallets flöde till det största när rummet blir varmare, så länge tilluften är svalare än rummet. Fläktar som driftfallet har stängt av startar inte. Vid normalt brukande enligt BFS 2026:9 är flödet konstant.
-  humidity: Ange hur kall ytan i rumskylan är, så räknar Dygn med vattnet som kondenserar på den. Det ökar kylbehovet men inte rummets kyleffekt. En kylbaffel hålls oftast så varm att inget kondenserar. Befuktaren håller luftfuktigheten över den lägsta nivån. Fukten i väggar och möbler räknas inte med, så fuktigheten varierar något mer än i verkligheten.
-  parts: Dra av fönster och dörrar från ytan, eller välj i fönstertabellen vilken yta de sitter i. Mät riktningen medurs från norr och lutningen från horisontalplanet. För mark och ouppvärmda utrymmen ersätts riktningen av omkrets (m) respektive reduktionsfaktor (%). Mark räknas som platta på mark. Höjden mäts från marken till ytans mitt. En yta mot en annan zon läggs bara in i den ena zonen, med skikten räknade in mot den.
+  humidity: Ange rumskylans yttemperatur för att räkna med kondens. Det ökar kylbehovet men inte rummets kyleffekt. En kylbaffel hålls oftast så varm att inget kondenserar. Befuktaren håller luftfuktigheten över den lägsta nivån. Fukten i väggar och möbler räknas inte med, så fuktigheten varierar något mer än i verkligheten.
+  parts: Dra av fönster och dörrar från ytan, eller välj under Fönster och dörrar vilken yta de sitter i. Skriv riktningen som väderstreck eller i grader medurs från norr. Lutningen mäts från horisontalplanet, 90° för en vägg. Mot mark anges plattans omkrets och mot ouppvärmda utrymmen en reduktionsfaktor. En yta mot en annan zon läggs bara in i den ena zonen, med skikten räknade in mot den.
   air_from: Ange luft som leds hit, till exempel från sovrum till hall. Flödet är konstant dygnet runt. Står en dörr öppen byter zonerna luft med varandra. Lägg då in samma flöde i båda. Det som fattas i en zon tas från zoner med överskott och sedan utifrån.
-  windows: Mät höjden från marken till fönstrets mitt. Horisontvinkeln mäts från horisontalplanet till hindrets överkant.
-  measures: Mått från ritningarna summeras och ersätter ytan som är inskriven. Skriv flera rader för samma yta om det behövs. Antalet 0,5 ger en triangel och ett negativt antal drar ifrån. Välj i fönstertabellen vilken yta ett fönster sitter i, så dras det också ifrån.
+  windows: Välj vilken yta fönstret sitter i, så dras det av från den och får samma riktning. Mät höjden från marken till fönstrets mitt. Horisontvinkeln mäts från horisontalplanet till överkanten av det som skuggar.
+  measures: Mått från ritningarna summeras och ersätter ytan som är inskriven. Skriv flera rader för samma yta om det behövs. Antalet 0,5 ger en triangel och ett negativt antal drar ifrån. Välj under Fönster och dörrar vilken yta ett fönster sitter i, så dras det också ifrån.
   schedule: Raderna ersätter ordinarie drift. Vid överlapp gäller sista raden. Skriv dag/månad. Typåret börjar en måndag.
-  heat_pumps: Värmepumparna startar uppifrån och ned, och varje pump tar det som de före den inte klarar. Tappvarmvatten går före värme. Ta märkpunkten från databladet. När du byter värmekälla får den nya vanliga värden att utgå från. Källans gräns är köldbärarens temperatur in för berg och mark, och lägsta avluftstemperatur för frånluft.
+  heat_pumps: Värmepumparna startar uppifrån och ned, och varje pump tar det som de före den inte klarar. Tappvarmvatten går före värme. Ta märkpunkten från databladet. När du byter värmekälla fylls typiska värden i. Lägsta källtemperatur är köldbärarens temperatur in för berg och mark, och lägsta avluftstemperatur för frånluft.
   boreholes: Med borrhålen angivna följer köldbärarens temperatur vad värmepumparna tar ur berget och vad frikylan leder ned i det. Hålen står i raka rader och tar lika mycket var. Djupet räknas från grundvattenytan. Åren före beräkningsåret antas vara likadana.
   heating: Välj energibärare för uppvärmning och tappvarmvatten. Med värmepump gäller valet tillskottsvärmen.
-  cooling: Kylkällan försörjer både rum och kylbatterier. Ange börvärdet för rumskyla under Driftfall. Följer köldfaktorn vädret, så ta den från databladet tillsammans med temperaturerna den gäller vid. Annars räknas den som årets medelvärde.
+  cooling: Kylkällan försörjer både rum och kylbatterier. Ange börvärdet för rumskyla under Driftfall. Om köldfaktorn ska följa vädret anger du databladets värde och temperaturerna det gäller vid. Annars räknas den som årets medelvärde.
   free_cooling: Frikylan används före kylkällan, så länge källan är kallare än gränsen. Kylkällan tar resten. Köldfaktorn är kylan delad med elen till pumpar och fläktar.
   solar_cells: Lägg till en rad för varje grupp av solceller som är vänd åt samma håll.
   battery: Solelen går först till byggnaden, sedan till hushålls- och verksamhetsel och sist till batteriet. Resten säljs. Verkningsgraden gäller både in och ut.
   deductions: BFS 2026:9 (1 kap. 10 och 17 §§) låter normalvärdena justeras för energieffektiva installationer, till exempel behovsstyrd ventilation eller snålspolande blandare. Lämna 0 % utan underlag. Avdragen och motiveringen skrivs ut i rapporten.
+  floor_heating: Kryssa i rutan om rör eller kablar ligger i byggdelen. Då får skikten en kolumn där du anger hur mycket värme de högst avger per m². Zonen värms i första hand av dem. Mellan två zoner styrs värmen av den zon som får mest av den.
 field:
   name: Namn
   project_name: Projektnamn
@@ -120,8 +198,8 @@ field:
   notes: Anteckningar
   climate: Klimatort
   municipality: Kommun
-  wind_share: Vindhastighet vid byggnaden
-  ground_reflectance: Markens reflektans
+  wind_share: "Vind, andel av väderstationens"
+  ground_reflectance: Markreflektans (albedo)
   ground_conductivity: Markens värmeledningsförmåga
   has_prices: Räkna ut energikostnaden
   sold_electricity_price: Pris på såld el
@@ -138,11 +216,11 @@ field:
   thickness: Tjocklek
   conductivity: λ, W/mK
   density: Densitet, kg/m³
-  specific_heat: Värmekap., J/kgK
+  specific_heat: "Värmekapacitet, J/kgK"
   heated: "Golvvärme, W/m²"
   resistance: R, m²K/W
   bridge_kind: Typ
-  walls_measured: Ytorna är mätta
+  walls_measured: Måttsättning
   fill: Innehåll
   conductivity_or_resistance: "λ, W/mK, eller Rs, m²K/W"
   surface_resistance: "Rs, m²K/W"
@@ -208,7 +286,6 @@ field:
   humidifies: Befukta luften
   lowest_humidity: Lägsta relativa fuktighet
   humidifier_heat: Vattnet förångas med
-  max_power: Högsta effekt
   max_heating: Högsta värmeeffekt
   max_cooling: Högsta kyleffekt
   construction: Byggdel
@@ -221,16 +298,16 @@ field:
   area: Yta
   net_area: Nettoyta
   sits_in: Sitter i
-  measured: Gäller
+  measured: Mått för
   count: Antal
   width_m: Bredd
   height_m: Höjd
   azimuth: Riktning
   tilt: Lutning
   perimeter: Omkrets
-  reduction: Reduktionsfaktor
-  height: Höjd
-  horizon: Horisont
+  reduction: Reduktion
+  height: Mitt över mark
+  horizon: Horisontvinkel
   psi: "Ψ, W/mK, eller χ, W/K"
   psi_from: Beräknas ur
   length: Längd
@@ -244,7 +321,7 @@ field:
   from_hour: Från kl.
   to_hour: Till kl.
   heat_source: Värmekälla
-  source_limit: Källans gräns, °C
+  source_limit: "Lägsta källtemp., °C"
   has_boreholes: Räkna med borrhålen
   borehole_rows: Antal rader
   boreholes_per_row: Borrhål per rad
@@ -255,12 +332,11 @@ field:
   borehole_resistance: Borrhålsmotstånd
   years_in_use: Beräkningsår efter driftstart
   boreholes: Borrhål
-  brine: Köldbärare in
   heat_pump_use: Används till
   rated_heat: Effekt, kW
   rated_cop: COP
-  rated_source: Vid källa, °C
-  rated_supply: Vid framl., °C
+  rated_source: "Märkpunkt källa, °C"
+  rated_supply: "Märkpunkt framl., °C"
   boiler_carrier: Energibärare
   boiler_efficiency: Verkningsgrad
   supply_coldest: Framledning vid lägsta utetemp.
@@ -285,23 +361,22 @@ field:
   collector_loss: Förlustfaktor
   tank: Ackumulatortank
   peak_power: Toppeffekt
-  cells_azimuth: Riktning
-  cells_tilt: Lutning
   performance_ratio: Systemverkningsgrad
   has_battery: Använd batteri
   battery_capacity: Användbar kapacitet
   battery_power: Batteriets effekt
   battery_efficiency: Batteriets verkningsgrad
-  useful_share: Nyttig andel av VVC-förlusten
-  supply_temperature: Framledningstemperatur
-  heat_pump_power: Värmepumpens effekt
-  heat_pump_cop: Värmepumpens COP
-  collector_area: Solfångarens yta
-  cell_power: Solcellernas effekt
   outdoor_air_deduction: Avdrag på uteluft
   hot_water_deduction: Avdrag på varmvatten
   deduction_reason: Motivering till avdragen
+  has_floor_heating: Värmerör eller kablar i byggdelen
 add:
+  constructions: Lägg till byggdel
+  window_types: Lägg till fönstertyp
+  details: Lägg till köldbryggsdetalj
+  operating_cases: Lägg till driftfall
+  air_handling: Lägg till aggregat
+  zones: Lägg till zon
   layers: Lägg till skikt
   parts: Lägg till yta
   prices: Lägg till energibärare
@@ -315,7 +390,6 @@ add:
   heat_pumps: Lägg till värmepump
   solar_cells: Lägg till solceller
 action:
-  add: Lägg till
   copy: Kopiera
   remove: Ta bort
   remove_in_use: Används i projektet och kan inte tas bort
@@ -328,6 +402,11 @@ action:
   select: Välj…
   search: Sök
   nothing_found: Inga träffar
+  copy_row: Kopiera raden (Ctrl+D)
+  remove_row: Ta bort raden (Ctrl+Delete)
+  removed: Borttaget. Ångra med Ctrl+Z.
+  more: Mer
+  less: Mindre
 new:
   copy: kopia
   part: Ny yta
@@ -343,13 +422,15 @@ new:
 list:
   recovery: återvinning
   boreholes: Följer borrhålen
+  used_in: "Används i %{users}"
+  used_in_more: "%{first} och %{count} till"
 choice:
   no_unit: Inget aggregat
-  already_deducted: Avdraget
+  already_deducted: Redan avdraget
   line: Linje
   point: Punkt
-  past_partitions: Förbi bjälklag och innerväggar
-  up_to_partitions: Mellan bjälklag och innerväggar
+  past_partitions: Totala invändiga mått
+  up_to_partitions: Invändiga mått per rum
   own_value: Eget värde
   no_cooling: Ingen
   chiller: Kylmaskin
@@ -369,6 +450,27 @@ exposure:
   unheated: Ouppvärmt utrymme
   internal: Inne i zonen
   zone: Annan zon
+compass:
+  "n": "N"
+  "ne": "NO"
+  "e": "O"
+  "se": "SO"
+  "s": "S"
+  "sw": "SV"
+  "w": "V"
+  "nw": "NV"
+compass_name:
+  "n": norr
+  "ne": nordost
+  "e": öster
+  "se": sydost
+  "s": söder
+  "sw": sydväst
+  "w": väster
+  "nw": nordväst
+unit:
+  perimeter: m omkrets
+  reduction: "% reduktion"
 weekdays:
   all: Alla dagar
   workdays: Måndag–fredag
@@ -404,12 +506,12 @@ level:
 flow:
   solar: Sol genom fönster
   people: Personer
-  electricity_heat: Spillvärme från el
+  electricity_heat: Internvärme från el och fläktar
   recovered: Värmeåtervinning
   cold_recovery: Kylåtervinning
   solar_heat: Solfångare
   heat_pump_heat: Värmepumpar
-  boiler_heat: Panna, fjärrvärme eller elvärme
+  boiler_heat: "Panna, fjärrvärme, el"
   from_storage: Frigjord värme
   condensation: Kondensation i kylan
   steam: Ånga från elbefuktare
@@ -459,8 +561,8 @@ chart:
   bought: Köpt energi
   bought_hint: Hushålls- och verksamhetsel ingår inte i byggnadens energianvändning.
   temperatures: Temperatur, °C
-  daily_means: Dygnsmedelvärden
-  hourly_values: Timvärden
+  daily_means: Dygnsmedelvärden.
+  hourly_values: Timvärden.
   powers: Värme- och kyleffekt, kW
   powers_hint: Effekten omfattar rum, ventilationsbatterier, kondens och vattenbefuktare. Tappvarmvatten ingår inte.
   humidity: Relativ fuktighet inne, %
@@ -473,6 +575,8 @@ chart:
   power_duration: Varaktighetskurva för effekt, kW
   warmth_duration: Varaktighetskurva för operativ temperatur, °C
   duration_hint: Årets timvärden i fallande ordning
+  zones_hint: Värme och kyla till rum och ventilation, utan tappvarmvatten. Effekten är den högsta timmen under året.
+  losses_hint: Värme genom klimatskärmen per grad mellan inne och ute. Luftläckning och ventilation ingår inte. Den största förlusten står först.
 curve:
   outdoor: Utetemperatur
   operative: Operativ temperatur
@@ -480,6 +584,7 @@ curve:
   cooling: Kyla
   humidity: Relativ fuktighet
   dissatisfied: Missnöjda (PPD)
+  range: "%{lowest} till %{highest} %{unit}"
 table:
   carrier: Energibärare
   energy: Energi
@@ -511,6 +616,17 @@ table:
   verdict: Bedömning
   area: Yta, m²
   u_value: U, W/m²K
+  all_electricity: "El, med hushålls- och verksamhetsel"
+  bought_electricity: "Köpt el, med hushålls- och verksamhetsel"
+  bought_by_building: Byggnadens köpta energi
+  bridge_value: "Ψ, W/mK, eller χ, W/K"
+  bridge_size: Längd, m, eller antal
+  share: Andel
+  zone_heating: "Värme, kWh/m²"
+  zone_cooling: "Kyla, kWh/m²"
+  zone_peak_heating: "Högsta värme, kW"
+  zone_peak_cooling: "Högsta kyla, kW"
+  zone_too_warm: Över 26 °C
 rule:
   energy_performance: Energiprestandatal (E-tal)
   mean_u: Genomsnittligt U-värde (Um)
@@ -538,23 +654,28 @@ rule:
   humidifier_hint: BFS 2026:9 nämner inte befuktning. Dygn räknar den som en del av ventilationen, så el till ångbefuktare ingår i E-talet men inte i Pel. Värme från värmesystemet ingår i båda.
   scheduled_cooling: Enligt driftfall
   fix_input: Rätta felen i indata för att jämföra med vald kravnivå.
+  over: "%{share} % över gränsvärdet"
 figure:
   title: Nyckeltal
   psi: Linjär köldbrygga, Ψ
   chi: Köldbrygga i en punkt, χ
   temperature_factor: Temperaturfaktor, kallaste ytan inne
-  coupling: Allt som går igenom
+  coupling: "Termisk koppling, L2D"
   bought: Köpt energi
-  space_heating: Uppvärmning
+  space_heating: Värmebehov
   hot_water: Tappvarmvatten
   cooling: Kyla
   heat_pump_factor: Värmepumparnas årsvärmefaktor
   coldest_brine: Köldbärare in, lägst
-  peak_heating: Högsta värmeeffekt
+  peak_heating: Högsta värmeeffekt under året
   too_warm: Operativ temperatur över 26 °C
   cost: Energikostnad per år
-  unmet_heating: Värmebrist, max per zon
-  unmet_cooling: Kylbrist, max per zon
+  unmet_heating: "Under värmebörvärdet, sämsta zonen"
+  unmet_cooling: "Över kylbörvärdet, sämsta zonen"
+  peak_cooling: Högsta kyleffekt under året
+  change: Sedan projektet öppnades eller sparades
+  change_energy: E-tal
+  change_bought: Köpt energi
 detail:
   outdoors: Uteluft
   indoors: Inneluft
@@ -572,7 +693,10 @@ status:
   failed: Beräkningen misslyckades
   not_saved: Osparat projekt
   no_results: Inga beräkningsresultat att visa.
-  stale: De senaste ändringarna ingår inte i resultatet.
+  stale: Resultatet är från före felet i indata. Rätta felet för att räkna om.
+  saved: Sparat
+  changed: Ändringar inte sparade
+  older_result: Nyckeltalen nedan gäller indata före felen.
 problem:
   out_of_range: "”%{field}” ska vara %{limits}."
   between: "mellan %{min} och %{max}"
@@ -587,7 +711,6 @@ problem:
   no_envelope: Lägg in zonens ytor. Byggnaden måste ha en klimatskärm.
   non_positive_loss: Zonens värmeförlust genom klimatskärmen måste vara positiv. Kontrollera ytor och köldbryggor.
   no_cooling_source: Välj en kylkälla för rumskyla eller kylbatteri, eller stäng av kylan i driftfallet eller aggregatet.
-  invalid_schedule: Välj en veckodag som infaller mellan datumen. Typåret börjar en måndag. Ange start före slut mellan kl. 0 och 24. Dela tider över midnatt i två rader.
   impossible_cop: Värmepumpens COP överstiger modellens teoretiska gräns vid märktemperaturerna. Kontrollera COP och temperaturer.
   invalid_rating: Vid märkpunkten måste framledningstemperaturen vara högre än källtemperaturen.
   no_layers: Lägg till minst ett skikt i byggdelen.
@@ -600,8 +723,14 @@ problem:
   cooler_too_warm: Kylans yta måste vara kallare än börvärdet för kyla. Luften kan inte bli kallare än ytan som kyler den.
   reversed_clothing: De varmaste kläderna måste vara minst lika varma som de lättaste.
   priced_twice: Energibäraren har redan ett pris.
+  unreadable_text: "”%{text}” går inte att tolka och räknas inte med."
+  unreadable_without_value: Går inte att tolka som ett tal.
+  impossible_dates: Datumet finns inte. Skriv dag/månad, till exempel 24/12.
+  impossible_hours: Tiden ska börja före den slutar, mellan kl. 0 och 24. Dela tider över midnatt i två rader.
+  weekday_outside_dates: Ingen av de valda veckodagarna infaller mellan datumen. Typåret börjar en måndag.
+  row_in: "%{table}, rad %{number}"
 doubt:
-  title: Kontrollera gärna
+  title: Att kontrollera
   room_height: "Luftvolymen ger en rumshöjd på %{height} m. Stämmer volymen och Atemp?"
   no_wall: Byggnaden har ingen yttervägg. Saknas någon yta?
   no_roof: Byggnaden har inget tak och gränsar inte uppåt mot något kallt utrymme. Saknas någon yta?
@@ -615,9 +744,15 @@ doubt:
   heated_floor_never_alone: Zonen har golvvärme och dessutom annan rumsvärme utan effektgräns. Den döljer hur långsamt golvvärmen svarar. Ange högsta värmeeffekt 0 om golvvärmen är ensam.
   window_faces_elsewhere: "%{window} är inte vänt åt samma håll som ytan det sitter i. Stämmer riktningen och lutningen?"
   boost_while_heating: Luftflödet börjar öka vid en lägre temperatur än den som zonen värms till. Då värms mer uteluft än som behövs. Stämmer temperaturerna?
-  dry_cooling: Kondensen i kylan räknas inte med. Ange hur kall kylytan är, om luften kan bli fuktigare än den tål.
+  dry_cooling: Kondensen i kylan räknas inte med. Ange kylytans temperatur om luften kan bli så fuktig att den kondenserar.
   no_moisture: Inget driftfall har något fukttillskott. Ger personerna ingen fukt ifrån sig?
   weather_from_elsewhere: "%{nearest} är den klimatort som ligger närmast kommunen. Är valet avsiktligt?"
+  empty_bridge: "%{bridge} har Ψ-värdet 0 och räknas inte. Saknas värdet?"
+  no_price: En energibärare har energipriset 0 kr/kWh. Saknas priset?
+  lived_in_like_a_home: Zonen är ingen bostad, men dess driftfall har samma internlaster som en bostad. Stämmer driftfallet?
+  before_export: "Dygn har %{count} frågor om indata. Skapa filen ändå?"
+  before_export_detail: Frågorna står under Att kontrollera till höger. De hindrar inte beräkningen, men indata kan vara fel.
+  export_anyway: Skapa ändå
 reading:
   temperature: utetemperaturen
   wind_speed: vindhastigheten
@@ -654,7 +789,7 @@ error:
   too_cold_to_count: "Zonen ”%{zone}” värms till högst 10 °C och räknas därför inte in i Atemp. Ta bort zonen ur projektet och ange ytorna mot den som ”Ouppvärmt utrymme”. Räkna den i ett eget projekt."
   no_air_flow: "Zonen ”%{zone}” saknar angivna luftflöden. Dygn behöver fördelningen mellan till- och frånluft för att beräkna normalt brukande."
   excess_building_gains: "I zonen ”%{zone}” överstiger den fasta belysningens årsmedeleffekt den totala internlasten vid normalt brukande. Kontrollera driftfallen."
-  cooling_estimate: "I zonen ”%{zone}” överstiger lufttemperaturen %{limit} °C under %{hours} timmar vid normalt brukande. Energin för komfortkyla behöver uppskattas för att E-talet ska kunna bedömas. Välj kylkälla under Installationer."
+  cooling_estimate: "Zonen ”%{zone}” är varmare än %{limit} °C under %{hours} timmar vid normalt brukande. E-talet kan inte bedömas utan komfortkyla."
   enter_air_flow: Ange tilluft eller frånluft under Zoner.
   rule_simulation: Beräkningen för normalt brukande misslyckades.
   select_municipality: Välj kommun under Projekt och plats.
@@ -666,17 +801,18 @@ error:
   export_pending: Vänta tills beräkningen är klar innan du exporterar.
   export_invalid: Rätta felen i indata före export.
   nothing_to_export: Det finns inget aktuellt resultat att exportera.
+  choose_cooling: Välj kylkälla under Installationer.
 replace:
   exists: "Det finns redan en fil som heter ”%{name}”. Vill du ersätta den?"
   exists_detail: Innehållet i den gamla filen går förlorat.
-  changed: Filen har ändrats av någon annan sedan du öppnade den. Vill du ersätta den?
-  changed_detail: Den andra personens ändringar går förlorade. Avbryt och välj ”Spara som…” för att behålla båda.
+  changed: Filen har ändrats utanför Dygn sedan du öppnade den. Vill du ersätta den?
+  changed_detail: Ändringarna i filen går förlorade. Avbryt och välj ”Spara som…” för att behålla båda.
   replace: Ersätt
 recovery:
   question: "Dygn stängdes innan ”%{name}” hade sparats. Vill du öppna det?"
   detail: Dygn sparade en kopia av arbetet.
   open: Öppna kopian
-  discard: Släng kopian
+  discard: Ta bort kopian
 about:
   title: "Dygn %{version}"
   detail: Timvis energiberäkning för byggnader. Beräkningen jämförs med kraven i BFS 2026:9 och är ett underlag, inte ett godkännande. Klimatdata kommer från SMHI, och dimensionerande vinterutetemperatur från Boverket och SMHI. Dygn har MIT-licens, som finns i LICENS.txt. Bibliotekens licenser finns i LICENSER.html. Webbplats och nya versioner finns på ericnorman98.github.io/dygn.
@@ -692,6 +828,7 @@ report:
   date: Datum
   climate_file: Klimatfil
   not_judged: Inte bedömt
+  not_given: Ej angivet
   inputs: Indata och antaganden
   inputs_zones: Zoner
   category: Verksamhet enligt BFS 2026:9
@@ -729,8 +866,8 @@ report:
   glazed: Glas, %
   shading: Solskydd
   shading_limits: "Släpper in %{share} % över %{irradiance} W/m² och %{indoor} °C"
-  faces: "%{azimuth}°, lutning %{tilt}°"
-  horizon: "%{surface}, horisont %{angle}°"
+  faces: "%{azimuth}, lutning %{tilt}°"
+  horizon: "%{surface}, horisontvinkel %{angle}°"
   on_ground: "Mark, omkrets %{perimeter} m"
   unheated: "Ouppvärmt utrymme, %{reduction} %"
   source_limit: "%{source}, lägst %{limit} °C"
@@ -745,8 +882,8 @@ report:
   boiler: "%{carrier}, verkningsgrad %{efficiency} %"
   supply_curve: "%{coldest} °C vid lägsta utetemperatur, %{warmest} °C vid 20 °C ute"
   circulation: "%{loss} W, varav %{useful} % nyttigt"
-  collector: "%{area} m² mot %{azimuth}°, lutning %{tilt}°, optisk verkningsgrad %{efficiency} %, förlustfaktor %{loss} W/m²K, tank %{tank} l"
-  cells: "%{power} kW mot %{azimuth}°, lutning %{tilt}°, systemverkningsgrad %{ratio} %"
+  collector: "%{area} m² mot %{azimuth}, lutning %{tilt}°, optisk verkningsgrad %{efficiency} %, förlustfaktor %{loss} W/m²K, tank %{tank} l"
+  cells: "%{power} kW mot %{azimuth}, lutning %{tilt}°, systemverkningsgrad %{ratio} %"
   battery: "%{capacity} kWh, %{power} kW, verkningsgrad %{efficiency} %"
   chiller: "Kylmaskin, köldfaktor %{cop}"
   chiller_rated: "Kylmaskin, köldfaktor %{cop} vid %{outdoor} °C ute och köldvatten %{water} °C. Den följer vädret."
@@ -757,9 +894,7 @@ report:
   supply_water: Framledning
   auxiliary: Pumpar och styrutrustning
   hot_water_c: Varmvattentemperatur
-  site: Vind, markreflektans och markens ledningsförmåga
-  site_values: "%{wind} %, %{ground} %, %{conductivity} W/mK"
-  scope: Rapporten är en beräkning och inget godkännande. Den omfattar E-tal, Um, Pel och förbränning av fossila bränslen på plats enligt BFS 2026:9. Kraven i 2 kap. 6–9 §§ på installationssystem, styrning och solenergiteknik samt undantag och anpassningar behöver kontrolleras för sig. Reglerförluster i värmesystemet ingår inte.
+  scope: Rapporten redovisar en beräkning och är inte ett godkännande. Den omfattar E-tal, Um, Pel och förbränning av fossila bränslen på plats enligt BFS 2026:9. Kraven i 2 kap. 6–9 §§ på installationssystem, styrning och solenergiteknik samt undantag och anpassningar behöver kontrolleras för sig. Reglerförluster i värmesystemet ingår inte.
   too_warm: Operativt över 26 °C
   dissatisfied_10: Fler än 10 % missnöjda (PPD)
   dissatisfied_15: Fler än 15 % missnöjda (PPD)
@@ -773,7 +908,7 @@ report:
   unmet_heating: Under värmebörvärdet
   unmet_cooling: Över kylbörvärdet
   unmet_hint: Timmarna avser lufttemperatur utanför driftfallets börvärden. Timmar utan börvärde för kyla räknas inte som brist på kyla.
-  flows: Energiflöden per månad och år, kWh
+  flows: Energiflöden per månad och år
   envelope: Byggdelar, fönster och dörrar
   between_zones: Ytor mellan zoner
   from: Från
@@ -793,6 +928,8 @@ report:
   zones: Antal zoner
   made_with: "Beräknat med Dygn %{version}"
   climate_source: Klimatdata
+  summary: Sammanfattning
+  powers_hint: Effekterna gäller hela byggnadens högsta timme under det beräknade året, utan tappvarmvatten. De är inte dimensionerande effekter.
 export:
   month: Månad
   day: Dag
@@ -827,4 +964,4 @@ fetch:
   question: Vilket år ska vädret hämtas för?
   detail: Vädret kommer från SMHI:s närmaste stationer och från STRÅNG, för projektets kommun. Räkna med det när du jämför med uppmätt energi. Välj sedan klimatorten igen för att kontrollera kraven.
   already: "Vädret för %{year} hämtas redan. Vänta tills det är klart."
-  moved: "Vädret för %{name} %{year} är sparat i ”%{path}”, men byggnaden ligger i en annan kommun nu. Klimatet är därför inte bytt. Välj filen under Klimat om du vill räkna med den."
+  moved: "Vädret för %{name} %{year} är sparat i ”%{path}”, men byggnaden ligger i en annan kommun nu. Klimatet är därför inte bytt. Välj filen under Projekt och plats om du vill räkna med den."

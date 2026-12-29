@@ -4,10 +4,10 @@
 //! A real project replaces them with the declared values of the products used.
 
 use crate::model::{
-    AirHandlingUnit, Boiler, Category, ClimateChoice, Construction, Deductions, Detail,
-    DetailBlock, EnergyCarrier, Exposure, Fill, HeatPump, HeatSource, Id, Info, Layer, Level,
-    Material, OperatingCase, Part, Plant, Project, Shading, Site, ThermalBridge, Window,
-    WindowType, Zone,
+    AirHandlingUnit, Boiler, Category, ClimateChoice, Construction, CoolingSource, Deductions,
+    Detail, DetailBlock, EnergyCarrier, Exposure, Fill, HeatPump, HeatSource, Id, Info, Layer,
+    Level, Material, OperatingCase, Part, Plant, Project, ScheduleRule, Shading, Site,
+    ThermalBridge, Window, WindowType, Zone,
 };
 use crate::solar::Orientation;
 
@@ -438,14 +438,90 @@ pub fn example_house() -> Project {
     }
 }
 
+/// What a new project can start from. Only the example has a building in it. The others have the
+/// systems and the use of their kind, and a zone without surfaces: sizes are never made up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Start {
+    Example,
+    House,
+    Apartments,
+    Office,
+}
+
+impl Start {
+    pub const ALL: [Self; 4] = [Self::House, Self::Apartments, Self::Office, Self::Example];
+
+    pub fn project(self) -> Project {
+        let mut project = example_house();
+        if self == Self::Example {
+            return project;
+        }
+        project.info = Info::default();
+        let zone = &mut project.zones[0];
+        zone.floor_area_m2 = 0.0;
+        zone.air_volume_m3 = 0.0;
+        zone.storeys = 1;
+        zone.supply_air_l_s = 0.0;
+        zone.exhaust_air_l_s = 0.0;
+        zone.parts.clear();
+        zone.windows.clear();
+        zone.thermal_bridges.clear();
+        if self == Self::House {
+            return project;
+        }
+        project.plant.heat_pumps.clear();
+        project.plant.boiler.carrier = EnergyCarrier::DistrictHeating;
+        zone.category = Category::Apartments;
+        if self == Self::Office {
+            zone.name = "Kontor".to_owned();
+            zone.category = Category::Office;
+            // The office is used on weekdays and rests the other hours.
+            zone.operating_case = 3;
+            zone.schedule.push(ScheduleRule {
+                operating_case: 2,
+                first_day: 1,
+                last_day: 365,
+                weekdays: [true, true, true, true, true, false, false],
+                from_hour: 8,
+                to_hour: 17,
+            });
+            project.plant.cooling = Some(CoolingSource::DistrictCooling);
+        }
+        project
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::validate::validate;
+    use crate::validate::{Problem, validate};
 
     #[test]
     fn everything_in_the_library_is_valid() {
         assert_eq!(validate(&example_house()), []);
+    }
+
+    #[test]
+    fn a_new_project_only_lacks_the_sizes_of_the_building() {
+        for start in Start::ALL {
+            let mut project = start.project();
+            let found = validate(&project)
+                .into_iter()
+                .map(|finding| finding.problem);
+            let sizes = ["floor_area", "air_volume"].map(Problem::Missing);
+            let expected = if start == Start::Example {
+                &[][..]
+            } else {
+                &sizes
+            };
+            assert_eq!(found.collect::<Vec<_>>(), expected, "{start:?}");
+            let example = example_house().zones.remove(0);
+            let zone = &mut project.zones[0];
+            zone.floor_area_m2 = example.floor_area_m2;
+            zone.air_volume_m3 = example.air_volume_m3;
+            zone.parts = example.parts;
+            assert_eq!(validate(&project), [], "{start:?}");
+        }
     }
 
     #[test]

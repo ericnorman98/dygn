@@ -8,7 +8,7 @@ use dygn_core::compliance::{Compliance, ComplianceError, CoolingEstimate, Level}
 use dygn_core::doubts::{Doubt, Side};
 use dygn_core::file::FileError;
 use dygn_core::model::{
-    Category, EnergyCarrier, FreeCoolingSource, HeatSource, HumidifierHeat, Id, Project,
+    Category, EnergyCarrier, FreeCoolingSource, HeatSource, HumidifierHeat, Id, Project, Zone,
 };
 use dygn_core::simulate::SimulationError;
 use dygn_core::validate::{Finding, Place, Problem};
@@ -122,7 +122,7 @@ fn shown_in(field: &str) -> (f64, &'static str) {
         | "reduction"
         | "solar_factor"
         | "transmitted_share"
-        | "useful_share"
+        | "circulation_useful"
         | "ventilation_share"
         | "wind_share" => (100.0, "%"),
         "azimuth" | "tilt" | "horizon" => (1.0, "°"),
@@ -136,7 +136,6 @@ fn shown_in(field: &str) -> (f64, &'static str) {
         | "air_out_above"
         | "boost_from"
         | "boost_to"
-        | "brine"
         | "chiller_outdoor"
         | "chiller_water"
         | "coil_surface"
@@ -149,10 +148,12 @@ fn shown_in(field: &str) -> (f64, &'static str) {
         | "hot_water_temperature"
         | "rated_source"
         | "rated_supply"
-        | "supply_temperature"
+        | "source_limit"
+        | "supply_coldest"
+        | "supply_warmest"
         | "undisturbed"
         | "warmest_source" => (1.0, "°C"),
-        "area" | "collector_area" | "floor_area" | "net_area" => (1.0, "m²"),
+        "area" | "floor_area" | "net_area" => (1.0, "m²"),
         "air_volume" => (1.0, "m³"),
         "borehole_depth" | "borehole_spacing" | "height" | "height_m" | "length" | "perimeter"
         | "width_m" => (1.0, "m"),
@@ -163,9 +164,8 @@ fn shown_in(field: &str) -> (f64, &'static str) {
         "supply_air" | "exhaust_air" | "air_from" => (1.0, "l/s"),
         "leakage" => (1.0, "l/s m²"),
         "moisture" => (1.0, "g/h m²"),
-        "battery_power" | "cell_power" | "free_cooling_power" | "heat_pump_power" | "max_power" => {
-            (0.001, "kW")
-        }
+        "battery_power" | "free_cooling_power" | "max_cooling" | "max_heating" | "peak_power"
+        | "rated_heat" => (0.001, "kW"),
         "battery_capacity" => (0.001, "kWh"),
         "auxiliary_electricity" | "circulation_loss" => (1.0, "W"),
         "above_irradiance"
@@ -207,10 +207,9 @@ fn limits(field: &str, min: f64, max: f64) -> String {
     format!("{text} {unit}").trim_end().to_owned()
 }
 
-/// What is wrong, beginning with the row it is in.
-pub fn finding(finding: &Finding) -> SharedString {
+pub fn problem(problem: &Problem) -> SharedString {
     let field = |name: &str| tr(&format!("field.{name}"));
-    let problem = match finding.problem {
+    match problem {
         Problem::OutOfRange {
             field: name,
             min,
@@ -218,14 +217,16 @@ pub fn finding(finding: &Finding) -> SharedString {
         } => t!(
             "problem.out_of_range",
             field = field(name),
-            limits = limits(name, min, max)
+            limits = limits(name, *min, *max)
         ),
         Problem::Missing(name) => t!("problem.missing", field = field(name)),
         Problem::NoZones => t!("problem.no_zones"),
         Problem::NoEnvelope => t!("problem.no_envelope"),
         Problem::NonPositiveLoss => t!("problem.non_positive_loss"),
         Problem::NoCoolingSource => t!("problem.no_cooling_source"),
-        Problem::InvalidSchedule => t!("problem.invalid_schedule"),
+        Problem::ImpossibleDates => t!("problem.impossible_dates"),
+        Problem::ImpossibleHours => t!("problem.impossible_hours"),
+        Problem::WeekdayOutsideDates => t!("problem.weekday_outside_dates"),
         Problem::InvalidRating => t!("problem.invalid_rating"),
         Problem::ImpossibleCop => t!("problem.impossible_cop"),
         Problem::ReversedSupplyCurve => t!("problem.reversed_supply_curve"),
@@ -239,12 +240,20 @@ pub fn finding(finding: &Finding) -> SharedString {
         Problem::CoolerTooWarm => t!("problem.cooler_too_warm"),
         Problem::ReversedClothing => t!("problem.reversed_clothing"),
         Problem::PricedTwice => t!("problem.priced_twice"),
-    };
+    }
+    .into_owned()
+    .into()
+}
+
+/// What is wrong, beginning with the row it is in.
+pub fn finding(finding: &Finding) -> SharedString {
+    let problem = problem(&finding.problem);
     let Some(row) = &finding.row else {
-        return problem.into_owned().into();
+        return problem;
     };
     let row = if row.name.trim().is_empty() {
-        t!("problem.row", number = row.index + 1).into_owned()
+        let table = tr(&format!("section.{}", row.table));
+        t!("problem.row_in", table = table, number = row.index + 1).into_owned()
     } else {
         row.name.clone()
     };
@@ -274,11 +283,11 @@ pub fn place(project: &Project, place: Place) -> SharedString {
     }
 }
 
-fn window_name(project: &Project, zone: Id, window: usize) -> SharedString {
+/// The name of something in a zone.
+fn name_in(project: &Project, zone: Id, name: impl Fn(&Zone) -> Option<&String>) -> SharedString {
     let mut zones = project.zones.iter();
     let zone = zones.find(|z| z.id == zone);
-    let name = zone.and_then(|zone| Some(zone.windows.get(window)?.name.trim()));
-    match name {
+    match zone.and_then(name).map(|name| name.trim()) {
         None | Some("") => tr("problem.unnamed"),
         Some(name) => name.to_owned().into(),
     }
@@ -342,9 +351,20 @@ pub fn doubt(project: &Project, doubt: &Doubt) -> (Place, SharedString) {
             Place::Zone(*zone),
             t!(
                 "doubt.window_faces_elsewhere",
-                window = window_name(project, *zone, *window)
+                window = name_in(project, *zone, |z| Some(&z.windows.get(*window)?.name))
             ),
         ),
+        Doubt::EmptyBridge { zone, bridge } => (
+            Place::Zone(*zone),
+            t!(
+                "doubt.empty_bridge",
+                bridge = name_in(project, *zone, |z| Some(
+                    &z.thermal_bridges.get(*bridge)?.name
+                ))
+            ),
+        ),
+        Doubt::NoPrice => (Place::Project, t!("doubt.no_price")),
+        Doubt::LivedInLikeAHome { zone } => (Place::Zone(*zone), t!("doubt.lived_in_like_a_home")),
         Doubt::BoostWhileHeating { zone } => (Place::Zone(*zone), t!("doubt.boost_while_heating")),
         Doubt::DryCooling(at) => (*at, t!("doubt.dry_cooling")),
         Doubt::NoMoisture => (first_zone, t!("doubt.no_moisture")),
@@ -456,6 +476,17 @@ pub fn compliance_help(error: &ComplianceError) -> SharedString {
         _ => return message,
     };
     format!("{message} {action}").into()
+}
+
+/// Why there is no figure for the energy of a building that needs cooling but has none, and what
+/// to do about it.
+pub fn cooling_help(missing: &CoolingEstimate) -> SharedString {
+    format!(
+        "{} {}",
+        cooling_estimate(missing),
+        tr("error.choose_cooling")
+    )
+    .into()
 }
 
 /// Why there is no figure for the energy of a building that needs cooling but has none.
@@ -577,7 +608,7 @@ mod tests {
             .map(|finding| super::finding(finding).to_string())
             .collect();
         for expected in [
-            "Rad 1: ”Yta” ska vara större än 0 och högst 1\u{a0}000\u{a0}000 m².",
+            "Fönster och dörrar, rad 1: Yta saknas.",
             "”Tjocklek” ska vara större än 0 och högst 20\u{a0}000 mm.",
             "”Temperaturverkningsgrad” ska vara mellan 0 och 100 %.",
             "”Börvärde för värme” ska vara mellan \u{2212}30 och 40 °C.",
@@ -641,6 +672,7 @@ mod tests {
     fn every_field_has_a_name() {
         let app = Path::new(env!("CARGO_MANIFEST_DIR"));
         let is_unit = |text: &String| ["met", "clo"].contains(&text.as_str());
+        let is_table = |text: &str| has(&format!("add.{text}"));
         let is_word = |text: &String| {
             text.len() > 2
                 && !is_unit(text)
@@ -648,7 +680,7 @@ mod tests {
         };
         let mut missing: Vec<String> = literals(&app.join("../dygn-core/src/validate.rs"))
             .into_iter()
-            .filter(|text| is_word(text) && !has(&format!("field.{text}")))
+            .filter(|text| is_word(text) && !is_table(text) && !has(&format!("field.{text}")))
             .collect();
         missing.extend(
             literals(&app.join("src/pages.rs"))

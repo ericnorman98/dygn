@@ -1,19 +1,21 @@
 //! The pages that list what a project has of one kind, and add, copy and remove.
 
 use dygn_core::library;
-use dygn_core::model::{Exposure, Id, OperatingCase, Project, Zone};
+use dygn_core::model::{Construction, Exposure, Id, OperatingCase, Project, Zone};
 use dygn_core::resolve::with_areas;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Disableable as _, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Subscription, Window, div, px,
+    App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
+    Styled as _, Subscription, Window, div, px,
 };
+use rust_i18n::t;
 
 use crate::detail;
 use crate::fields::label;
+use crate::form::tell_removed;
 use crate::format::number;
-use crate::nav::{List, Page};
+use crate::nav::{List, Page, Target, ZonePart};
 use crate::pages::wall_u_value;
 use crate::session::Session;
 use crate::text::tr;
@@ -25,11 +27,6 @@ pub struct ListView {
     _changes: Subscription,
 }
 
-/// Asks the window to show another page.
-pub struct Open(pub Page);
-
-impl EventEmitter<Open> for ListView {}
-
 fn next_id(list: List, project: &Project) -> Id {
     list.items(project)
         .iter()
@@ -38,26 +35,70 @@ fn next_id(list: List, project: &Project) -> Id {
         .unwrap_or(1)
 }
 
-/// Whether something in the project refers to the item. Then it can't be removed.
-pub fn is_used(list: List, project: &Project, id: Id) -> bool {
-    let mut zones = project.zones.iter();
-    match list {
-        List::Constructions => zones.any(|z| z.parts.iter().any(|p| p.construction == id)),
-        List::WindowTypes => zones.any(|z| z.windows.iter().any(|w| w.window_type == id)),
-        List::Details => zones.any(|z| z.thermal_bridges.iter().any(|b| b.detail == Some(id))),
-        List::OperatingCases => zones.any(|z| z.case_ids().any(|used| used == id)),
-        List::AirHandlingUnits => zones.any(|z| z.air_handling_unit == Some(id)),
-        List::Zones => {
-            let borders = |z: &Zone| {
-                z.air_from.iter().any(|air| air.zone == id)
-                    || z.parts
-                        .iter()
-                        .any(|part| part.exposure == Exposure::Zone { id })
-            };
-            // A building has at least one zone.
-            project.zones.len() == 1 || zones.any(borders)
+/// What refers to an item, and where that is.
+pub fn users(list: List, project: &Project, id: Id) -> Vec<(SharedString, Target)> {
+    let mut users = Vec::new();
+    for zone in &project.zones {
+        let general = Page::Item(List::Zones, zone.id);
+        let mut add = |uses: bool, page: Page, thing: Option<&str>| {
+            if uses {
+                let name = thing.map_or_else(
+                    || zone.name.clone(),
+                    |thing| format!("{} – {thing}", zone.name),
+                );
+                users.push((name.into(), page.into()));
+            }
+        };
+        let part = |part| Page::ZonePart(part, zone.id);
+        match list {
+            List::Constructions => {
+                for x in &zone.parts {
+                    let uses = x.construction == id;
+                    add(uses, part(ZonePart::Surfaces), Some(&x.name));
+                }
+            }
+            List::WindowTypes => {
+                for x in &zone.windows {
+                    let uses = x.window_type == id;
+                    add(uses, part(ZonePart::Windows), Some(&x.name));
+                }
+            }
+            List::Details => {
+                for x in &zone.thermal_bridges {
+                    let uses = x.detail == Some(id);
+                    add(uses, part(ZonePart::ThermalBridges), Some(&x.name));
+                }
+            }
+            List::OperatingCases => {
+                add(zone.operating_case == id, general, None);
+                let mut times = zone.schedule.iter();
+                let uses = times.any(|rule| rule.operating_case == id);
+                let name = tr("section.schedule");
+                add(uses, part(ZonePart::Operation), Some(&name));
+            }
+            List::AirHandlingUnits => {
+                let uses = zone.air_handling_unit == Some(id);
+                add(uses, part(ZonePart::Ventilation), None);
+            }
+            List::Zones => {
+                let exposure = Exposure::Zone { id };
+                for x in &zone.parts {
+                    let uses = x.exposure == exposure;
+                    add(uses, part(ZonePart::Surfaces), Some(&x.name));
+                }
+                let uses = zone.air_from.iter().any(|air| air.zone == id);
+                let name = tr("section.air_from");
+                add(uses, part(ZonePart::Ventilation), Some(&name));
+            }
         }
     }
+    users
+}
+
+/// Whether the item can't be removed, since something refers to it or a building needs it.
+pub fn is_used(list: List, project: &Project, id: Id) -> bool {
+    let is_only_zone = list == List::Zones && project.zones.len() == 1;
+    is_only_zone || !users(list, project, id).is_empty()
 }
 
 macro_rules! copy_item {
@@ -94,12 +135,13 @@ macro_rules! add_item {
 fn add(list: List, project: &mut Project, id: Id) {
     match list {
         List::Constructions => {
-            add_item!(
-                project.constructions,
-                library::constructions(),
-                id,
-                "new.construction"
-            );
+            // One layer to go on from. A whole wall would have to be taken apart first.
+            let one_layer = library::constructions().into_iter().next();
+            let one_layer = one_layer.map(|wall| Construction {
+                layers: wall.layers.into_iter().take(1).collect(),
+                ..wall
+            });
+            add_item!(project.constructions, one_layer, id, "new.construction");
         }
         List::WindowTypes => {
             add_item!(
@@ -140,8 +182,8 @@ fn add(list: List, project: &mut Project, id: Id) {
                 exhaust_air_l_s: 0.0,
                 air_from: Vec::new(),
                 measures: Vec::new(),
-                floor_area_m2: 100.0,
-                air_volume_m3: 250.0,
+                floor_area_m2: 0.0,
+                air_volume_m3: 0.0,
                 ..zone.clone()
             });
             add_item!(project.zones, empty, id, "new.zone");
@@ -214,12 +256,14 @@ impl ListView {
         })
     }
 
+    /// Makes a new item and goes to its name.
     fn change_then_open(&self, change: impl FnOnce(&mut Project, Id), cx: &mut Context<Self>) {
         let list = self.list;
         let id = next_id(list, self.session.read(cx).project());
-        self.session
-            .update(cx, |session, cx| session.edit_layout(|p| change(p, id), cx));
-        cx.emit(Open(Page::Item(list, id)));
+        let name = Target::field(Page::Item(list, id), "name");
+        self.session.update(cx, |session, cx| {
+            session.edit_then_go(name, |p| change(p, id), cx)
+        });
     }
 }
 
@@ -230,6 +274,11 @@ impl Render for ListView {
         let project = self.session.read(cx).project().clone();
         let is_only = list.items(&project).len() == 1;
         let rows = list.items(&project).into_iter().map(|(id, name)| {
+            let name = if name.trim().is_empty() {
+                tr("problem.unnamed")
+            } else {
+                name
+            };
             let button = |action: &str, icon: IconName| {
                 let tip = tr(&format!("action.{action}"));
                 Button::new(SharedString::from(format!("{action}-{id}")))
@@ -240,26 +289,42 @@ impl Render for ListView {
                     .tooltip(tip)
             };
             let in_use = is_used(list, &project, id);
+            let users = users(list, &project, id);
+            let used_in = users.first().map(|(first, _)| match users.len() {
+                1 => first.clone(),
+                count => t!("list.used_in_more", first = first, count = count - 1)
+                    .into_owned()
+                    .into(),
+            });
             h_flex()
                 .py_1()
                 .gap_2()
                 .border_b_1()
                 .border_color(p.line)
                 .child(
-                    h_flex().flex_1().child(
+                    // A long name gives way to the buttons.
+                    h_flex().flex_1().min_w(px(0.0)).overflow_hidden().child(
                         Button::new(SharedString::from(format!("open-{id}")))
                             .ghost()
                             .small()
                             .label(name.clone())
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(Open(Page::Item(list, id)));
+                            .tooltip(name.clone())
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                let page = Page::Item(list, id);
+                                view.session
+                                    .update(cx, |session, cx| session.go_to(page, cx));
                             })),
                     ),
                 )
                 .child(
-                    div()
+                    v_flex()
                         .w(px(260.0))
-                        .child(label(summary(list, &project, id).into(), cx)),
+                        .flex_shrink_0()
+                        .child(label(summary(list, &project, id).into(), cx))
+                        .children(used_in.map(|used_in| {
+                            let used_in = t!("list.used_in", users = used_in).into_owned();
+                            div().truncate().child(label(used_in.into(), cx))
+                        })),
                 )
                 .child(button("copy", IconName::Copy).on_click(cx.listener(
                     move |view, _, _, cx| {
@@ -276,11 +341,19 @@ impl Render for ListView {
                         IconName::Close,
                     )
                     .disabled(in_use)
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.session.update(cx, |session, cx| {
-                            session.edit_layout(|p| remove(list, p, id), cx);
-                        });
-                    })),
+                    .on_click(cx.listener(
+                        move |view, event: &gpui_kit::ClickEvent, window, cx| {
+                            // The second click of two would hit the item below.
+                            if event.click_count() > 1 {
+                                return;
+                            }
+                            view.session.update(cx, |session, cx| {
+                                let page = Page::List(list);
+                                session.edit_then_go(page, |p| remove(list, p, id), cx);
+                            });
+                            tell_removed(window, cx);
+                        },
+                    )),
                 )
         });
         let rows: Vec<_> = rows.collect();
@@ -290,7 +363,7 @@ impl Render for ListView {
                     .small()
                     .outline()
                     .icon(IconName::Plus)
-                    .label(tr("action.add"))
+                    .label(tr(&format!("add.{}", list.key())))
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.change_then_open(|p, new_id| add(list, p, new_id), cx);
                     })),
@@ -315,17 +388,15 @@ mod tests {
             add(list, &mut project, id);
             if list == List::Zones {
                 // Starting with invented walls would make an unfinished zone look usable.
-                assert_eq!(
-                    validate(&project),
-                    [Finding {
-                        place: Place::Zone(id),
-                        row: None,
-                        problem: Problem::NoEnvelope
-                    }]
-                );
-                project.zones[1]
-                    .parts
-                    .push(before.zones[0].parts[0].clone());
+                let missing = ["floor_area", "air_volume"].map(|field| Finding {
+                    place: Place::Zone(id),
+                    row: None,
+                    problem: Problem::Missing(field),
+                });
+                assert_eq!(validate(&project), missing);
+                let zone = &mut project.zones[1];
+                (zone.floor_area_m2, zone.air_volume_m3) = (100.0, 250.0);
+                zone.parts.push(before.zones[0].parts[0].clone());
             }
             assert_eq!(validate(&project), [], "{list:?}");
             copy(list, &mut project, id, id + 1);

@@ -2,20 +2,21 @@
 
 use dygn_core::compliance::{Compliance, Requirement};
 use dygn_core::costs::Costs;
+use dygn_core::model::EnergyCarrier;
 use dygn_core::results::{Balance, Results};
+use dygn_core::simulate::ZoneHour;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FontWeight, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div, px,
+    AnyElement, App, AppContext as _, Context, Entity, FontWeight, IntoElement, ParentElement as _,
+    Render, SharedString, Styled as _, Subscription, Window, div, px,
 };
 use rust_i18n::t;
 
 use crate::fields::label;
 use crate::format::{comparison, number};
-use crate::lists::Open;
-use crate::nav::Page;
+use crate::nav::Target;
 use crate::results::{gauge, verdict};
 use crate::session::{Calculation, Session, Status};
 use crate::text::{self, tr};
@@ -26,12 +27,12 @@ pub struct Figures {
     _changes: Subscription,
 }
 
-impl EventEmitter<Open> for Figures {}
-
 /// Indoors above this counts as too warm.
 pub const TOO_WARM_C: f64 = 26.0;
 /// More than these are only counted. The panel scrolls to them.
 const MOST_FINDINGS: usize = 40;
+/// Figures from before the input got its errors must not pass for the current ones.
+const OLDER_OPACITY: f32 = 0.45;
 
 fn requirement(
     key: &str,
@@ -84,7 +85,7 @@ fn requirements(rules: &Compliance, cx: &App) -> impl IntoElement {
                 div()
                     .text_size(px(13.0))
                     .text_color(palette(cx).bad)
-                    .child(text::cooling_estimate(missing)),
+                    .child(text::cooling_help(missing)),
             )
             .into_any_element(),
     };
@@ -116,7 +117,7 @@ fn requirements(rules: &Compliance, cx: &App) -> impl IntoElement {
 fn pointer(
     id: String,
     place: SharedString,
-    page: Page,
+    target: Target,
     why: SharedString,
     cx: &Context<Figures>,
 ) -> impl IntoElement {
@@ -128,7 +129,11 @@ fn pointer(
                     .link()
                     .small()
                     .label(place)
-                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(Open(page)))),
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        let target = target.clone();
+                        view.session
+                            .update(cx, |session, cx| session.go_to(target, cx));
+                    })),
             ),
         )
         .child(div().text_size(px(13.0)).child(why))
@@ -143,26 +148,59 @@ fn figure(name: SharedString, value: String) -> impl IntoElement {
         .child(div().font_weight(FontWeight::SEMIBOLD).child(value))
 }
 
-fn figures(calculation: &Calculation, cx: &Context<Figures>) -> AnyElement {
+/// The highest power of all zones together in any hour.
+pub fn peak_kw(results: &Results, power: fn(&ZoneHour) -> f64) -> f64 {
+    let zones = &results.simulation.zones;
+    let hours = 0..zones.first().map_or(0, Vec::len);
+    let sums = hours.map(|hour| zones.iter().map(|zone| power(&zone[hour])).sum::<f64>());
+    sums.fold(0.0, f64::max) / 1000.0
+}
+
+/// The key figures of the building besides those with a limit: what, and its value. The panel and
+/// the report show the same.
+pub fn key_figures(results: &Results) -> Vec<(&'static str, String)> {
+    let year = &results.year;
+    let per_area = |energy: f64| format!("{} kWh/m²", number(energy / results.floor_area_m2, 1));
+    let peak = |power| format!("{} kW", number(peak_kw(results, power), 1));
+    let hours = |hours: usize| format!("{} h", number(hours as f64, 0));
+    let zones = results.simulation.zones.iter();
+    let warmest_zone = zones.map(|zone| hours_too_warm(zone)).max();
+    let mut figures = vec![
+        ("figure.bought", per_area(results.bought.total())),
+        ("figure.space_heating", per_area(year.space_heating)),
+        ("figure.hot_water", per_area(year.hot_water)),
+        ("figure.cooling", per_area(year.cooling)),
+        ("figure.peak_heating", peak(ZoneHour::heat_need_w)),
+    ];
+    if year.cooling > 0.0 {
+        figures.push(("figure.peak_cooling", peak(ZoneHour::cooling_need_w)));
+    }
+    if let Some(factor) = heat_pump_factor(year) {
+        figures.push(("figure.heat_pump_factor", number(factor, 1)));
+    }
+    if let Some(coldest_c) = results.coldest_brine_c() {
+        let coldest = format!("{} °C", number(coldest_c, 1));
+        figures.push(("figure.coldest_brine", coldest));
+    }
+    figures.push(("figure.too_warm", hours(warmest_zone.unwrap_or(0))));
+    if let Some(costs) = &results.costs {
+        figures.push(("figure.cost", total_cost(costs)));
+    }
+    figures
+}
+
+/// Hours when somebody would find it too warm.
+pub fn hours_too_warm(hours: &[ZoneHour]) -> usize {
+    let is_too_warm = |hour: &&ZoneHour| hour.operative_c > TOO_WARM_C;
+    hours.iter().filter(is_too_warm).count()
+}
+
+fn figures(
+    calculation: &Calculation,
+    changes: Vec<(&'static str, String)>,
+    cx: &Context<Figures>,
+) -> AnyElement {
     let results = &calculation.results;
-    let area_m2 = results.floor_area_m2;
-    let peak_w = |power: fn(&dygn_core::simulate::ZoneHour) -> f64| {
-        let zones = &results.simulation.zones;
-        (0..zones.first().map_or(0, Vec::len))
-            .map(|hour| zones.iter().map(|zone| power(&zone[hour])).sum::<f64>())
-            .fold(0.0, f64::max)
-    };
-    let warmest_zone_h = results
-        .simulation
-        .zones
-        .iter()
-        .map(|zone| {
-            zone.iter()
-                .filter(|hour| hour.operative_c > TOO_WARM_C)
-                .count()
-        })
-        .max()
-        .unwrap_or(0);
     let unmet = &results.simulation.unmet_hours;
     let misses = [
         (
@@ -181,7 +219,6 @@ fn figures(calculation: &Calculation, cx: &Context<Figures>) -> AnyElement {
             .text_color(palette(cx).bad)
             .child(figure(tr(key), format!("{} h", number(hours as f64, 0))))
     });
-    let per_area = |energy: f64| format!("{} kWh/m²", number(energy / area_m2, 1));
     let rules = match &calculation.rules {
         Ok(rules) => requirements(rules, cx).into_any_element(),
         Err(error) => div()
@@ -194,57 +231,37 @@ fn figures(calculation: &Calculation, cx: &Context<Figures>) -> AnyElement {
     let doubts = calculation.doubts.iter().enumerate().map(|(i, doubt)| {
         let (at, why) = text::doubt(project, doubt);
         let place = text::place(project, at);
-        pointer(format!("doubt-{i}"), place, Page::of(at), why, cx)
+        pointer(
+            format!("doubt-{i}"),
+            place,
+            Target::of_doubt(doubt, at),
+            why,
+            cx,
+        )
     });
     let doubts: Vec<_> = doubts.collect();
     let has_doubts = !doubts.is_empty();
     v_flex()
         .gap_6()
         .child(rules)
+        .children((!changes.is_empty()).then(|| {
+            v_flex()
+                .gap_2()
+                .child(label(tr("figure.change"), cx))
+                .children(changes.into_iter().map(|(key, by)| figure(tr(key), by)))
+        }))
         .child(
             v_flex()
                 .gap_2()
                 .pt_4()
                 .border_t_1()
                 .border_color(palette(cx).line)
-                .child(figure(
-                    tr("figure.bought"),
-                    per_area(results.bought.total()),
-                ))
-                .child(figure(
-                    tr("figure.space_heating"),
-                    per_area(results.year.space_heating),
-                ))
-                .child(figure(
-                    tr("figure.hot_water"),
-                    per_area(results.year.hot_water),
-                ))
-                .child(figure(tr("figure.cooling"), per_area(results.year.cooling)))
-                .child(figure(
-                    tr("figure.peak_heating"),
-                    format!("{} kW", number(peak_w(|h| h.heat_need_w()) / 1000.0, 1)),
-                ))
                 .children(
-                    heat_pump_factor(&results.year)
-                        .map(|factor| figure(tr("figure.heat_pump_factor"), number(factor, 1))),
+                    key_figures(results)
+                        .into_iter()
+                        .map(|(key, value)| figure(tr(key), value)),
                 )
-                .children(results.coldest_brine_c().map(|coldest_c| {
-                    figure(
-                        tr("figure.coldest_brine"),
-                        format!("{} °C", number(coldest_c, 1)),
-                    )
-                }))
-                .child(figure(
-                    tr("figure.too_warm"),
-                    format!("{} h", number(warmest_zone_h as f64, 0)),
-                ))
-                .children(misses)
-                .children(
-                    results
-                        .costs
-                        .as_ref()
-                        .map(|costs| figure(tr("figure.cost"), total_cost(costs))),
-                ),
+                .children(misses),
         )
         .children(has_doubts.then(|| {
             v_flex()
@@ -296,7 +313,12 @@ pub fn cost_rows(costs: &Costs) -> Vec<(SharedString, Vec<String>)> {
                 },
             );
             let values = std::iter::once(energy).chain(charges).collect();
-            (text::carrier(cost.carrier), values)
+            // The other tables leave out what the people in the building use.
+            let name = match cost.carrier {
+                EnergyCarrier::Electricity => tr("table.all_electricity"),
+                carrier => text::carrier(carrier),
+            };
+            (name, values)
         })
         .collect();
     if costs.sold_kr > 0.0 {
@@ -326,7 +348,7 @@ const DISSATISFIED: [(&str, f64); 2] = [
 
 /// How the people in a zone experience it, and how much the sun heats it: what, and its value.
 pub fn experience(results: &Results, zone: usize) -> Vec<(&'static str, String)> {
-    let unknown = || "–".to_owned();
+    let unknown = || tr("report.not_judged").to_string();
     let mut figures: Vec<_> = DISSATISFIED
         .into_iter()
         .map(|(key, share)| {
@@ -360,51 +382,101 @@ impl Figures {
     }
 }
 
+/// The E-tal and the bought energy of a calculation per m², where the E-tal is known.
+fn compared(calculation: &Calculation) -> [(&'static str, Option<f64>); 2] {
+    let rules = calculation.rules.as_ref().ok();
+    let energy = rules.and_then(|rules| rules.energy_performance.as_ref().ok());
+    let results = &calculation.results;
+    [
+        ("figure.change_energy", energy.map(|energy| energy.value)),
+        (
+            "figure.change_bought",
+            Some(results.bought.total() / results.floor_area_m2),
+        ),
+    ]
+}
+
+/// How the figures have changed since the project was opened or saved. Empty when they haven't.
+fn changes(before: &Calculation, now: &Calculation) -> Vec<(&'static str, String)> {
+    let pairs = compared(before).into_iter().zip(compared(now));
+    pairs
+        .filter_map(|((key, before), (_, now))| {
+            let change = number(now? - before?, 1);
+            let is_seen = change.chars().any(|c| matches!(c, '1'..='9'));
+            let sign = if now? > before? { "+" } else { "" };
+            is_seen.then(|| (key, format!("{sign}{change} kWh/m²")))
+        })
+        .collect()
+}
+
+/// What the user has to put right, each with a way there.
+fn faults(session: &Session, cx: &Context<Figures>) -> AnyElement {
+    let project = session.project();
+    let unreadable = session.unreadable().iter().map(|(at, text)| {
+        let why = t!("problem.unreadable_text", text = text).into_owned();
+        (at.page.title(project), at.clone(), why.into())
+    });
+    let findings = match &session.status {
+        Status::Invalid(findings) => findings.as_slice(),
+        _ => &[],
+    };
+    let findings = findings.iter().map(|finding| {
+        (
+            text::place(project, finding.place),
+            Target::of(finding),
+            text::finding(finding),
+        )
+    });
+    let all: Vec<_> = unreadable.chain(findings).collect();
+    let more = all.len().saturating_sub(MOST_FINDINGS);
+    let shown = all.into_iter().take(MOST_FINDINGS).enumerate();
+    let shown = shown
+        .map(|(i, (place, target, why))| pointer(format!("finding-{i}"), place, target, why, cx));
+    v_flex()
+        .gap_4()
+        .child(
+            div()
+                .text_color(palette(cx).bad)
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(tr("status.invalid")),
+        )
+        .children(shown)
+        .children(
+            (more > 0).then(|| label(t!("problem.more", count = more).into_owned().into(), cx)),
+        )
+        .into_any_element()
+}
+
 impl Render for Figures {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         let session = self.session.read(cx);
         let project = session.project();
-        let content =
-            match (&session.status, &session.calculation) {
-                (Status::Invalid(findings), _) => {
-                    let shown = findings.iter().take(MOST_FINDINGS).enumerate();
-                    let shown = shown.map(|(i, finding)| {
-                        let place = text::place(project, finding.place);
-                        let page = Page::of(finding.place);
-                        pointer(
-                            format!("finding-{i}"),
-                            place,
-                            page,
-                            text::finding(finding),
-                            cx,
-                        )
-                    });
-                    let shown: Vec<_> = shown.collect();
-                    let more = findings.len().saturating_sub(MOST_FINDINGS);
-                    v_flex()
-                        .gap_4()
-                        .child(
-                            div()
-                                .text_color(p.bad)
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(tr("status.invalid")),
-                        )
-                        .children(shown)
-                        .children((more > 0).then(|| {
-                            label(t!("problem.more", count = more).into_owned().into(), cx)
-                        }))
-                        .into_any_element()
-                }
-                (Status::Failed(message), _) => div()
-                    .text_color(p.bad)
-                    .child(message.clone())
-                    .into_any_element(),
-                (_, Some(calculation)) if calculation.project.level == project.level => {
-                    figures(calculation, cx)
-                }
-                _ => label(tr("status.calculating"), cx).into_any_element(),
-            };
+        let has_faults = session.first_fault().is_some();
+        let calculation = session.calculation.as_ref();
+        let calculation = calculation.filter(|c| c.project.level == project.level);
+        let is_older = matches!(session.status, Status::Invalid(_) | Status::Failed(_));
+        let content = match (&session.status, calculation) {
+            (Status::Failed(message), _) => div()
+                .text_color(p.bad)
+                .child(message.clone())
+                .into_any_element(),
+            (_, Some(calculation)) => {
+                let before = session.baseline.as_ref().filter(|_| !is_older);
+                let changes = before.map(|before| changes(before, calculation));
+                v_flex()
+                    .gap_4()
+                    .children(is_older.then(|| label(tr("status.older_result"), cx)))
+                    .child(
+                        div()
+                            .opacity(if is_older { OLDER_OPACITY } else { 1.0 })
+                            .child(figures(calculation, changes.unwrap_or_default(), cx)),
+                    )
+                    .into_any_element()
+            }
+            (Status::Invalid(_), None) => div().into_any_element(),
+            _ => label(tr("status.calculating"), cx).into_any_element(),
+        };
         let content = v_flex()
             .p_4()
             .gap_4()
@@ -415,6 +487,7 @@ impl Render for Figures {
                     .child(tr("figure.title")),
             )
             .children(project.level.map(|level| label(text::level(level), cx)))
+            .children(has_faults.then(|| faults(session, cx)))
             .child(content);
         div()
             .size_full()

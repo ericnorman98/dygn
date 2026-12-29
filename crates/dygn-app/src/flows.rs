@@ -16,8 +16,17 @@ impl Flow {
         tr(&format!("flow.{}", self.key))
     }
 
-    pub fn hsla(&self) -> Hsla {
-        rgb(self.color).into()
+    /// The colour on screen. On a dark page the darkest ones would vanish.
+    pub fn hsla(&self, is_dark: bool) -> Hsla {
+        let color: Hsla = rgb(self.color).into();
+        if is_dark {
+            Hsla {
+                l: 0.45 + color.l * 0.5,
+                ..color
+            }
+        } else {
+            color
+        }
     }
 }
 
@@ -239,6 +248,14 @@ pub const ELECTRICITY: &[Flow] = &[
     },
 ];
 
+/// The electricity that is bought, also for the people in the building.
+pub fn bought_electricity(balance: &Balance) -> f64 {
+    let uses = ELECTRICITY.iter();
+    let uses = uses.filter(|flow| !flow.key.starts_with("solar_cells"));
+    let used: f64 = uses.map(|flow| (flow.value)(balance)).sum();
+    used - balance.solar_cells_used - balance.solar_cells_activity
+}
+
 pub fn total(flows: &[Flow], balance: &Balance) -> f64 {
     flows.iter().map(|flow| (flow.value)(balance)).sum()
 }
@@ -250,6 +267,16 @@ mod tests {
     use dygn_core::results::calculate;
 
     use super::*;
+
+    #[test]
+    fn every_flow_can_be_seen_on_a_dark_page() {
+        use crate::theme::tests::{contrast, dark};
+
+        for flow in SUPPLIED.iter().chain(EMITTED) {
+            let contrast = contrast(flow.hsla(true), dark().surface);
+            assert!(contrast >= 3.0, "{}: {contrast}", flow.key);
+        }
+    }
 
     /// A flow that is added to the engine but forgotten here would show as a difference.
     #[test]
@@ -324,6 +351,11 @@ mod tests {
             warmest_source_c: 18.0,
             cop: 10.0,
         });
+        project.plant.battery = Some(dygn_core::model::Battery {
+            capacity_wh: 5000.0,
+            max_power_w: 2500.0,
+            efficiency: 0.9,
+        });
         let climate = Climate::from_library("goteborg").unwrap();
         for district in [false, true] {
             if district {
@@ -341,6 +373,8 @@ mod tests {
                 .sum();
             let purchased = results.bought.carrier(EnergyCarrier::Electricity);
             assert!((gross - b.solar_cells_used - purchased).abs() < 1e-6);
+            let bought = purchased + results.bought.activity_electricity;
+            assert!((bought_electricity(b) - bought).abs() < 1e-6);
         }
     }
 }

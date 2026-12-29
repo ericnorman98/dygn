@@ -4,15 +4,16 @@ use std::sync::Arc;
 
 use dygn_core::HOURS_PER_YEAR;
 use dygn_core::compliance::{
-    AIRING_ABOVE_C, Compliance, Level, MOISTURE_G_H_M2, Requirement, TypicalUse, typical_use_in,
-    weighting_factor,
+    AIRING_ABOVE_C, Compliance, Envelope, Level, Loss, LossKind, MOISTURE_G_H_M2, Requirement,
+    TypicalUse, typical_use_in, weighting_factor,
 };
 use dygn_core::model::{Project, Zone};
 use dygn_core::results::{Balance, MONTH_DAYS, Results};
+use dygn_core::simulate::ZoneHour;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::chart::PieChart;
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FontWeight, IntoElement, ParentElement as _,
@@ -20,10 +21,10 @@ use gpui_kit::{
 };
 use rust_i18n::t;
 
-use crate::charts::{Curve, Mark, curves, legend_entry, months};
+use crate::charts::{Curve, Frame, Mark, curves, legend_entry, months};
 use crate::fields::label;
-use crate::figures::{COST_COLUMNS, cost_rows, experience};
-use crate::flows::{ELECTRICITY, EMITTED, Flow, SUPPLIED, total};
+use crate::figures::{COST_COLUMNS, cost_rows, experience, hours_too_warm};
+use crate::flows::{ELECTRICITY, EMITTED, Flow, SUPPLIED, bought_electricity, total};
 use crate::form::heading;
 use crate::format::{EnergyUnit, comparison, number};
 use crate::nav::Page;
@@ -57,6 +58,7 @@ pub const SMALLEST_SHOWN_KWH: f64 = 0.5;
 
 fn pie(id: &'static str, flows: &'static [Flow], year: &Balance, cx: &App) -> impl IntoElement {
     let p = palette(cx);
+    let is_dark = cx.theme().is_dark();
     let sum = total(flows, year);
     let shown: Vec<(&'static Flow, f64)> = flows
         .iter()
@@ -67,7 +69,7 @@ fn pie(id: &'static str, flows: &'static [Flow], year: &Balance, cx: &App) -> im
         .id(id)
         .accessibility_label(tr(&format!("chart.{id}")))
         .value(|(_, value)| *value as f32)
-        .color(|(flow, _)| flow.hsla())
+        .color(move |(flow, _)| flow.hsla(is_dark))
         .tooltip_name(|(flow, _)| flow.name())
         .tooltip_value(|_, value, _| format!("{} kWh", number(f64::from(value), 0)).into())
         .outer_radius(70.0)
@@ -77,7 +79,7 @@ fn pie(id: &'static str, flows: &'static [Flow], year: &Balance, cx: &App) -> im
         .flex_1()
         .min_w(px(370.0))
         .gap_3()
-        .child(heading(tr(&format!("chart.{id}")), None, cx))
+        .child(heading(tr(&format!("chart.{id}")), None))
         .child(
             h_flex()
                 .gap_4()
@@ -94,7 +96,7 @@ fn pie(id: &'static str, flows: &'static [Flow], year: &Balance, cx: &App) -> im
                                 number(value, 0),
                                 number(100.0 * value / sum, 0)
                             );
-                            legend_entry(flow.hsla(), flow.name(), Some(text), cx)
+                            legend_entry(flow.hsla(is_dark), flow.name(), Some(text), cx)
                         }))
                         .child(
                             h_flex()
@@ -112,36 +114,192 @@ fn pie(id: &'static str, flows: &'static [Flow], year: &Balance, cx: &App) -> im
         )
 }
 
+/// The energy that is bought: for what, how much in kWh, and whether it is the sum of the rows
+/// above it. What the people use comes after the sum, since it isn't the building's.
+pub fn bought_rows(results: &Results) -> Vec<(SharedString, f64, bool)> {
+    let bought = &results.bought;
+    let carriers = bought.building.iter();
+    let mut rows: Vec<_> = carriers
+        .map(|(carrier, energy)| (text::carrier(*carrier), *energy, false))
+        .collect();
+    let of_building = bought.building.iter().map(|(_, energy)| energy).sum();
+    rows.push((tr("table.bought_by_building"), of_building, true));
+    let activity = tr("flow.activity_electricity");
+    rows.push((activity, bought.activity_electricity, false));
+    rows
+}
+
+pub const ZONE_COLUMNS: [&str; 7] = [
+    "table.zone",
+    "rule.floor_area",
+    "table.zone_heating",
+    "table.zone_cooling",
+    "table.zone_peak_heating",
+    "table.zone_peak_cooling",
+    "table.zone_too_warm",
+];
+
+/// What each zone needs, for the columns after its name.
+pub fn zone_cells(zone: &Zone, hours: &[ZoneHour]) -> Vec<String> {
+    let per_area = |need: fn(&ZoneHour) -> f64| {
+        let energy_kwh = hours.iter().map(need).sum::<f64>() / 1000.0;
+        number(energy_kwh / zone.floor_area_m2, 1)
+    };
+    let peak =
+        |need: fn(&ZoneHour) -> f64| number(hours.iter().map(need).fold(0.0, f64::max) / 1000.0, 1);
+    vec![
+        format!("{} m²", number(zone.floor_area_m2, 1)),
+        per_area(ZoneHour::heat_need_w),
+        per_area(ZoneHour::cooling_need_w),
+        peak(ZoneHour::heat_need_w),
+        peak(ZoneHour::cooling_need_w),
+        format!("{} h", number(hours_too_warm(hours) as f64, 0)),
+    ]
+}
+
+fn zone_table(calculation: &Calculation, cx: &App) -> impl IntoElement {
+    let zones = calculation.project.zones.iter();
+    let zones = zones.zip(&calculation.results.simulation.zones);
+    v_flex()
+        .gap_1()
+        .child(heading(tr("nav.zones"), Some(tr("chart.zones_hint"))))
+        .child(table_header(&ZONE_COLUMNS.map(tr), cx))
+        .children(zones.map(|(zone, hours)| {
+            table_row(zone.name.clone().into(), zone_cells(zone, hours), false, cx)
+        }))
+}
+
+/// What one kind of part lets through.
+pub struct LossTable {
+    pub title: &'static str,
+    pub columns: [&'static str; 5],
+    /// The largest loss is first, and the sum of them all last.
+    pub rows: Vec<Vec<String>>,
+}
+
+/// What the envelope lets through, for each kind of part that the building has.
+pub fn loss_tables(project: &Project) -> Vec<LossTable> {
+    let losses = Envelope::losses(project, &project.zones);
+    let whole = losses.iter().map(Loss::w_k).sum::<f64>();
+    let share = |w_k: f64| format!("{} %", number(100.0 * w_k / whole, 0));
+    let zone_name = |id| {
+        let mut zones = project.zones.iter();
+        zones
+            .find(|zone| zone.id == id)
+            .map(|zone| zone.name.as_str())
+    };
+    let kinds = [
+        (
+            LossKind::Part,
+            "section.parts",
+            ["table.u_value", "table.area"],
+        ),
+        (
+            LossKind::Window,
+            "section.windows",
+            ["table.u_value", "table.area"],
+        ),
+        (
+            LossKind::ThermalBridge,
+            "section.thermal_bridges",
+            ["table.bridge_value", "table.bridge_size"],
+        ),
+    ];
+    let tables = kinds
+        .into_iter()
+        .filter_map(|(kind, title, [value, size])| {
+            let mut losses: Vec<&Loss> = losses.iter().filter(|loss| loss.kind == kind).collect();
+            losses.sort_by(|a, b| b.w_k().total_cmp(&a.w_k()));
+            let sum = losses.iter().map(|loss| loss.w_k()).sum::<f64>();
+            let rows = losses.iter().map(|loss| {
+                let name = match zone_name(loss.zone) {
+                    Some(zone) if project.zones.len() > 1 => format!("{zone} – {}", loss.name),
+                    _ => loss.name.clone(),
+                };
+                vec![
+                    name,
+                    number(loss.transmittance, 3),
+                    number(loss.size, 1),
+                    number(loss.w_k(), 1),
+                    share(loss.w_k()),
+                ]
+            });
+            let total = vec![
+                tr("chart.total").to_string(),
+                String::new(),
+                String::new(),
+                number(sum, 1),
+                share(sum),
+            ];
+            let rows: Vec<_> = rows.chain([total]).collect();
+            (!losses.is_empty()).then_some(LossTable {
+                title,
+                columns: ["field.name", value, size, "field.loss", "table.share"],
+                rows,
+            })
+        });
+    tables.collect()
+}
+
+fn losses_page(calculation: &Calculation, cx: &App) -> AnyElement {
+    let project = &calculation.project;
+    let envelope = Envelope::of(project, &project.zones);
+    let tables = loss_tables(project).into_iter().map(|table| {
+        let last = table.rows.len() - 1;
+        let rows = table.rows.into_iter().enumerate().map(|(i, mut cells)| {
+            let name = cells.remove(0).into();
+            table_row(name, cells, i == last, cx)
+        });
+        v_flex()
+            .gap_1()
+            .child(heading(tr(table.title), None))
+            .child(table_header(&table.columns.map(tr), cx))
+            .children(rows)
+            .into_any_element()
+    });
+    let whole = [
+        (
+            "report.envelope_loss",
+            format!("{} W/K", number(envelope.loss_w_k, 1)),
+        ),
+        (
+            "report.envelope_area",
+            format!("{} m²", number(envelope.area_m2, 1)),
+        ),
+        (
+            "rule.mean_u",
+            format!("{} W/m²K", number(envelope.mean_u_w_m2k(), 3)),
+        ),
+    ];
+    let whole = whole.map(|(key, value)| {
+        h_flex()
+            .py(px(3.0))
+            .text_size(px(13.0))
+            .child(div().w(px(360.0)).child(tr(key)))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(value))
+    });
+    v_flex()
+        .gap_8()
+        .child(label(tr("chart.losses_hint"), cx))
+        .child(v_flex().children(whole))
+        .children(tables)
+        .into_any_element()
+}
+
 fn balance_page(calculation: &Calculation, cx: &App) -> AnyElement {
     let results = &calculation.results;
     let columns = v_flex()
         .gap_3()
-        .child(heading(
-            tr("chart.months"),
-            Some(tr("chart.months_hint")),
-            cx,
-        ))
+        .child(heading(tr("chart.months"), Some(tr("chart.months_hint"))))
         .child(months(&results.months, 280.0, cx));
-    let bought = results
-        .bought
-        .building
-        .iter()
-        .map(|(carrier, energy)| (text::carrier(*carrier), *energy))
-        .chain([(
-            tr("flow.activity_electricity"),
-            results.bought.activity_electricity,
-        )]);
+    let bought = bought_rows(results).into_iter();
     let costs = results.costs.as_ref().map(|costs| {
         let rows = cost_rows(costs);
         let last = rows.len() - 1;
         let rows = rows.into_iter().enumerate();
         v_flex()
-            .gap_3()
-            .child(heading(
-                tr("section.costs"),
-                Some(tr("chart.costs_hint")),
-                cx,
-            ))
+            .gap_1()
+            .child(heading(tr("section.costs"), Some(tr("chart.costs_hint"))))
             .child(table_header(&COST_COLUMNS.map(tr), cx))
             .children(rows.map(|(i, (name, values))| table_row(name, values, i == last, cx)))
     });
@@ -158,12 +316,8 @@ fn balance_page(calculation: &Calculation, cx: &App) -> AnyElement {
         )
         .child(
             v_flex()
-                .gap_3()
-                .child(heading(
-                    tr("chart.bought"),
-                    Some(tr("chart.bought_hint")),
-                    cx,
-                ))
+                .gap_1()
+                .child(heading(tr("chart.bought"), Some(tr("chart.bought_hint"))))
                 .child(table_header(
                     &[
                         tr("table.carrier"),
@@ -172,19 +326,20 @@ fn balance_page(calculation: &Calculation, cx: &App) -> AnyElement {
                     ],
                     cx,
                 ))
-                .children(bought.map(|(name, energy)| {
+                .children(bought.map(|(name, energy, is_total)| {
                     table_row(
                         name,
                         [
                             format!("{} kWh", number(energy, 0)),
                             format!("{} kWh/m²", number(energy / results.floor_area_m2, 1)),
                         ],
-                        false,
+                        is_total,
                         cx,
                     )
                 })),
         )
         .children(costs)
+        .children((calculation.project.zones.len() > 1).then(|| zone_table(calculation, cx)))
         .into_any_element()
 }
 
@@ -252,44 +407,53 @@ pub fn flows_hint(unit: EnergyUnit) -> SharedString {
 fn flows_page(calculation: &Calculation, cx: &App) -> AnyElement {
     let results = &calculation.results;
     let unit = flow_unit(results);
-    let periods = || results.months.iter().chain([&results.year]);
-    let names: Vec<SharedString> = std::iter::once(tr("table.flow"))
+    // The year comes first: it is what most look for, and a narrow window hides the last columns.
+    let periods = || std::iter::once(&results.year).chain(&results.months);
+    let names: Vec<SharedString> = [tr("table.flow"), tr("table.year")]
+        .into_iter()
         .chain((1..=12).map(|month| tr(&format!("month.short_{month}"))))
-        .chain([tr("table.year")])
         .collect();
-    let section = |title: &str, flows: &'static [Flow], has_total: bool| {
-        v_flex()
-            .child(heading(tr(title), None, cx))
-            .child(div().h_2())
-            .child(table_header(&names, cx))
-            .children(
-                flows
-                    .iter()
-                    .filter(|flow| periods().any(|b| (flow.value)(b) > 0.0))
-                    .map(|flow| {
-                        table_row(
-                            flow.name(),
-                            periods().map(|b| unit.show((flow.value)(b))),
-                            false,
-                            cx,
-                        )
-                    }),
-            )
-            .when(has_total, |table| {
-                table.child(table_row(
-                    tr("chart.total"),
-                    periods().map(|b| unit.show(total(flows, b))),
+    let section =
+        |title: &str, flows: &'static [Flow], last: &str, sum: &dyn Fn(&Balance) -> f64| {
+            v_flex()
+                .child(heading(tr(title), None))
+                .child(div().h_2())
+                .child(table_header(&names, cx))
+                .children(
+                    flows
+                        .iter()
+                        .filter(|flow| periods().any(|b| (flow.value)(b) > 0.0))
+                        .map(|flow| {
+                            table_row(
+                                flow.name(),
+                                periods().map(|b| unit.show((flow.value)(b))),
+                                false,
+                                cx,
+                            )
+                        }),
+                )
+                .child(table_row(
+                    tr(last),
+                    periods().map(|b| unit.show(sum(b))),
                     true,
                     cx,
                 ))
-            })
-    };
+        };
     v_flex()
         .gap_8()
         .child(label(flows_hint(unit), cx))
-        .child(section("table.supplied", SUPPLIED, true))
-        .child(section("table.emitted", EMITTED, true))
-        .child(section("table.electricity", ELECTRICITY, false))
+        .child(section("table.supplied", SUPPLIED, "chart.total", &|b| {
+            total(SUPPLIED, b)
+        }))
+        .child(section("table.emitted", EMITTED, "chart.total", &|b| {
+            total(EMITTED, b)
+        }))
+        .child(section(
+            "table.electricity",
+            ELECTRICITY,
+            "table.bought_electricity",
+            &bought_electricity,
+        ))
         .into_any_element()
 }
 
@@ -346,6 +510,21 @@ fn time_marks(period: usize) -> Vec<Mark> {
         .collect()
 }
 
+/// The day of the year, or the hour of a month, that a value in a curve belongs to.
+fn step_name(period: usize, step: usize) -> String {
+    if period > 0 {
+        return format!("{}/{period} kl. {}", step / 24 + 1, step % 24);
+    }
+    let mut day = step;
+    for (month, days) in MONTH_DAYS.into_iter().enumerate() {
+        if day < days {
+            return format!("{}/{}", day + 1, month + 1);
+        }
+        day -= days;
+    }
+    String::new()
+}
+
 /// Why there is no comparison with the chosen level yet. With mistakes in the input nothing is
 /// running, so there is nothing to wait for.
 fn not_compared(status: &Status) -> SharedString {
@@ -372,6 +551,10 @@ impl ResultView {
             )
         };
         let below = || time_marks(self.period);
+        let period = self.period;
+        let time = move |step: usize| step_name(period, step);
+        let sorted =
+            |step: usize| format!("{} h", number((step * 24).min(HOURS_PER_YEAR) as f64, 0));
         let values = |value: &dyn Fn(usize) -> f64| -> Vec<f64> {
             means(&range.clone().map(value).collect::<Vec<_>>(), step)
         };
@@ -446,61 +629,132 @@ impl ResultView {
                 })
                 .into()
         };
-        let part = |title: &str, hint: &str, chart: AnyElement| {
+        let steps = if self.period == 0 {
+            "chart.daily_means"
+        } else {
+            "chart.hourly_values"
+        };
+        let part = |title: &str, hint: SharedString, chart: AnyElement| {
             v_flex()
                 .gap_3()
-                .child(heading(tr(title), Some(tr(hint)), cx))
+                .child(heading(tr(title), Some(hint)))
                 .child(chart)
         };
         let content = v_flex()
             .gap_8()
             .child(part(
                 "chart.temperatures",
-                if self.period == 0 {
-                    "chart.daily_means"
-                } else {
-                    "chart.hourly_values"
-                },
-                curves(temperatures, below(), 220.0, cx).into_any_element(),
+                tr(steps),
+                curves(
+                    temperatures,
+                    Frame {
+                        id: "curves-temperatures",
+                        unit: "°C",
+                        height: 220.0,
+                        below: below(),
+                        step: &time,
+                    },
+                    cx,
+                )
+                .into_any_element(),
             ))
             .child(part(
                 "chart.powers",
-                "chart.powers_hint",
-                curves(powers, below(), 200.0, cx).into_any_element(),
+                format!("{} {}", tr(steps), tr("chart.powers_hint")).into(),
+                curves(
+                    powers,
+                    Frame {
+                        id: "curves-powers",
+                        unit: "kW",
+                        height: 200.0,
+                        below: below(),
+                        step: &time,
+                    },
+                    cx,
+                )
+                .into_any_element(),
             ))
             .children(humidity.map(|humidity| {
                 part(
                     "chart.humidity",
-                    "chart.humidity_hint",
-                    curves(humidity, below(), 160.0, cx).into_any_element(),
+                    tr("chart.humidity_hint"),
+                    curves(
+                        humidity,
+                        Frame {
+                            id: "curves-humidity",
+                            unit: "%",
+                            height: 160.0,
+                            below: below(),
+                            step: &time,
+                        },
+                        cx,
+                    )
+                    .into_any_element(),
                 )
             }))
             .children(dissatisfied.map(|dissatisfied| {
                 part(
                     "chart.dissatisfied",
-                    "chart.dissatisfied_hint",
-                    curves(dissatisfied, below(), 160.0, cx).into_any_element(),
+                    tr("chart.dissatisfied_hint"),
+                    curves(
+                        dissatisfied,
+                        Frame {
+                            id: "curves-dissatisfied",
+                            unit: "%",
+                            height: 160.0,
+                            below: below(),
+                            step: &time,
+                        },
+                        cx,
+                    )
+                    .into_any_element(),
                 )
             }))
             .child(part(
                 "chart.experience",
-                "chart.experience_hint",
+                tr("chart.experience_hint"),
                 experience,
             ))
             .child(
                 h_flex()
                     .flex_wrap()
                     .gap_8()
-                    .child(div().flex_1().min_w(px(350.0)).child(part(
-                        "chart.power_duration",
-                        "chart.duration_hint",
-                        curves(power_durations, share(), 180.0, cx).into_any_element(),
-                    )))
-                    .child(div().flex_1().min_w(px(350.0)).child(part(
-                        "chart.warmth_duration",
-                        "chart.duration_hint",
-                        curves(warmth, share(), 180.0, cx).into_any_element(),
-                    ))),
+                    .child(
+                        div().flex_1().min_w(px(350.0)).child(part(
+                            "chart.power_duration",
+                            tr("chart.duration_hint"),
+                            curves(
+                                power_durations,
+                                Frame {
+                                    id: "curves-power-duration",
+                                    unit: "kW",
+                                    height: 180.0,
+                                    below: share(),
+                                    step: &sorted,
+                                },
+                                cx,
+                            )
+                            .into_any_element(),
+                        )),
+                    )
+                    .child(
+                        div().flex_1().min_w(px(350.0)).child(part(
+                            "chart.warmth_duration",
+                            tr("chart.duration_hint"),
+                            curves(
+                                warmth,
+                                Frame {
+                                    id: "curves-warmth-duration",
+                                    unit: "°C",
+                                    height: 180.0,
+                                    below: share(),
+                                    step: &sorted,
+                                },
+                                cx,
+                            )
+                            .into_any_element(),
+                        )),
+                    ),
             );
         let periods = TabBar::new("periods")
             .segmented()
@@ -615,7 +869,7 @@ impl ResultView {
                 div()
                     .text_size(px(13.0))
                     .text_color(p.bad)
-                    .child(text::cooling_estimate(missing)),
+                    .child(text::cooling_help(missing)),
             ),
         };
         let fact = |key: &str, value: String| {
@@ -677,7 +931,7 @@ impl ResultView {
             .children((rules.level == Level::Existing).then(|| label(tr("rule.existing_hint"), cx)))
             .child(
                 v_flex()
-                    .child(heading(tr("rule.basis"), None, cx))
+                    .child(heading(tr("rule.basis"), None))
                     .child(div().h_2())
                     .child(fact(
                         "fossil_combustion",
@@ -704,7 +958,7 @@ impl ResultView {
             // Without the cooling, the parts would add up to a number that isn't the answer.
             .children(rules.energy_performance.is_ok().then(|| {
                 v_flex()
-                    .child(heading(tr("rule.weighting"), None, cx))
+                    .child(heading(tr("rule.weighting"), None))
                     .child(div().h_2())
                     .child(table_header(
                         &[
@@ -717,13 +971,17 @@ impl ResultView {
                         cx,
                     ))
                     .children(carriers)
+                    .children(rules.energy_performance.as_ref().ok().map(|energy| {
+                        let sum = format!("{} kWh/m²", number(energy.value, 1));
+                        let cells = [String::new(), String::new(), sum];
+                        table_row(tr("rule.energy_performance"), cells, true, cx)
+                    }))
             }))
             .child(
                 v_flex()
                     .child(heading(
                         tr("rule.typical_use"),
                         Some(typical_use_hint(project)),
-                        cx,
                     ))
                     .child(div().h_2())
                     .child(table_header(&TYPICAL_USE.map(tr), cx))
@@ -825,7 +1083,15 @@ pub fn gauge(requirement: &Requirement, cx: &App) -> Option<impl IntoElement + u
                 .h(px(14.0))
                 .bg(p.ink),
         );
-    Some(gauge)
+    let over = (!is_met).then(|| {
+        let share = 100.0 * (requirement.value / limit - 1.0);
+        let text = t!("rule.over", share = number(share.max(1.0), 0));
+        div()
+            .text_size(px(12.0))
+            .text_color(p.bad)
+            .child(SharedString::from(text.into_owned()))
+    });
+    Some(v_flex().gap_1().child(gauge).children(over))
 }
 
 impl Render for ResultView {
@@ -835,6 +1101,7 @@ impl Render for ResultView {
             return label(tr("status.no_results"), cx).into_any_element();
         };
         match self.page {
+            Page::Losses => losses_page(&calculation, cx),
             Page::Flows => flows_page(&calculation, cx),
             Page::Hours => self.hours_page(&calculation, cx),
             Page::Rules => self.rules_page(&calculation, cx),
@@ -846,6 +1113,48 @@ impl Render for ResultView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_parts_of_the_envelope_add_up_to_the_whole() {
+        let project = dygn_core::library::example_house();
+        let envelope = Envelope::of(&project, &project.zones);
+        let tables = loss_tables(&project);
+        assert_eq!(tables.len(), 3);
+        let sums = tables.iter().map(|table| table.rows.last().unwrap());
+        let sum: f64 = sums.map(|row| crate::format::parse(&row[3]).unwrap()).sum();
+        assert!((sum - envelope.loss_w_k).abs() < 0.2, "{sum}");
+        let bridges = &tables.last().unwrap().rows;
+        assert_eq!(bridges.len(), project.zones[0].thermal_bridges.len() + 1);
+        // The largest loss is first, and the inner walls aren't there at all.
+        let losses = |rows: &[Vec<String>]| -> Vec<f64> {
+            let rows = rows[..rows.len() - 1].iter();
+            rows.map(|row| crate::format::parse(&row[3]).unwrap())
+                .collect()
+        };
+        assert!(losses(&tables[0].rows).is_sorted_by(|a, b| a >= b));
+        assert!(!tables[0].rows.iter().any(|row| row[0] == "Innerväggar"));
+    }
+
+    #[test]
+    fn a_step_of_a_curve_is_named_by_its_time() {
+        assert_eq!(step_name(0, 0), "1/1");
+        assert_eq!(step_name(0, 31), "1/2");
+        assert_eq!(step_name(0, 364), "31/12");
+        assert_eq!(step_name(2, 25), "2/2 kl. 1");
+    }
+
+    #[test]
+    fn the_weighted_carriers_add_up_to_the_energy_performance() {
+        let project = dygn_core::library::example_house();
+        let climate = dygn_core::climate::Climate::from_library("goteborg").unwrap();
+        let level = project.level.unwrap();
+        let rules = dygn_core::compliance::check(&project, &climate, level).unwrap();
+        let typical = &rules.typical;
+        let weighted = typical.bought.building.iter();
+        let weighted = weighted.map(|(carrier, kwh)| kwh * weighting_factor(*carrier));
+        let sum = weighted.sum::<f64>() / typical.floor_area_m2;
+        assert!((sum - rules.energy_performance.unwrap().value).abs() < 1e-9);
+    }
 
     #[test]
     fn a_duration_curve_runs_from_the_highest_to_the_lowest_value() {

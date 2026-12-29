@@ -8,13 +8,14 @@ use dygn_core::climate::{Climate, LibraryPlace};
 use dygn_core::compliance::{Compliance, ComplianceError, Level, check};
 use dygn_core::doubts::{Doubt, doubts};
 use dygn_core::file::{self, FileError};
-use dygn_core::library::example_house;
+use dygn_core::library::{Start, example_house};
 use dygn_core::model::{ClimateChoice, Project};
 use dygn_core::resolve::resolved;
 use dygn_core::results::{Results, calculate};
 use dygn_core::validate::{Finding, validate};
-use gpui_kit::{AppContext as _, Context, EntityId, SharedString, Task};
+use gpui_kit::{AppContext as _, Context, SharedString, Task};
 
+use crate::nav::{Page, Target};
 use crate::recovery;
 use crate::text;
 
@@ -44,19 +45,53 @@ pub enum Status {
     Failed(SharedString),
 }
 
+/// The project before or after an edit.
+struct Step {
+    project: Project,
+    /// Where the edit was made, so that undoing it can show what changed.
+    at: Option<Target>,
+}
+
+/// What happened to the rows of a table.
+#[derive(Clone, Copy)]
+pub enum RowChange {
+    Removed(usize),
+    /// It changed places with the one above.
+    Raised(usize),
+}
+
+impl RowChange {
+    /// Where a row is afterwards. `None` when it is gone.
+    fn moved(self, row: usize) -> Option<usize> {
+        match self {
+            Self::Removed(index) if row == index => None,
+            Self::Removed(index) if row > index => Some(row - 1),
+            Self::Raised(index) if row == index => Some(row - 1),
+            Self::Raised(index) if row + 1 == index => Some(row + 1),
+            Self::Removed(_) | Self::Raised(_) => Some(row),
+        }
+    }
+}
+
 pub struct Session {
     project: Project,
     saved: Project,
     /// What the file held when it was last read or written here.
     on_disk: String,
     pub path: Option<PathBuf>,
-    undo: Vec<Project>,
-    redo: Vec<Project>,
+    undo: Vec<Step>,
+    redo: Vec<Step>,
     /// Which field the last edit was in, so that typing in it is undone as one step.
-    last_field: Option<EntityId>,
+    last_field: Option<Target>,
+    /// What was typed that is no value. It stays until the user has put it right.
+    unreadable: Vec<(Target, String)>,
+    /// Where the window goes next. It is kept here since the page that asks may be gone by then.
+    next: Option<Target>,
     pub status: Status,
     /// The latest finished calculation. Kept while a new one runs, so that figures don't flicker.
     pub calculation: Option<Arc<Calculation>>,
+    /// The first calculation since the project was opened or saved, to compare with.
+    pub baseline: Option<Arc<Calculation>>,
     /// Goes up when the project was replaced or rows came and went, so that forms are rebuilt.
     pub layout_version: u64,
     running: Option<Task<()>>,
@@ -118,8 +153,11 @@ impl Session {
             undo: Vec::new(),
             redo: Vec::new(),
             last_field: None,
+            unreadable: Vec::new(),
+            next: None,
             status: Status::Calculating,
             calculation: None,
+            baseline: None,
             layout_version: 0,
             running: None,
             copy: None,
@@ -154,14 +192,78 @@ impl Session {
     /// user leaves it.
     pub fn edit_field(
         &mut self,
-        field: EntityId,
+        field: &Target,
         change: impl FnOnce(&mut Project),
         cx: &mut Context<Self>,
     ) {
-        let joins = self.last_field == Some(field) && !self.undo.is_empty();
-        if self.apply(change, !joins, cx) {
-            self.last_field = Some(field);
+        let joins = self.last_field.as_ref() == Some(field) && !self.undo.is_empty();
+        if self.apply(change, !joins, Some(field.clone()), cx) {
+            self.last_field = Some(field.clone());
         }
+    }
+
+    /// Asks the window to show a place.
+    pub fn go_to(&mut self, target: impl Into<Target>, cx: &mut Context<Self>) {
+        self.next = Some(target.into());
+        cx.notify();
+    }
+
+    pub fn take_next(&mut self) -> Option<Target> {
+        self.next.take()
+    }
+
+    /// What was typed in fields without being a value, and where.
+    pub fn unreadable(&self) -> &[(Target, String)] {
+        &self.unreadable
+    }
+
+    pub fn unreadable_at(&self, field: &Target) -> Option<&str> {
+        let mut texts = self.unreadable.iter();
+        texts
+            .find(|(at, _)| at == field)
+            .map(|(_, text)| text.as_str())
+    }
+
+    /// Remembers a text that is no value, or forgets it when the field holds one again.
+    pub fn set_unreadable(&mut self, field: &Target, text: Option<String>, cx: &mut Context<Self>) {
+        if self.unreadable_at(field) == text.as_deref() {
+            return;
+        }
+        self.unreadable.retain(|(at, _)| at != field);
+        self.unreadable
+            .extend(text.map(|text| (field.clone(), text)));
+        cx.notify();
+    }
+
+    /// Forgets texts in fields that the page no longer has.
+    pub fn keep_unreadable_in(&mut self, page: Page, has_field: impl Fn(&str) -> bool) {
+        self.unreadable.retain(|(at, _)| {
+            at.page != page || at.field.as_ref().is_some_and(|field| has_field(field))
+        });
+    }
+
+    /// Every place with something wrong, first the texts that are no values.
+    pub fn faults(&self) -> impl Iterator<Item = Target> {
+        let findings = match &self.status {
+            Status::Invalid(findings) => findings.as_slice(),
+            _ => &[],
+        };
+        let unreadable = self.unreadable.iter().map(|(at, _)| at.clone());
+        unreadable.chain(findings.iter().map(Target::of))
+    }
+
+    pub fn first_fault(&self) -> Option<Target> {
+        self.faults().next()
+    }
+
+    /// What is wrong with the value in a field.
+    pub fn finding_at(&self, field: &Target) -> Option<&Finding> {
+        let Status::Invalid(findings) = &self.status else {
+            return None;
+        };
+        findings
+            .iter()
+            .find(|finding| Target::of(finding) == *field)
     }
 
     pub fn leave_field(&mut self) {
@@ -170,16 +272,77 @@ impl Session {
 
     /// Adds, removes or swaps something, so that the forms have to be rebuilt.
     pub fn edit_layout(&mut self, change: impl FnOnce(&mut Project), cx: &mut Context<Self>) {
-        if self.apply(change, true, cx) {
+        self.edit_layout_at(None, change, cx);
+    }
+
+    /// The same, for a change that undo can show the place of.
+    pub fn edit_layout_at(
+        &mut self,
+        at: Option<Target>,
+        change: impl FnOnce(&mut Project),
+        cx: &mut Context<Self>,
+    ) {
+        if self.apply(change, true, at, cx) {
             self.last_field = None;
             self.layout_version += 1;
         }
+    }
+
+    /// Changes something and shows it.
+    pub fn edit_then_go(
+        &mut self,
+        target: impl Into<Target>,
+        change: impl FnOnce(&mut Project),
+        cx: &mut Context<Self>,
+    ) {
+        let target = target.into();
+        self.edit_layout_at(Some(target.clone()), change, cx);
+        self.go_to(target, cx);
+    }
+
+    /// Removes or moves a row of a table on a page. What was typed in the other rows goes along.
+    pub fn edit_rows(
+        &mut self,
+        page: Page,
+        table: &str,
+        column: Option<&str>,
+        moved: RowChange,
+        change: impl FnOnce(&mut Project),
+        cx: &mut Context<Self>,
+    ) {
+        let texts = std::mem::take(&mut self.unreadable).into_iter();
+        let texts = texts.filter_map(|(at, text)| {
+            let field = at.field.as_deref().unwrap_or_default();
+            let mut names = field.splitn(3, '-');
+            let row = match (names.next(), names.next(), names.next()) {
+                (Some(name), Some(row), Some(rest)) if at.page == page && name == table => {
+                    row.parse().ok().map(|row: usize| (row, rest))
+                }
+                _ => None,
+            };
+            let Some((row, rest)) = row else {
+                return Some((at, text));
+            };
+            let field = format!("{table}-{}-{rest}", moved.moved(row)?);
+            Some((Target::field(page, field), text))
+        });
+        self.unreadable = texts.collect();
+        let index = match moved {
+            RowChange::Removed(index) => index,
+            RowChange::Raised(index) => index.saturating_sub(1),
+        };
+        let target = column.map_or_else(
+            || Target::row(page, table, index),
+            |column| Target::field(page, format!("{table}-{index}-{column}")),
+        );
+        self.edit_then_go(target, change, cx);
     }
 
     fn apply(
         &mut self,
         change: impl FnOnce(&mut Project),
         new_step: bool,
+        at: Option<Target>,
         cx: &mut Context<Self>,
     ) -> bool {
         let mut changed = self.project.clone();
@@ -197,7 +360,10 @@ impl Session {
         }
         let before = std::mem::replace(&mut self.project, changed);
         if new_step {
-            self.undo.push(before);
+            self.undo.push(Step {
+                project: before,
+                at,
+            });
             if self.undo.len() > MOST_UNDO_STEPS {
                 self.undo.remove(0);
             }
@@ -208,22 +374,33 @@ impl Session {
     }
 
     pub fn undo(&mut self, cx: &mut Context<Self>) {
-        if let Some(earlier) = self.undo.pop() {
-            self.redo
-                .push(std::mem::replace(&mut self.project, earlier));
-            self.project_replaced(cx);
+        if let Some(step) = self.undo.pop() {
+            let step = self.exchange(step, cx);
+            self.redo.push(step);
         }
     }
 
     pub fn redo(&mut self, cx: &mut Context<Self>) {
-        if let Some(later) = self.redo.pop() {
-            self.undo.push(std::mem::replace(&mut self.project, later));
-            self.project_replaced(cx);
+        if let Some(step) = self.redo.pop() {
+            let step = self.exchange(step, cx);
+            self.undo.push(step);
+        }
+    }
+
+    /// Puts the project of a step in place, shows where it differs, and returns the way back.
+    fn exchange(&mut self, step: Step, cx: &mut Context<Self>) -> Step {
+        let project = std::mem::replace(&mut self.project, step.project);
+        self.next = step.at.clone();
+        self.project_replaced(cx);
+        Step {
+            project,
+            at: step.at,
         }
     }
 
     fn project_replaced(&mut self, cx: &mut Context<Self>) {
         self.last_field = None;
+        self.unreadable.clear();
         self.layout_version += 1;
         self.recalculate(cx);
     }
@@ -242,11 +419,16 @@ impl Session {
         self.undo.clear();
         self.redo.clear();
         self.calculation = None;
+        self.baseline = None;
         self.project_replaced(cx);
     }
 
-    pub fn start_new(&mut self, cx: &mut Context<Self>) {
-        self.start_with(example_house(), None, cx);
+    pub fn start_new(&mut self, start: Start, cx: &mut Context<Self>) {
+        self.start_with(start.project(), None, cx);
+        self.next = Some(match start {
+            Start::Example => Page::Project.into(),
+            _ => Target::field(Page::Project, "project_name"),
+        });
     }
 
     /// Opens work that a stopped program left behind. It counts as unsaved. Returns whether this
@@ -271,6 +453,8 @@ impl Session {
         self.on_disk = text;
         self.path = Some(path.to_owned());
         self.last_field = None;
+        let is_current = matches!(self.status, Status::Ready);
+        self.baseline = self.calculation.clone().filter(|_| is_current);
         self.copy_unsaved_work(cx);
         cx.notify();
         Ok(())
@@ -283,7 +467,12 @@ impl Session {
     }
 
     pub fn set_level(&mut self, level: Level, cx: &mut Context<Self>) {
-        if self.apply(|project| project.level = Some(level), true, cx) {
+        if self.apply(
+            |project| project.level = Some(level),
+            true,
+            Some(Page::Rules.into()),
+            cx,
+        ) {
             self.last_field = None;
         }
     }
@@ -341,7 +530,9 @@ impl Session {
             let _ = this.update(cx, |session, cx| {
                 match outcome {
                     Ok(calculation) => {
-                        session.calculation = Some(Arc::new(calculation));
+                        let calculation = Arc::new(calculation);
+                        session.baseline.get_or_insert_with(|| calculation.clone());
+                        session.calculation = Some(calculation);
                         session.status = Status::Ready;
                     }
                     Err(message) => {
@@ -352,5 +543,23 @@ impl Session {
                 cx.notify();
             });
         }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_row_is_found_again_after_the_others_have_moved() {
+        let after = |change: RowChange| [0, 1, 2, 3].map(|row| change.moved(row));
+        assert_eq!(
+            after(RowChange::Removed(1)),
+            [Some(0), None, Some(1), Some(2)]
+        );
+        assert_eq!(
+            after(RowChange::Raised(2)),
+            [Some(0), Some(2), Some(1), Some(3)]
+        );
     }
 }
