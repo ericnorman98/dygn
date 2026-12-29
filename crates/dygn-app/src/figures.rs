@@ -1,6 +1,8 @@
 //! The panel with the most important figures, always beside the page.
 
 use dygn_core::compliance::{Compliance, Requirement};
+use dygn_core::costs::Costs;
+use dygn_core::results::{Balance, Results};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
@@ -220,16 +222,29 @@ fn figures(calculation: &Calculation, cx: &Context<Figures>) -> AnyElement {
                 .child(figure(tr("figure.cooling"), per_area(results.year.cooling)))
                 .child(figure(
                     tr("figure.peak_heating"),
-                    format!(
-                        "{} kW",
-                        number(peak_w(|h| h.heating_w + h.coil_heating_w) / 1000.0, 1)
-                    ),
+                    format!("{} kW", number(peak_w(|h| h.heat_need_w()) / 1000.0, 1)),
                 ))
+                .children(
+                    heat_pump_factor(&results.year)
+                        .map(|factor| figure(tr("figure.heat_pump_factor"), number(factor, 1))),
+                )
+                .children(results.coldest_brine_c().map(|coldest_c| {
+                    figure(
+                        tr("figure.coldest_brine"),
+                        format!("{} °C", number(coldest_c, 1)),
+                    )
+                }))
                 .child(figure(
                     tr("figure.too_warm"),
                     format!("{} h", number(warmest_zone_h as f64, 0)),
                 ))
-                .children(misses),
+                .children(misses)
+                .children(
+                    results
+                        .costs
+                        .as_ref()
+                        .map(|costs| figure(tr("figure.cost"), total_cost(costs))),
+                ),
         )
         .children(has_doubts.then(|| {
             v_flex()
@@ -246,6 +261,94 @@ fn figures(calculation: &Calculation, cx: &Context<Figures>) -> AnyElement {
                 .children(doubts)
         }))
         .into_any_element()
+}
+
+fn kronor(amount_kr: f64) -> String {
+    format!("{} kr", number(amount_kr, 0))
+}
+
+fn total_cost(costs: &Costs) -> String {
+    costs
+        .total_kr()
+        .map_or_else(|| tr("table.no_price").into(), kronor)
+}
+
+/// What the energy costs: a name, and columns for energy, energy charge, power charge, fixed
+/// charge and sum. The last row is the total.
+pub fn cost_rows(costs: &Costs) -> Vec<(SharedString, Vec<String>)> {
+    let empty = || String::new();
+    let mut rows: Vec<_> = costs
+        .carriers
+        .iter()
+        .map(|cost| {
+            let energy = format!("{} kWh", number(cost.energy_kwh, 0));
+            let charges = cost.price.map_or_else(
+                || vec![empty(), empty(), empty(), tr("table.no_price").into()],
+                |price| {
+                    [
+                        price.energy_kr,
+                        price.power_kr,
+                        price.fixed_kr,
+                        price.total_kr(),
+                    ]
+                    .map(kronor)
+                    .into()
+                },
+            );
+            let values = std::iter::once(energy).chain(charges).collect();
+            (text::carrier(cost.carrier), values)
+        })
+        .collect();
+    if costs.sold_kr > 0.0 {
+        let income = kronor(-costs.sold_kr);
+        let values = vec![empty(), income.clone(), empty(), empty(), income];
+        rows.push((tr("table.sold_electricity"), values));
+    }
+    let total = vec![empty(), empty(), empty(), empty(), total_cost(costs)];
+    rows.push((tr("chart.total"), total));
+    rows
+}
+
+pub const COST_COLUMNS: [&str; 6] = [
+    "table.carrier",
+    "table.energy",
+    "table.energy_charge",
+    "table.power_charge",
+    "table.fixed_charge",
+    "table.cost",
+];
+
+/// More dissatisfied people than these are usually accepted: categories B and C in ISO 7730.
+const DISSATISFIED: [(&str, f64); 2] = [
+    ("report.dissatisfied_10", 0.10),
+    ("report.dissatisfied_15", 0.15),
+];
+
+/// How the people in a zone experience it, and how much the sun heats it: what, and its value.
+pub fn experience(results: &Results, zone: usize) -> Vec<(&'static str, String)> {
+    let unknown = || "–".to_owned();
+    let mut figures: Vec<_> = DISSATISFIED
+        .into_iter()
+        .map(|(key, share)| {
+            let hours = results.hours_dissatisfied(zone, share);
+            let shown = hours.map_or_else(unknown, |h| format!("{} h", number(h as f64, 0)));
+            (key, shown)
+        })
+        .collect();
+    let load = results.solar_loads[zone];
+    let shown = |w_m2: f64| format!("{} W/m²", number(w_m2, 1));
+    figures.push((
+        "report.solar_load_simple",
+        load.simple_w_m2.map_or_else(unknown, shown),
+    ));
+    figures.push(("report.solar_load", shown(load.calculated_w_m2)));
+    figures
+}
+
+/// Heat for each unit of electricity over the year. `None` when no heat pump has run.
+fn heat_pump_factor(year: &Balance) -> Option<f64> {
+    let electricity = year.heat_pump_electricity;
+    (electricity > 0.0).then_some(year.heat_pump_heat / electricity)
 }
 
 impl Figures {

@@ -1,0 +1,646 @@
+{
+  "format": 2,
+  "project": {
+    "level": "NewNearlyZeroEnergy",
+    "info": {
+      "name": "Sparad i Dygn 0.2.0",
+      "property": "",
+      "number": "",
+      "engineer": "",
+      "company": "",
+      "notes": ""
+    },
+    "site": {
+      "climate": {
+        "Library": "goteborg"
+      },
+      "municipality": "Göteborg",
+      "wind_share": 0.6,
+      "ground_reflectance": 0.2,
+      "ground_conductivity_w_mk": 2.0
+    },
+    "constructions": [
+      {
+        "id": 1,
+        "name": "Yttervägg, träregel 290",
+        "layers": [
+          {
+            "material": {
+              "name": "Mineralull 33",
+              "conductivity_w_mk": 0.033,
+              "density_kg_m3": 40.0,
+              "specific_heat_j_kgk": 1030.0
+            },
+            "thickness_m": 0.05
+          },
+          {
+            "material": {
+              "name": "Mineralull 36 med träreglar cc 600",
+              "conductivity_w_mk": 0.044,
+              "density_kg_m3": 60.0,
+              "specific_heat_j_kgk": 1100.0
+            },
+            "thickness_m": 0.195
+          },
+          {
+            "material": {
+              "name": "Mineralull 36 med träreglar cc 600",
+              "conductivity_w_mk": 0.044,
+              "density_kg_m3": 60.0,
+              "specific_heat_j_kgk": 1100.0
+            },
+            "thickness_m": 0.045
+          },
+          {
+            "material": {
+              "name": "Gipsskiva",
+              "conductivity_w_mk": 0.25,
+              "density_kg_m3": 700.0,
+              "specific_heat_j_kgk": 1000.0
+            },
+            "thickness_m": 0.013
+          }
+        ],
+        "extra_u_w_m2k": 0.005,
+        "solar_absorptance": 0.6,
+        "leakage_50pa_l_sm2": 0.3
+      },
+      {
+        "id": 2,
+        "name": "Yttervägg, betong",
+        "layers": [
+          {
+            "material": {
+              "name": "Puts",
+              "conductivity_w_mk": 1.0,
+              "density_kg_m3": 1800.0,
+              "specific_heat_j_kgk": 1000.0
+            },
+            "thickness_m": 0.01
+          },
+          {
+            "material": {
+              "name": "Mineralull 33",
+              "conductivity_w_mk": 0.033,
+              "density_kg_m3": 40.0,
+              "specific_heat_j_kgk": 1030.0
+            },
+            "thickness_m": 0.2
+          },
+          {
+            "material": {
+              "name": "Betong",
+              "conductivity_w_mk": 1.7,
+              "density_kg_m3": 2300.0,
+              "specific_heat_j_kgk": 1000.0
+            },
+            "thickness_m": 0.15
+          }
+        ],
+        "extra_u_w_m2k": 0.005,
+        "solar_absorptance": 0.6,
+        "leakage_50pa_l_sm2": 0.3
+      },
+      {
+        "id": 3,
+        "name": "Vindsbjälklag, lösull 500",
+        "layers": [
+          {
+            "material": {
+              "name": "Cellulosa, lösfylld",
+              "conductivity_w_mk": 0.039,
+              "density_kg_m3": 45.0,
+              "specific_heat_j_kgk": 1600.0
+            },
+            "thickness_m": 0.5
+          },
+          {
+            "material": {
+              "name": "Furu och gran",
+              "conductivity_w_mk": 0.13,
+              "density_kg_m3": 500.0,
+              "specific_heat_j_kgk": 1600.0
+            },
+            "thickness_m": 0.028
+          },
+          {
+            "material": {
+              "name": "Gipsskiva",
+              "conductivity_w_mk": 0.25,
+              "density_kg_m3": 700.0,
+              "specific_heat_j_kgk": 1000.0
+            },
+            "thickness_m": 0.013
+          }
+        ],
+        "extra_u_w_m2k": 0.005,
+        "solar_absorptance": 0.6,
+        "leakage_50pa_l_sm2": 0.3
+      },
+      {
+        "id": 4,
+        "name": "Platta på mark, 300 cellplast",
+        "layers": [
+          {
+            "material": {
+              "name": "Cellplast EPS",
+              "conductivity_w_mk": 0.036,
+              "density_kg_m3": 20.0,
+              "specific_heat_j_kgk": 1450.0
+            },
+            "thickness_m": 0.3
+          },
+          {
+            "material": {
+              "name": "Betong",
+              "conductivity_w_mk": 1.7,
+              "density_kg_m3": 2300.0,
+              "specific_heat_j_kgk": 1000.0
+            },
+            "thickness_m": 0.1
+          },
+          {
+            "material": {
+              "name": "Furu och gran",
+              "conductivity_w_mk": 0.13,
+              "density_kg_m3": 500.0,
+              "specific_heat_j_kgk": 1600.0
+            },
+            "thickness_m": 0.014
+          }
+        ],
+        "extra_u_w_m2k": 0.005,
+        "solar_absorptance": 0.6,
+        "leakage_50pa_l_sm2": 0.3
+      },
+      {
+        "id": 5,
+        "name": "Innervägg, gips",
+        "layers": [
+          {
+            "material": {
+              "name": "Gipsskiva",
+              "conductivity_w_mk": 0.25,
+              "density_kg_m3": 700.0,
+              "specific_heat_j_kgk": 1000.0
+            },
+            "thickness_m": 0.013
+          },
+          {
+            "material": {
+              "name": "Mineralull 36 med träreglar cc 600",
+              "conductivity_w_mk": 0.044,
+              "density_kg_m3": 60.0,
+              "specific_heat_j_kgk": 1100.0
+            },
+            "thickness_m": 0.07
+          },
+          {
+            "material": {
+              "name": "Gipsskiva",
+              "conductivity_w_mk": 0.25,
+              "density_kg_m3": 700.0,
+              "specific_heat_j_kgk": 1000.0
+            },
+            "thickness_m": 0.013
+          }
+        ],
+        "extra_u_w_m2k": 0.005,
+        "solar_absorptance": 0.6,
+        "leakage_50pa_l_sm2": 0.3
+      },
+      {
+        "id": 6,
+        "name": "Mellanbjälklag, trä",
+        "layers": [
+          {
+            "material": {
+              "name": "Gipsskiva",
+              "conductivity_w_mk": 0.25,
+              "density_kg_m3": 700.0,
+              "specific_heat_j_kgk": 1000.0
+            },
+            "thickness_m": 0.013
+          },
+          {
+            "material": {
+              "name": "Mineralull 36 med träreglar cc 600",
+              "conductivity_w_mk": 0.044,
+              "density_kg_m3": 60.0,
+              "specific_heat_j_kgk": 1100.0
+            },
+            "thickness_m": 0.22
+          },
+          {
+            "material": {
+              "name": "Spånskiva",
+              "conductivity_w_mk": 0.14,
+              "density_kg_m3": 650.0,
+              "specific_heat_j_kgk": 1700.0
+            },
+            "thickness_m": 0.022
+          },
+          {
+            "material": {
+              "name": "Furu och gran",
+              "conductivity_w_mk": 0.13,
+              "density_kg_m3": 500.0,
+              "specific_heat_j_kgk": 1600.0
+            },
+            "thickness_m": 0.014
+          }
+        ],
+        "extra_u_w_m2k": 0.005,
+        "solar_absorptance": 0.6,
+        "leakage_50pa_l_sm2": 0.3
+      },
+      {
+        "id": 7,
+        "name": "Mellanbjälklag, betong",
+        "layers": [
+          {
+            "material": {
+              "name": "Betong",
+              "conductivity_w_mk": 1.7,
+              "density_kg_m3": 2300.0,
+              "specific_heat_j_kgk": 1000.0
+            },
+            "thickness_m": 0.25
+          }
+        ],
+        "extra_u_w_m2k": 0.005,
+        "solar_absorptance": 0.6,
+        "leakage_50pa_l_sm2": 0.3
+      }
+    ],
+    "window_types": [
+      {
+        "id": 1,
+        "name": "Fönster, 3-glas energi",
+        "u_w_m2k": 0.9,
+        "solar_factor": 0.5,
+        "glazed_share": 0.75,
+        "shading": null,
+        "leakage_50pa_l_sm2": 0.6
+      },
+      {
+        "id": 2,
+        "name": "Fönster, 3-glas med utvändig screen",
+        "u_w_m2k": 0.9,
+        "solar_factor": 0.5,
+        "glazed_share": 0.75,
+        "shading": {
+          "transmitted_share": 0.35,
+          "above_irradiance_w_m2": 200.0,
+          "above_indoor_c": 23.0
+        },
+        "leakage_50pa_l_sm2": 0.6
+      },
+      {
+        "id": 3,
+        "name": "Fönster, 2-glas äldre",
+        "u_w_m2k": 2.7,
+        "solar_factor": 0.75,
+        "glazed_share": 0.7,
+        "shading": null,
+        "leakage_50pa_l_sm2": 0.6
+      },
+      {
+        "id": 4,
+        "name": "Ytterdörr, isolerad",
+        "u_w_m2k": 1.0,
+        "solar_factor": 0.0,
+        "glazed_share": 0.0,
+        "shading": null,
+        "leakage_50pa_l_sm2": 0.6
+      }
+    ],
+    "operating_cases": [
+      {
+        "id": 1,
+        "name": "Boende",
+        "heat_to_c": 21.0,
+        "cool_to_c": 25.0,
+        "air_out_above_c": 24.0,
+        "activity_electricity_w_m2": 2.6,
+        "building_electricity_w_m2": 0.0,
+        "people_w_m2": 1.1,
+        "hot_water_w_m2": 2.3,
+        "ventilation_share": 1.0
+      },
+      {
+        "id": 2,
+        "name": "Kontor, arbetstid",
+        "heat_to_c": 21.0,
+        "cool_to_c": 24.0,
+        "air_out_above_c": null,
+        "activity_electricity_w_m2": 10.0,
+        "building_electricity_w_m2": 1.5,
+        "people_w_m2": 4.0,
+        "hot_water_w_m2": 0.8,
+        "ventilation_share": 1.0
+      },
+      {
+        "id": 3,
+        "name": "Kontor, övrig tid",
+        "heat_to_c": 20.0,
+        "cool_to_c": null,
+        "air_out_above_c": null,
+        "activity_electricity_w_m2": 1.5,
+        "building_electricity_w_m2": 0.3,
+        "people_w_m2": 0.0,
+        "hot_water_w_m2": 0.1,
+        "ventilation_share": 0.2
+      }
+    ],
+    "air_handling_units": [
+      {
+        "id": 1,
+        "name": "FTX, roterande växlare",
+        "heat_recovery": 0.82,
+        "coldest_exhaust_c": -12.0,
+        "heat_supply_to_c": 17.0,
+        "cool_supply_to_c": null,
+        "supply_fan_kw_per_m3_s": 0.75,
+        "exhaust_fan_kw_per_m3_s": 0.75
+      },
+      {
+        "id": 2,
+        "name": "FTX, plattväxlare",
+        "heat_recovery": 0.75,
+        "coldest_exhaust_c": 1.0,
+        "heat_supply_to_c": 17.0,
+        "cool_supply_to_c": null,
+        "supply_fan_kw_per_m3_s": 0.8,
+        "exhaust_fan_kw_per_m3_s": 0.8
+      },
+      {
+        "id": 3,
+        "name": "Frånluft",
+        "heat_recovery": null,
+        "coldest_exhaust_c": 1.0,
+        "heat_supply_to_c": null,
+        "cool_supply_to_c": null,
+        "supply_fan_kw_per_m3_s": 0.0,
+        "exhaust_fan_kw_per_m3_s": 0.6
+      }
+    ],
+    "zones": [
+      {
+        "id": 1,
+        "name": "Bostad",
+        "category": "SmallHouse",
+        "floor_area_m2": 160.0,
+        "air_volume_m3": 390.0,
+        "storeys": 2,
+        "parts": [
+          {
+            "name": "Vägg söder",
+            "construction": 1,
+            "area_m2": 38.0,
+            "exposure": {
+              "Outdoor": {
+                "azimuth_deg": 180.0,
+                "tilt_deg": 90.0
+              }
+            },
+            "height_m": 2.6
+          },
+          {
+            "name": "Vägg norr",
+            "construction": 1,
+            "area_m2": 46.0,
+            "exposure": {
+              "Outdoor": {
+                "azimuth_deg": 0.0,
+                "tilt_deg": 90.0
+              }
+            },
+            "height_m": 2.6
+          },
+          {
+            "name": "Vägg öster",
+            "construction": 1,
+            "area_m2": 36.6,
+            "exposure": {
+              "Outdoor": {
+                "azimuth_deg": 90.0,
+                "tilt_deg": 90.0
+              }
+            },
+            "height_m": 2.6
+          },
+          {
+            "name": "Vägg väster",
+            "construction": 1,
+            "area_m2": 34.6,
+            "exposure": {
+              "Outdoor": {
+                "azimuth_deg": 270.0,
+                "tilt_deg": 90.0
+              }
+            },
+            "height_m": 2.6
+          },
+          {
+            "name": "Vindsbjälklag",
+            "construction": 3,
+            "area_m2": 80.0,
+            "exposure": {
+              "Outdoor": {
+                "azimuth_deg": 180.0,
+                "tilt_deg": 0.0
+              }
+            },
+            "height_m": 5.2
+          },
+          {
+            "name": "Platta på mark",
+            "construction": 4,
+            "area_m2": 80.0,
+            "exposure": {
+              "Ground": {
+                "perimeter_m": 36.0
+              }
+            },
+            "height_m": 0.0
+          },
+          {
+            "name": "Mellanbjälklag",
+            "construction": 6,
+            "area_m2": 76.0,
+            "exposure": "Internal",
+            "height_m": 2.6
+          },
+          {
+            "name": "Innerväggar",
+            "construction": 5,
+            "area_m2": 90.0,
+            "exposure": "Internal",
+            "height_m": 2.6
+          }
+        ],
+        "windows": [
+          {
+            "name": "Fönster söder",
+            "window_type": 1,
+            "area_m2": 14.0,
+            "orientation": {
+              "azimuth_deg": 180.0,
+              "tilt_deg": 90.0
+            },
+            "height_m": 2.5,
+            "horizon_deg": 10.0
+          },
+          {
+            "name": "Fönster norr",
+            "window_type": 1,
+            "area_m2": 4.0,
+            "orientation": {
+              "azimuth_deg": 0.0,
+              "tilt_deg": 90.0
+            },
+            "height_m": 2.5,
+            "horizon_deg": 10.0
+          },
+          {
+            "name": "Fönster öster",
+            "window_type": 1,
+            "area_m2": 5.0,
+            "orientation": {
+              "azimuth_deg": 90.0,
+              "tilt_deg": 90.0
+            },
+            "height_m": 2.5,
+            "horizon_deg": 10.0
+          },
+          {
+            "name": "Fönster väster",
+            "window_type": 1,
+            "area_m2": 7.0,
+            "orientation": {
+              "azimuth_deg": 270.0,
+              "tilt_deg": 90.0
+            },
+            "height_m": 2.5,
+            "horizon_deg": 10.0
+          },
+          {
+            "name": "Entrédörr",
+            "window_type": 4,
+            "area_m2": 2.0,
+            "orientation": {
+              "azimuth_deg": 0.0,
+              "tilt_deg": 90.0
+            },
+            "height_m": 2.5,
+            "horizon_deg": 10.0
+          }
+        ],
+        "thermal_bridges": [
+          {
+            "name": "Kantbalk",
+            "psi_w_mk": 0.12,
+            "length_m": 36.0
+          },
+          {
+            "name": "Mellanbjälklag",
+            "psi_w_mk": 0.05,
+            "length_m": 36.0
+          },
+          {
+            "name": "Takfot",
+            "psi_w_mk": 0.04,
+            "length_m": 36.0
+          },
+          {
+            "name": "Fönster och dörrar",
+            "psi_w_mk": 0.03,
+            "length_m": 84.0
+          },
+          {
+            "name": "Ytterhörn",
+            "psi_w_mk": 0.04,
+            "length_m": 20.8
+          }
+        ],
+        "operating_case": 1,
+        "schedule": [
+          {
+            "operating_case": 2,
+            "first_day": 182,
+            "last_day": 212,
+            "weekdays": [
+              true,
+              true,
+              true,
+              true,
+              true,
+              true,
+              true
+            ],
+            "from_hour": 8,
+            "to_hour": 17
+          }
+        ],
+        "air_handling_unit": 1,
+        "supply_air_l_s": 54.0,
+        "exhaust_air_l_s": 56.0,
+        "max_heating_w": 6000.0,
+        "max_cooling_w": null
+      }
+    ],
+    "plant": {
+      "heat_pump": {
+        "source": {
+          "Ground": {
+            "brine_c": 0.0
+          }
+        },
+        "rated_heat_w": 5000.0,
+        "rated_cop": 4.5,
+        "rated_source_c": 0.0,
+        "rated_supply_c": 35.0,
+        "makes_hot_water": true
+      },
+      "boiler": {
+        "carrier": "Electricity",
+        "efficiency": 1.0
+      },
+      "cooling": {
+        "Chiller": {
+          "cop": 3.0
+        }
+      },
+      "supply_c_coldest": 38.0,
+      "supply_c_warmest": 24.0,
+      "hot_water_c": 55.0,
+      "circulation_loss_w": 40.0,
+      "circulation_loss_useful_share": 0.5,
+      "auxiliary_electricity_w": 30.0,
+      "solar_collector": {
+        "area_m2": 6.0,
+        "orientation": {
+          "azimuth_deg": 180.0,
+          "tilt_deg": 90.0
+        },
+        "zero_loss_efficiency": 0.75,
+        "loss_w_m2k": 4.0,
+        "tank_l": 500.0
+      },
+      "solar_cells": {
+        "peak_power_w": 5000.0,
+        "orientation": {
+          "azimuth_deg": 180.0,
+          "tilt_deg": 90.0
+        },
+        "performance_ratio": 0.8
+      }
+    },
+    "deductions": {
+      "outdoor_air_share": 0.1,
+      "hot_water_share": 0.0,
+      "reason": "Behovsstyrning"
+    }
+  }
+}

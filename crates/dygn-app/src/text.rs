@@ -7,11 +7,16 @@ use dygn_core::climate::{ClimateError, Reading};
 use dygn_core::compliance::{Compliance, ComplianceError, CoolingEstimate, Level};
 use dygn_core::doubts::{Doubt, Side};
 use dygn_core::file::FileError;
-use dygn_core::model::{Category, EnergyCarrier, HeatSource, Project};
+use dygn_core::model::{
+    Category, EnergyCarrier, FreeCoolingSource, HeatSource, HumidifierHeat, Id, Project,
+};
+use dygn_core::simulate::SimulationError;
 use dygn_core::validate::{Finding, Place, Problem};
+use dygn_smhi::SmhiError;
 use gpui_kit::SharedString;
 use rust_i18n::t;
 
+use crate::detail;
 use crate::format::{editable, number};
 
 pub fn tr(key: &str) -> SharedString {
@@ -68,6 +73,20 @@ pub fn heat_source(source: HeatSource) -> SharedString {
     })
 }
 
+pub fn free_cooling_source(source: FreeCoolingSource) -> SharedString {
+    tr(match source {
+        FreeCoolingSource::OutdoorAir => "source.outdoor_air",
+        FreeCoolingSource::Boreholes => "source.boreholes",
+    })
+}
+
+pub fn humidifier_heat(heat: HumidifierHeat) -> SharedString {
+    tr(match heat {
+        HumidifierHeat::Electricity => "choice.steam",
+        HumidifierHeat::HeatingSystem => "choice.evaporation",
+    })
+}
+
 pub const LEVELS: [Level; 3] = [
     Level::NewNearlyZeroEnergy,
     Level::NewZeroEmission,
@@ -87,14 +106,19 @@ pub fn level(level: Level) -> SharedString {
 fn shown_in(field: &str) -> (f64, &'static str) {
     match field {
         "absorptance"
+        | "battery_efficiency"
         | "boiler_efficiency"
         | "collector_efficiency"
         | "glazed_share"
         | "ground_reflectance"
         | "heat_recovery"
+        | "boost_share"
         | "hot_water_deduction"
+        | "lowest_humidity"
+        | "moisture_recovery"
         | "outdoor_air_deduction"
         | "performance_ratio"
+        | "recirculated"
         | "reduction"
         | "solar_factor"
         | "transmitted_share"
@@ -102,38 +126,62 @@ fn shown_in(field: &str) -> (f64, &'static str) {
         | "ventilation_share"
         | "wind_share" => (100.0, "%"),
         "azimuth" | "tilt" | "horizon" => (1.0, "°"),
+        "activity_met" => (1.0, "met"),
+        "lightest_clothing" | "warmest_clothing" => (1.0, "clo"),
+        "air_speed" => (1.0, "m/s"),
+        "energy_price" | "sold_electricity_price" => (1.0, "kr/kWh"),
+        "power_price" => (1.0, "kr/kW"),
+        "fixed_price" => (1.0, "kr"),
         "above_indoor"
         | "air_out_above"
+        | "boost_from"
+        | "boost_to"
         | "brine"
+        | "chiller_outdoor"
+        | "chiller_water"
+        | "coil_surface"
         | "coldest_exhaust"
         | "cool_supply_to"
         | "cool_to"
+        | "cooler_surface"
         | "heat_supply_to"
         | "heat_to"
         | "hot_water_temperature"
         | "rated_source"
         | "rated_supply"
-        | "supply_temperature" => (1.0, "°C"),
-        "area" | "collector_area" | "floor_area" => (1.0, "m²"),
+        | "supply_temperature"
+        | "undisturbed"
+        | "warmest_source" => (1.0, "°C"),
+        "area" | "collector_area" | "floor_area" | "net_area" => (1.0, "m²"),
         "air_volume" => (1.0, "m³"),
-        "height" | "length" | "perimeter" => (1.0, "m"),
-        "thickness" => (1000.0, "mm"),
-        "supply_air" | "exhaust_air" => (1.0, "l/s"),
+        "borehole_depth" | "borehole_spacing" | "height" | "height_m" | "length" | "perimeter"
+        | "width_m" => (1.0, "m"),
+        "borehole_resistance" => (1.0, "mK/W"),
+        "block_height" | "depth" | "from_bottom" | "from_front" | "from_left" | "thickness"
+        | "width" => (1000.0, "mm"),
+        "surface_resistance" => (1.0, "m²K/W"),
+        "supply_air" | "exhaust_air" | "air_from" => (1.0, "l/s"),
         "leakage" => (1.0, "l/s m²"),
-        "cell_power" | "heat_pump_power" | "max_power" => (0.001, "kW"),
+        "moisture" => (1.0, "g/h m²"),
+        "battery_power" | "cell_power" | "free_cooling_power" | "heat_pump_power" | "max_power" => {
+            (0.001, "kW")
+        }
+        "battery_capacity" => (0.001, "kWh"),
         "auxiliary_electricity" | "circulation_loss" => (1.0, "W"),
         "above_irradiance"
         | "activity_electricity"
         | "building_electricity"
+        | "heated"
         | "hot_water"
         | "people" => (1.0, "W/m²"),
-        "conductivity" | "ground_conductivity" | "psi" => (1.0, "W/mK"),
+        "conductivity" | "ground_conductivity" | "psi" | "rock_conductivity" => (1.0, "W/mK"),
         "collector_loss" | "extra_u" | "u_value" => (1.0, "W/m²K"),
         "density" => (1.0, "kg/m³"),
         "specific_heat" => (1.0, "J/kgK"),
         "supply_fan" | "exhaust_fan" => (1.0, "kW/(m³/s)"),
         "tank" => (1.0, "l"),
-        // Coefficients of performance and numbers of storeys have no unit.
+        // Coefficients of performance and numbers of storeys, boreholes and years have no unit.
+        // What is deducted from a detail can be of several kinds.
         _ => (1.0, ""),
     }
 }
@@ -183,8 +231,14 @@ pub fn finding(finding: &Finding) -> SharedString {
         Problem::ReversedSupplyCurve => t!("problem.reversed_supply_curve"),
         Problem::NoLayers => t!("problem.no_layers"),
         Problem::DuplicateId => t!("problem.duplicate_id"),
+        Problem::ReversedBoost => t!("problem.reversed_boost"),
+        Problem::WindowNotOutdoors => t!("problem.window_not_outdoors"),
+        Problem::ToItself => t!("problem.to_itself"),
         Problem::HeatsAboveAiring => t!("problem.heats_above_airing"),
         Problem::HeatsAboveCooling => t!("problem.heats_above_cooling"),
+        Problem::CoolerTooWarm => t!("problem.cooler_too_warm"),
+        Problem::ReversedClothing => t!("problem.reversed_clothing"),
+        Problem::PricedTwice => t!("problem.priced_twice"),
     };
     let Some(row) = &finding.row else {
         return problem.into_owned().into();
@@ -207,6 +261,7 @@ pub fn place(project: &Project, place: Place) -> SharedString {
         Place::Plant => tr("nav.plant"),
         Place::Construction(id) => named(project.construction(id).map(|c| c.name.as_str())),
         Place::WindowType(id) => named(project.window_type(id).map(|w| w.name.as_str())),
+        Place::Detail(id) => named(project.detail(id).map(|d| d.name.as_str())),
         Place::OperatingCase(id) => named(project.operating_case(id).map(|c| c.name.as_str())),
         Place::AirHandlingUnit(id) => named(project.air_handling_unit(id).map(|a| a.name.as_str())),
         Place::Zone(id) => named(
@@ -216,6 +271,16 @@ pub fn place(project: &Project, place: Place) -> SharedString {
                 .find(|z| z.id == id)
                 .map(|z| z.name.as_str()),
         ),
+    }
+}
+
+fn window_name(project: &Project, zone: Id, window: usize) -> SharedString {
+    let mut zones = project.zones.iter();
+    let zone = zones.find(|z| z.id == zone);
+    let name = zone.and_then(|zone| Some(zone.windows.get(window)?.name.trim()));
+    match name {
+        None | Some("") => tr("problem.unnamed"),
+        Some(name) => name.to_owned().into(),
     }
 }
 
@@ -256,6 +321,33 @@ pub fn doubt(project: &Project, doubt: &Doubt) -> (Place, SharedString) {
             Place::Zone(*zone),
             t!("doubt.too_hot", warmest = number(*warmest_c, 0)),
         ),
+        Doubt::PartitionTwice { zone, other } => (
+            Place::Zone(*zone),
+            t!(
+                "doubt.partition_twice",
+                other = place(project, Place::Zone(*other))
+            ),
+        ),
+        Doubt::ColdBoreholes { coldest_c } => (
+            Place::Plant,
+            t!("doubt.cold_boreholes", coldest = number(*coldest_c, 1)),
+        ),
+        Doubt::HotFloor { construction } => {
+            (Place::Construction(*construction), t!("doubt.hot_floor"))
+        }
+        Doubt::HeatedFloorNeverAlone { zone } => {
+            (Place::Zone(*zone), t!("doubt.heated_floor_never_alone"))
+        }
+        Doubt::WindowFacesElsewhere { zone, window } => (
+            Place::Zone(*zone),
+            t!(
+                "doubt.window_faces_elsewhere",
+                window = window_name(project, *zone, *window)
+            ),
+        ),
+        Doubt::BoostWhileHeating { zone } => (Place::Zone(*zone), t!("doubt.boost_while_heating")),
+        Doubt::DryCooling(at) => (*at, t!("doubt.dry_cooling")),
+        Doubt::NoMoisture => (first_zone, t!("doubt.no_moisture")),
         Doubt::WeatherFromElsewhere { nearest } => (
             Place::Site,
             t!("doubt.weather_from_elsewhere", nearest = nearest),
@@ -298,10 +390,34 @@ pub fn climate_error(error: &ClimateError) -> SharedString {
                 Reading::WindDirection => "reading.wind_direction",
                 Reading::GlobalRadiation => "reading.global_radiation",
                 Reading::DirectRadiation => "reading.direct_radiation",
+                Reading::Humidity => "reading.humidity",
             });
             t!("error.bad_reading", line = line, reading = reading)
         }
         ClimateError::WrongLength(hours) => t!("error.climate_length", hours = hours),
+    }
+    .into_owned()
+    .into()
+}
+
+pub fn simulation_error(error: &SimulationError) -> SharedString {
+    match error {
+        SimulationError::UnknownHumidity => tr("error.unknown_humidity"),
+        SimulationError::Unsolved(name, why) => detail::error(name, Some(*why)),
+        SimulationError::MissingDeduction(name) => detail::error(name, None),
+        // The thermal bridge of a detail can be so negative that no heat is lost.
+        SimulationError::InvalidProject(findings) if !findings.is_empty() => finding(&findings[0]),
+        _ => tr("error.simulation"),
+    }
+}
+
+/// Why the weather of a year couldn't be fetched.
+pub fn weather_error(error: &SmhiError, year: i32) -> SharedString {
+    match error {
+        SmhiError::Request { .. } => t!("error.no_answer"),
+        SmhiError::Unreadable { .. } => t!("error.strange_answer"),
+        SmhiError::NotMeasured(_) => t!("error.not_measured", year = year),
+        SmhiError::NoRadiation(_) => t!("error.no_radiation", year = year),
     }
     .into_owned()
     .into()
@@ -314,6 +430,7 @@ pub fn compliance_error(error: &ComplianceError) -> SharedString {
             t!("error.unknown_municipality", name = name)
         }
         ComplianceError::ForeignClimate => t!("error.foreign_climate"),
+        ComplianceError::ActualYear(year) => t!("error.actual_year", year = year),
         ComplianceError::BelowMinimumArea => t!("error.below_minimum_area"),
         ComplianceError::NothingCounted => t!("error.nothing_counted"),
         ComplianceError::TooColdToCount(zone) => t!("error.too_cold_to_count", zone = zone),
@@ -332,7 +449,9 @@ pub fn compliance_help(error: &ComplianceError) -> SharedString {
     let action = match error {
         ComplianceError::NoLevel => tr("error.select_level"),
         ComplianceError::UnknownMunicipality(_) => tr("error.select_municipality"),
-        ComplianceError::ForeignClimate => tr("error.select_place"),
+        ComplianceError::ForeignClimate | ComplianceError::ActualYear(_) => {
+            tr("error.select_place")
+        }
         ComplianceError::NoAirFlow(_) => tr("error.enter_air_flow"),
         _ => return message,
     };
@@ -381,8 +500,53 @@ mod tests {
     use std::collections::BTreeSet;
     use std::path::Path;
 
+    use dygn_core::climate::Climate;
+    use dygn_core::compliance::{Envelope, check};
+    use dygn_core::model::{ClimateChoice, Project};
+    use dygn_core::results::calculate;
+
+    use super::{number, tr};
+
     fn has(key: &str) -> bool {
         crate::_rust_i18n_try_translate("sv", key).is_some()
+    }
+
+    /// The captions are written by hand, and the results change with the weather and the physics.
+    #[test]
+    fn the_film_and_the_website_tell_what_the_program_shows() {
+        let mut project = dygn_core::library::example_house();
+        let ClimateChoice::Library(place) = &project.site.climate else {
+            panic!("the example has a place from the library");
+        };
+        let climate = Climate::from_library(place).unwrap();
+        let bought_kwh_m2 = |project: &Project| {
+            let results = calculate(project, &climate).unwrap();
+            number(results.bought.total() / results.floor_area_m2, 1)
+        };
+        let u_w_m2k = |project: &Project| {
+            let wall = &project.zones[0].parts[0];
+            number(Envelope::part_u_w_m2k(project, wall).unwrap(), 3)
+        };
+        let (bought, u) = (bought_kwh_m2(&project), u_w_m2k(&project));
+        project.constructions[0].layers[0].thickness_m = 0.2;
+        let bought = format!("från {bought} till {} kWh/m²", bought_kwh_m2(&project));
+        let u = format!("från {u} till {} W/m²K", u_w_m2k(&project));
+        let rules = check(&project, &climate, project.level).unwrap();
+        let energy = rules.energy_performance.unwrap();
+        let limit = number(energy.limit.unwrap(), 1);
+        let energy = format!(
+            "nu {} kWh/m². Gränsvärdet är {limit} kWh",
+            number(energy.value, 1)
+        );
+        let website = include_str!("../../../site/index.html");
+        for (text, figures) in [
+            (tr("film.u_value").as_ref(), &u),
+            (tr("film.balance").as_ref(), &bought),
+            (website, &bought),
+            (tr("film.rules").as_ref(), &energy),
+        ] {
+            assert!(text.contains(figures.as_str()), "{figures}");
+        }
     }
 
     #[test]
@@ -476,8 +640,11 @@ mod tests {
     #[test]
     fn every_field_has_a_name() {
         let app = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let is_unit = |text: &String| ["met", "clo"].contains(&text.as_str());
         let is_word = |text: &String| {
-            text.len() > 2 && text.chars().all(|c| c.is_ascii_lowercase() || c == '_')
+            text.len() > 2
+                && !is_unit(text)
+                && text.chars().all(|c| c.is_ascii_lowercase() || c == '_')
         };
         let mut missing: Vec<String> = literals(&app.join("../dygn-core/src/validate.rs"))
             .into_iter()

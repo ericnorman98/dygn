@@ -8,12 +8,22 @@ use crate::text::tr;
 const THOUSANDS_SPACE: char = '\u{a0}';
 const MINUS: char = '\u{2212}';
 
+/// With a decimal point and no other signs. Rounding to zero leaves no minus sign behind.
+pub fn rounded(value: f64, decimals: usize) -> String {
+    let text = format!("{value:.decimals$}");
+    if text.contains(|c: char| ('1'..='9').contains(&c)) {
+        text
+    } else {
+        text.trim_start_matches('-').to_owned()
+    }
+}
+
 pub fn number(value: f64, decimals: usize) -> String {
-    let text = format!("{:.decimals$}", value.abs());
-    let (whole, fraction) = text.split_once('.').unwrap_or((&text, ""));
+    let text = rounded(value, decimals);
+    let digits = text.strip_prefix('-').unwrap_or(&text);
+    let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
     let mut result = String::new();
-    // Rounding to zero must not leave a minus sign behind.
-    if value < 0.0 && text.contains(|c: char| ('1'..='9').contains(&c)) {
+    if digits.len() < text.len() {
         result.push(MINUS);
     }
     for (i, digit) in whole.chars().enumerate() {
@@ -57,6 +67,14 @@ pub fn editable(value: f64) -> String {
     } else {
         trimmed.replace('.', ",")
     }
+}
+
+/// For reading: all the decimals that the value was typed in with, and spaces between thousands.
+pub fn exact(value: f64) -> String {
+    let decimals = editable(value)
+        .split_once(',')
+        .map_or(0, |(_, fraction)| fraction.len());
+    number(value, decimals)
 }
 
 /// Reads what a person types: comma or point, with or without spaces.
@@ -183,6 +201,14 @@ mod tests {
     }
 
     #[test]
+    fn what_rounds_to_zero_has_no_minus_sign() {
+        assert_eq!(rounded(-0.3, 0), "0");
+        assert_eq!(rounded(-0.6, 0), "-1");
+        assert_eq!(rounded(-1234.56, 1), "-1234.6");
+        assert_eq!(number(-0.04, 1), "0,0");
+    }
+
+    #[test]
     fn writes_swedish_numbers() {
         assert_eq!(number(1_234_567.891, 1), "1\u{a0}234\u{a0}567,9");
         assert_eq!(number(-12.5, 1), "\u{2212}12,5");
@@ -197,6 +223,20 @@ mod tests {
         }
         assert_eq!(editable(0.10), "0,1");
         assert_eq!(editable(-0.0), "0");
+    }
+
+    #[test]
+    fn what_was_typed_is_read_with_all_its_decimals() {
+        for (value, text) in [
+            (12.5, "12,5"),
+            (0.1 + 0.2, "0,3"),
+            (0.985 * 100.0, "98,5"),
+            (-0.085, "\u{2212}0,085"),
+            (12000.0, "12\u{a0}000"),
+            (0.0, "0"),
+        ] {
+            assert_eq!(exact(value), text);
+        }
     }
 
     #[test]

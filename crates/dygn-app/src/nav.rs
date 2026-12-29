@@ -12,6 +12,7 @@ use crate::text::tr;
 pub enum List {
     Constructions,
     WindowTypes,
+    Details,
     OperatingCases,
     AirHandlingUnits,
     Zones,
@@ -30,9 +31,10 @@ pub enum Page {
 }
 
 impl List {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Constructions,
         Self::WindowTypes,
+        Self::Details,
         Self::OperatingCases,
         Self::AirHandlingUnits,
         Self::Zones,
@@ -42,6 +44,7 @@ impl List {
         match self {
             Self::Constructions => "constructions",
             Self::WindowTypes => "window_types",
+            Self::Details => "details",
             Self::OperatingCases => "operating_cases",
             Self::AirHandlingUnits => "air_handling",
             Self::Zones => "zones",
@@ -59,6 +62,7 @@ impl List {
         match self {
             Self::Constructions => pairs(project.constructions.iter().map(|x| (x.id, &x.name))),
             Self::WindowTypes => pairs(project.window_types.iter().map(|x| (x.id, &x.name))),
+            Self::Details => pairs(project.details.iter().map(|x| (x.id, &x.name))),
             Self::OperatingCases => pairs(project.operating_cases.iter().map(|x| (x.id, &x.name))),
             Self::AirHandlingUnits => {
                 pairs(project.air_handling_units.iter().map(|x| (x.id, &x.name)))
@@ -112,6 +116,7 @@ impl Page {
             Place::Plant => Self::Plant,
             Place::Construction(id) => Self::Item(List::Constructions, id),
             Place::WindowType(id) => Self::Item(List::WindowTypes, id),
+            Place::Detail(id) => Self::Item(List::Details, id),
             Place::OperatingCase(id) => Self::Item(List::OperatingCases, id),
             Place::AirHandlingUnit(id) => Self::Item(List::AirHandlingUnits, id),
             Place::Zone(id) => Self::Item(List::Zones, id),

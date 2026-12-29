@@ -2,8 +2,11 @@
 
 use std::path::{Path, PathBuf};
 
+use dygn_core::climate::{Climate, DesignWinter};
 use dygn_core::file::EXTENSION;
 use dygn_core::model::ClimateChoice;
+use dygn_smhi::year::{FIRST_YEAR, actual_year};
+use dygn_smhi::{Client, Position, SmhiError};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::menu::AppMenuBar;
@@ -18,7 +21,7 @@ use gpui_kit::{
     Action, AnyView, App, AppContext as _, AsyncWindowContext, Context, Entity, FocusHandle,
     Focusable as _, FontWeight, InteractiveElement as _, IntoElement, KeyBinding, Menu, MenuItem,
     ParentElement as _, PathPromptOptions, PromptLevel, Render, SharedString, Styled as _,
-    Subscription, WeakEntity, Window, WindowOptions, actions, div, px, size,
+    Subscription, Task, WeakEntity, Window, WindowOptions, actions, div, px, size,
 };
 use rust_i18n::t;
 
@@ -44,6 +47,7 @@ actions!(
         Save,
         SaveAs,
         ChooseClimate,
+        FetchYear,
         ExportReport,
         ExportHours,
         Undo,
@@ -79,6 +83,8 @@ pub struct MainWindow {
     focusable: Vec<(SharedString, FocusHandle)>,
     /// A file is being chosen, read or written. One at a time.
     is_busy: bool,
+    /// The weather of a year is on its way. Dropping the task gives it up.
+    fetching: Option<(i32, Task<()>)>,
     _subscriptions: Vec<Subscription>,
     page_subscription: Option<Subscription>,
 }
@@ -128,6 +134,7 @@ pub fn init(cx: &mut App) {
                     MenuItem::action(tr("menu.redo"), Redo),
                     MenuItem::separator(),
                     MenuItem::action(tr("menu.climate"), ChooseClimate),
+                    MenuItem::action(tr("menu.fetch_year"), FetchYear),
                 ],
             ),
             menu(
@@ -209,6 +216,7 @@ impl MainWindow {
                 navigation_focus,
                 focusable: Vec::new(),
                 is_busy: false,
+                fetching: None,
                 _subscriptions: subscriptions,
                 page_subscription: None,
                 session,
@@ -394,6 +402,7 @@ impl MainWindow {
     /// Asks where a new file should be. `None` when the user changes their mind.
     async fn ask_where(
         this: &WeakEntity<Self>,
+        name: Option<String>,
         ending: &str,
         cx: &mut AsyncWindowContext,
     ) -> Result<Option<PathBuf>, SharedString> {
@@ -405,10 +414,8 @@ impl MainWindow {
                 .and_then(Path::parent)
                 .map(Path::to_owned);
             let directory = directory.or_else(std::env::home_dir).unwrap_or_default();
-            let name: String = session
-                .project()
-                .info
-                .name
+            let name: String = name
+                .unwrap_or_else(|| session.project().info.name.clone())
                 .chars()
                 .map(|c| {
                     if r#"\/:*?"<>|"#.contains(c) || c.is_control() {
@@ -463,7 +470,7 @@ impl MainWindow {
                 }
                 path
             }
-            None => match Self::ask_where(this, EXTENSION, cx).await? {
+            None => match Self::ask_where(this, None, EXTENSION, cx).await? {
                 Some(path) => path,
                 None => return Ok(false),
             },
@@ -528,7 +535,10 @@ impl MainWindow {
     fn on_new(&mut self, _: &NewProject, window: &mut Window, cx: &mut Context<Self>) {
         self.run(window, cx, async |this, cx| {
             if Self::settle(&this, cx).await? {
-                let _ = this.update(cx, |this, cx| this.session.update(cx, Session::start_new));
+                let _ = this.update(cx, |this, cx| {
+                    this.fetching = None;
+                    this.session.update(cx, Session::start_new);
+                });
             }
             Ok(())
         });
@@ -614,7 +624,10 @@ impl MainWindow {
             };
             this.update(cx, |this, cx| {
                 this.session
-                    .update(cx, |session, cx| session.open(&path, cx))
+                    .update(cx, |session, cx| session.open(&path, cx))?;
+                // It was for the building before.
+                this.fetching = None;
+                Ok(())
             })
             .unwrap_or(Ok(()))
             .map_err(|error| text::file_error(&error, "error.read_file"))
@@ -634,14 +647,111 @@ impl MainWindow {
             let Some(path) = answer.await? else {
                 return Ok(());
             };
-            let climate = ClimateChoice::File(path.to_string_lossy().into_owned());
-            let _ = this.update(cx, |this, cx| {
-                this.session.update(cx, |session, cx| {
-                    session.edit_layout(|project| project.site.climate = climate, cx);
+            let _ = this.update(cx, |this, cx| this.use_climate(&path, cx));
+            Ok(())
+        });
+    }
+
+    fn use_climate(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let climate = ClimateChoice::File(path.to_string_lossy().into_owned());
+        self.session.update(cx, |session, cx| {
+            session.edit_layout(|project| project.site.climate = climate, cx);
+            // The same file can hold something else now.
+            session.recalculate(cx);
+        });
+    }
+
+    /// Asks which year. The measured use of a building is compared with the weather it had.
+    fn on_fetch_year(&mut self, _: &FetchYear, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((year, _)) = &self.fetching {
+            let message = t!("fetch.already", year = year).into_owned();
+            Self::report_error(message.into(), window, cx);
+            return;
+        }
+        let this = cx.weak_entity();
+        let last_year = i32::from(jiff::Zoned::now().year()) - 1;
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let years = (FIRST_YEAR..=last_year).rev().map(|year| {
+                let this = this.clone();
+                Button::new(("year", year as u32))
+                    .label(year.to_string())
+                    .outline()
+                    .on_click(move |_, window, cx| {
+                        window.close_dialog(cx);
+                        let _ = this.update(cx, |this, cx| this.fetch_year(year, window, cx));
+                    })
+            });
+            dialog.title(tr("fetch.question")).width(px(460.0)).child(
+                v_flex()
+                    .gap_4()
+                    .child(label(tr("fetch.detail"), cx))
+                    .child(h_flex().flex_wrap().gap_2().children(years)),
+            )
+        });
+    }
+
+    /// Asks where the file should be, and then fetches the year while the user goes on working.
+    fn fetch_year(&mut self, year: i32, window: &mut Window, cx: &mut Context<Self>) {
+        let municipality = self.session.read(cx).project().site.municipality.clone();
+        let Some(winter) = DesignWinter::of(&municipality) else {
+            Self::report_error(tr("error.select_municipality"), window, cx);
+            return;
+        };
+        let place = Position {
+            latitude_deg: winter.latitude_deg,
+            longitude_deg: winter.longitude_deg,
+        };
+        self.run(window, cx, async move |this, cx| {
+            let name = format!("{municipality} {year}");
+            let Some(path) = Self::ask_where(&this, Some(name), "csv", cx).await? else {
+                return Ok(());
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                let task = cx.spawn_in(window, async move |this, cx| {
+                    let name = municipality.clone();
+                    let fetched = cx
+                        .background_spawn(
+                            async move { actual_year(&Client::new(), &name, place, year) },
+                        )
+                        .await;
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        this.fetching = None;
+                        this.year_arrived(year, &municipality, fetched, &path, window, cx);
+                    });
                 });
+                this.fetching = Some((year, task));
+                cx.notify();
             });
             Ok(())
         });
+    }
+
+    fn year_arrived(
+        &mut self,
+        year: i32,
+        municipality: &str,
+        fetched: Result<Climate, SmhiError>,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let written = fetched
+            .map_err(|error| text::weather_error(&error, year))
+            .and_then(|climate| {
+                std::fs::write(path, climate.to_library_csv([year; 12]))
+                    .map_err(|error| text::io_error("error.write_file", path, &error))
+            });
+        let is_still_there = self.session.read(cx).project().site.municipality == municipality;
+        match written {
+            Ok(()) if is_still_there => self.use_climate(path, cx),
+            Ok(()) => {
+                let path = path.display();
+                let message = t!("fetch.moved", name = municipality, year = year, path = path);
+                Self::report_error(message.into_owned().into(), window, cx);
+            }
+            Err(message) => Self::report_error(message, window, cx),
+        }
+        cx.notify();
     }
 
     fn on_save(&mut self, _: &Save, window: &mut Window, cx: &mut Context<Self>) {
@@ -681,7 +791,7 @@ impl MainWindow {
             }
         };
         self.run(window, cx, async move |this, cx| {
-            let Some(path) = Self::ask_where(&this, ending, cx).await? else {
+            let Some(path) = Self::ask_where(&this, None, ending, cx).await? else {
                 return Ok(());
             };
             std::fs::write(&path, content)
@@ -825,6 +935,10 @@ impl MainWindow {
             Status::Invalid(_) => tr("status.invalid"),
             Status::Failed(_) => tr("status.failed"),
         };
+        let fetching = self
+            .fetching
+            .as_ref()
+            .map(|(year, _)| SharedString::from(t!("status.fetching", year = year).into_owned()));
         let climate = session.calculation.as_ref().map(|c| {
             let mean = number(c.climate.mean_temperature_c(), 1);
             SharedString::from(
@@ -838,6 +952,7 @@ impl MainWindow {
         StatusBar::new()
             .left(label(state, cx))
             .left(label(climate.unwrap_or_default(), cx))
+            .left(label(fetching.unwrap_or_default(), cx))
             .right(label(file, cx))
     }
 }
@@ -848,7 +963,9 @@ impl Render for MainWindow {
         let title = self.page.title(self.session.read(cx).project());
         let has_wide_table = matches!(
             self.page,
-            Page::Flows | Page::Item(List::Zones | List::Constructions, _)
+            Page::Flows
+                | Page::Plant
+                | Page::Item(List::Zones | List::Constructions | List::Details, _)
         );
         let session = self.session.read(cx);
         let is_stale = self.page.is_result()
@@ -896,6 +1013,7 @@ impl Render for MainWindow {
             .on_action(cx.listener(Self::on_save))
             .on_action(cx.listener(Self::on_save_as))
             .on_action(cx.listener(Self::on_choose_climate))
+            .on_action(cx.listener(Self::on_fetch_year))
             .on_action(cx.listener(Self::on_export_report))
             .on_action(cx.listener(Self::on_export_hours))
             .on_action(cx.listener(|this, _: &Undo, _, cx| this.session.update(cx, Session::undo)))
@@ -932,7 +1050,122 @@ impl Render for MainWindow {
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::base::Root;
+    use gpui_kit::{AnyWindowHandle, TestAppContext};
+
     use super::*;
+
+    /// A window with the example in it.
+    fn opened(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<MainWindow>) {
+        cx.update(init);
+        let mut view = None;
+        let window = cx.open_window(size(px(1440.0), px(900.0)), |window, cx| {
+            let main = MainWindow::new(window, cx);
+            view = Some(main.clone());
+            Root::new(main, window, cx)
+        });
+        (window.into(), view.unwrap())
+    }
+
+    /// Lets the weather of a library place arrive as that of the building's municipality.
+    fn arrive(
+        (window, view): &(AnyWindowHandle, Entity<MainWindow>),
+        place: &str,
+        municipality: &str,
+        path: &Path,
+        cx: &mut TestAppContext,
+    ) {
+        let weather = Climate::from_library(place).unwrap();
+        cx.update_window(*window, |_, window, cx| {
+            view.update(cx, |view, cx| {
+                view.year_arrived(2024, municipality, Ok(weather), path, window, cx);
+            });
+        })
+        .unwrap();
+        cx.executor().allow_parking();
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+    }
+
+    fn messages(window: AnyWindowHandle, cx: &mut TestAppContext) -> usize {
+        cx.update_window(window, |_, window, cx| window.notifications(cx).len())
+            .unwrap()
+    }
+
+    #[gpui_kit::test]
+    fn weather_that_replaces_a_file_is_read_again(cx: &mut TestAppContext) {
+        let main = opened(cx);
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("2024.csv");
+        let session = main.1.read_with(cx, |view, _| view.session.clone());
+        let mean_c = |cx: &mut TestAppContext| {
+            session.read_with(cx, |session, _| {
+                let calculation = session.calculation.as_ref().unwrap();
+                calculation.climate.mean_temperature_c()
+            })
+        };
+        let place = session.read_with(cx, |s, _| s.project().site.municipality.clone());
+        arrive(&main, "malmo", &place, &path, cx);
+        let warm_c = mean_c(cx);
+        arrive(&main, "kiruna", &place, &path, cx);
+        assert!(mean_c(cx) < warm_c - 5.0);
+        assert_eq!(messages(main.0, cx), 0);
+    }
+
+    #[gpui_kit::test]
+    fn weather_for_another_place_is_kept_but_not_used(cx: &mut TestAppContext) {
+        let main = opened(cx);
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("2024.csv");
+        let session = main.1.read_with(cx, |view, _| view.session.clone());
+        let before = session.read_with(cx, |session, _| session.project().clone());
+        assert_ne!(before.site.municipality, "Kiruna");
+        arrive(&main, "kiruna", "Kiruna", &path, cx);
+        assert!(path.exists());
+        session.read_with(cx, |session, _| assert_eq!(session.project(), &before));
+        assert_eq!(messages(main.0, cx), 1);
+    }
+
+    #[gpui_kit::test]
+    fn a_running_fetch_is_never_dropped_silently(cx: &mut TestAppContext) {
+        let (window, view) = opened(cx);
+        let year = |cx: &mut TestAppContext| {
+            view.read_with(cx, |view, _| view.fetching.as_ref().map(|(year, _)| *year))
+        };
+        cx.update_window(window, |_, window, cx| {
+            view.update(cx, |view, cx| {
+                view.fetching = Some((2024, Task::ready(())));
+                view.on_fetch_year(&FetchYear, window, cx);
+                assert!(!window.has_active_dialog(cx));
+                view.on_open(&OpenProject, window, cx);
+            });
+        })
+        .unwrap();
+        assert_eq!(messages(window, cx), 1);
+
+        // A file that can't be opened leaves the building as it is, with its fetch.
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("villa.dygn");
+        std::fs::write(&path, "inte json").unwrap();
+        cx.run_until_parked();
+        cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
+        cx.run_until_parked();
+        assert_eq!(messages(window, cx), 2);
+        assert_eq!(year(cx), Some(2024));
+
+        let project = dygn_core::library::example_house();
+        std::fs::write(&path, dygn_core::file::to_text(&project).unwrap()).unwrap();
+        cx.update_window(window, |_, window, cx| {
+            view.update(cx, |view, cx| view.on_open(&OpenProject, window, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
+        cx.run_until_parked();
+        assert_eq!(year(cx), None);
+    }
 
     #[test]
     fn a_name_gets_its_ending_even_with_points_in_it() {

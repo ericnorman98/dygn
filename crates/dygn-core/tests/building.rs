@@ -33,6 +33,7 @@ fn steady(temperature_c: f64) -> Climate {
         wind_direction_deg: 0.0,
         global_horizontal_w_m2: 0.0,
         direct_normal_w_m2: 0.0,
+        relative_humidity: None,
     };
     Climate {
         hours: vec![hour; 8760],
@@ -50,7 +51,10 @@ fn heat_in_equals_heat_out_every_month_and_over_the_year() {
         loss_w_m2k: 4.0,
         tank_l: 300.0,
     });
-    project.plant.cooling = Some(CoolingSource::Chiller { cop: 3.0 });
+    project.plant.cooling = Some(CoolingSource::Chiller {
+        cop: 3.0,
+        rated: None,
+    });
     project.operating_cases[0].cool_to_c = Some(24.0);
     let results = run(&project);
     for balance in results.months.iter().chain([&results.year]) {
@@ -153,7 +157,7 @@ fn each_improvement_lowers_the_heating() {
 fn solar_cells_only_replace_electricity_used_in_the_same_hour() {
     let without = run(&example_house());
     let mut project = example_house();
-    project.plant.solar_cells = Some(SolarCells {
+    project.plant.solar_cells.push(SolarCells {
         peak_power_w: 8000.0,
         orientation: SOUTH_45,
         performance_ratio: 0.85,

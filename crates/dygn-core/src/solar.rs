@@ -159,6 +159,7 @@ mod tests {
             latitude_deg,
             longitude_deg: 15.0,
             utc_offset_h: 1.0,
+            actual_year: None,
             hours: Vec::new(),
         }
     }
@@ -170,6 +171,7 @@ mod tests {
             wind_direction_deg: 0.0,
             global_horizontal_w_m2: global,
             direct_normal_w_m2: direct,
+            relative_humidity: None,
         }
     }
 

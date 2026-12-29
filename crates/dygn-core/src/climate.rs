@@ -1,6 +1,8 @@
 //! Typical-year climate, from the built-in Swedish library or EnergyPlus weather files (EPW), and the
 //! design winter temperatures of every municipality.
 
+use std::fmt::Write as _;
+
 use thiserror::Error;
 
 use crate::HOURS_PER_YEAR;
@@ -10,6 +12,10 @@ use crate::validate;
 /// https://www.boverket.se/sv/om-boverket/oppna-data/dvut-1991-2020/
 const DVUT: &str = include_str!("../data/dvut.csv");
 const DESIGN_DAYS: usize = 30;
+/// The place of 29 February among the days of a leap year, from 0.
+const LEAP_DAY: usize = 59;
+/// The code for no value in weather files (EPW data dictionary).
+const MISSING_HUMIDITY_PERCENT: f64 = 999.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Weather {
@@ -19,6 +25,8 @@ pub struct Weather {
     pub wind_direction_deg: f64,
     pub global_horizontal_w_m2: f64,
     pub direct_normal_w_m2: f64,
+    /// From 0 to 1. `None` in files that don't tell: then nothing is worked out about moisture.
+    pub relative_humidity: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -28,6 +36,8 @@ pub struct Climate {
     pub latitude_deg: f64,
     pub longitude_deg: f64,
     pub utc_offset_h: f64,
+    /// The year when this was the weather. `None` for a typical year.
+    pub actual_year: Option<i32>,
     pub hours: Vec<Weather>,
 }
 
@@ -39,6 +49,7 @@ pub enum Reading {
     WindDirection,
     GlobalRadiation,
     DirectRadiation,
+    Humidity,
 }
 
 #[derive(Debug, Error, PartialEq)]
@@ -72,30 +83,48 @@ macro_rules! library {
 
 library! {
     "arboga" => "Arboga",
+    "arvika" => "Arvika",
     "borlange" => "Borlänge",
+    "eskilstuna" => "Eskilstuna",
     "fagersta" => "Fagersta",
+    "gallivare" => "Gällivare",
+    "gavle" => "Gävle",
     "goteborg" => "Göteborg",
     "hallstahammar" => "Hallstahammar",
+    "haparanda" => "Haparanda",
+    "helsingborg" => "Helsingborg",
     "jonkoping" => "Jönköping",
     "kalmar" => "Kalmar",
     "karlstad" => "Karlstad",
     "kiruna" => "Kiruna",
     "kungsor" => "Kungsör",
     "koping" => "Köping",
+    "linkoping" => "Linköping",
+    "lulea" => "Luleå",
+    "lycksele" => "Lycksele",
     "malmo" => "Malmö",
+    "mora" => "Mora",
     "norberg" => "Norberg",
     "norrkoping" => "Norrköping",
+    "norrtalje" => "Norrtälje",
+    "ronneby" => "Ronneby",
     "sala" => "Sala",
+    "skelleftea" => "Skellefteå",
     "skinnskatteberg" => "Skinnskatteberg",
     "stockholm" => "Stockholm",
     "sundsvall" => "Sundsvall",
     "surahammar" => "Surahammar",
+    "sveg" => "Sveg",
+    "satenas" => "Såtenäs",
     "umea" => "Umeå",
     "uppsala" => "Uppsala",
+    "vilhelmina" => "Vilhelmina",
     "visby" => "Visby",
+    "vastervik" => "Västervik",
     "vasteras" => "Västerås",
     "vaxjo" => "Växjö",
     "orebro" => "Örebro",
+    "ornskoldsvik" => "Örnsköldsvik",
     "ostersund" => "Östersund",
 }
 
@@ -209,7 +238,7 @@ impl Climate {
     }
 
     fn from_library_csv(csv: &str) -> Result<Self, ClimateError> {
-        let mut lines = csv.lines().enumerate();
+        let mut lines = csv.trim_end().lines().enumerate();
         let mut header = |key: &str| -> Result<(usize, Vec<&str>), ClimateError> {
             let (line, text) = lines
                 .next()
@@ -226,25 +255,36 @@ impl Climate {
         let (line, cells) = header("longitude_deg")?;
         let [longitude_deg] = numbers(line, &cells)?;
         let source = header("source")?.1.concat();
-        header("chosen_years")?;
+        let (line, cells) = header("chosen_years")?;
+        let years: Option<Vec<i32>> = cells.iter().map(|cell| cell.trim().parse().ok()).collect();
+        let years: [i32; 12] = years
+            .and_then(|years| years.try_into().ok())
+            .ok_or_else(|| malformed(line, "expected a year for each month"))?;
         header("temperature_c")?;
 
         let mut hours = Vec::with_capacity(HOURS_PER_YEAR);
         for (line, text) in lines {
             let cells: Vec<&str> = text.split(';').collect();
+            let (humidity, cells) = cells
+                .split_last()
+                .ok_or_else(|| malformed(line, "the row is empty"))?;
             let [
                 temperature_c,
                 wind_speed_m_s,
                 wind_direction_deg,
                 global_horizontal_w_m2,
                 direct_normal_w_m2,
-            ] = numbers(line, &cells)?;
+            ] = numbers(line, cells)?;
             let hour = Weather {
                 temperature_c,
                 wind_speed_m_s,
                 wind_direction_deg,
                 global_horizontal_w_m2,
                 direct_normal_w_m2,
+                relative_humidity: match humidity.trim() {
+                    "" => None,
+                    percent => Some(number(line, percent)? / 100.0),
+                },
             };
             validate::weather(&hour).map_err(|reading| bad(line, reading))?;
             hours.push(hour);
@@ -255,16 +295,54 @@ impl Climate {
             latitude_deg,
             longitude_deg,
             utc_offset_h: 1.0,
+            // A typical year is put together from months of different years.
+            actual_year: years.iter().all(|y| *y == years[0]).then_some(years[0]),
             hours,
         }
         .checked()
     }
 
-    /// Opens a weather file from its bytes. Older programs write names such as Växjö in Latin-1.
-    pub fn from_epw_file(content: &[u8]) -> Result<Self, ClimateError> {
-        match std::str::from_utf8(content) {
-            Ok(text) => Self::from_epw(text.trim_start_matches('\u{feff}')),
-            Err(_) => Self::from_epw(&content.iter().copied().map(char::from).collect::<String>()),
+    /// The climate as a file of Dygn's own kind. `chosen_years` tells which year each month is from.
+    pub fn to_library_csv(&self, chosen_years: [i32; 12]) -> String {
+        let mut csv = format!(
+            "name;{}\nlatitude_deg;{}\nlongitude_deg;{}\nsource;{}\nchosen_years",
+            self.name, self.latitude_deg, self.longitude_deg, self.source
+        );
+        for year in chosen_years {
+            let _ = write!(csv, ";{year}");
+        }
+        csv += "\ntemperature_c;wind_speed_m_s;wind_direction_deg;global_horizontal_w_m2;direct_normal_w_m2;relative_humidity_percent\n";
+        for hour in &self.hours {
+            let humidity = hour
+                .relative_humidity
+                .map_or_else(String::new, |share| format!("{:.0}", share * 100.0));
+            let _ = writeln!(
+                csv,
+                "{:.1};{:.1};{:.0};{:.0};{:.0};{humidity}",
+                hour.temperature_c,
+                hour.wind_speed_m_s,
+                hour.wind_direction_deg,
+                hour.global_horizontal_w_m2,
+                hour.direct_normal_w_m2,
+            );
+        }
+        csv
+    }
+
+    /// Opens a weather file from its bytes: an EnergyPlus file, or one of Dygn's own. Older programs
+    /// write names such as Växjö in Latin-1.
+    pub fn from_file(content: &[u8]) -> Result<Self, ClimateError> {
+        let latin_1;
+        let text = if let Ok(text) = std::str::from_utf8(content) {
+            text.trim_start_matches('\u{feff}')
+        } else {
+            latin_1 = content.iter().copied().map(char::from).collect::<String>();
+            &latin_1
+        };
+        if text.starts_with("name;") {
+            Self::from_library_csv(text)
+        } else {
+            Self::from_epw(text)
         }
     }
 
@@ -307,6 +385,13 @@ impl Climate {
                 direct_normal_w_m2: value(14, Reading::DirectRadiation)?,
                 wind_direction_deg: value(20, Reading::WindDirection)?,
                 wind_speed_m_s: value(21, Reading::WindSpeed)?,
+                // 999 and an empty cell both mean that nobody measured it.
+                relative_humidity: match cells[8].trim() {
+                    "" => None,
+                    _ => Some(value(8, Reading::Humidity)?)
+                        .filter(|percent| *percent < MISSING_HUMIDITY_PERCENT)
+                        .map(|percent| percent / 100.0),
+                },
             };
             validate::weather(&weather).map_err(|reading| bad(line, reading))?;
             ending.push(weather);
@@ -330,6 +415,7 @@ impl Climate {
             latitude_deg: number(line, latitude)?,
             longitude_deg: number(line, longitude)?,
             utc_offset_h: number(line, offset)?,
+            actual_year: None,
             hours,
         }
         .checked()
@@ -342,6 +428,26 @@ impl Climate {
         } else {
             Err(ClimateError::WrongLength(self.hours.len()))
         }
+    }
+
+    /// Whether every hour tells how humid the air is.
+    pub fn knows_humidity(&self) -> bool {
+        self.hours.iter().all(|h| h.relative_humidity.is_some())
+    }
+
+    /// The weekday of a day of the year, both from 0, where 0 is Monday. A typical year starts on
+    /// a Monday. An actual year has its own weekdays, although 29 February is left out.
+    pub fn weekday(&self, day: usize) -> usize {
+        let Some(year) = self.actual_year else {
+            return day % 7;
+        };
+        let is_leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+        let is_after_leap_day = is_leap && day >= LEAP_DAY;
+        let before = i64::from(year) - 1;
+        // Year 1 started on a Monday in this calendar.
+        let new_year = before * 365 + before / 4 - before / 100 + before / 400;
+        let days = new_year + day as i64 + i64::from(is_after_leap_day);
+        days.rem_euclid(7) as usize
     }
 
     pub fn is_in_sweden(&self) -> bool {
@@ -431,7 +537,82 @@ mod tests {
             format!("\u{feff}{text}").into_bytes(),
             format!("{text}\r\n \r\n").into_bytes(),
         ] {
-            assert_eq!(Climate::from_epw_file(&content).unwrap(), expected);
+            assert_eq!(Climate::from_file(&content).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn humidity_is_read_when_somebody_has_measured_it() {
+        let text = epw(HOURS_PER_YEAR);
+        let climate = Climate::from_epw(&text).unwrap();
+        assert!(climate.knows_humidity());
+        assert_eq!(climate.hours[1].relative_humidity, Some(0.8));
+
+        let first = "2020,1,1,1,60,x,0.0,0,80,";
+        let with = |humidity: &str| {
+            let changed = first.replace("80", humidity);
+            Climate::from_epw(&text.replacen(first, &changed, 1))
+        };
+        for missing in ["999", "", " "] {
+            let climate = with(missing).unwrap();
+            assert_eq!(climate.hours[1].relative_humidity, None, "{missing:?}");
+            assert!(!climate.knows_humidity());
+        }
+        for wrong in ["-1", "130", "damp"] {
+            let expected = Err(ClimateError::BadReading {
+                line: 9,
+                reading: Reading::Humidity,
+            });
+            assert_eq!(with(wrong), expected, "{wrong}");
+        }
+    }
+
+    #[test]
+    fn a_climate_survives_being_saved_as_a_file_and_opened_again() {
+        let mut climate = Climate::from_library("lulea").unwrap();
+        climate.hours[5].relative_humidity = None;
+        let mut years = [2021; 12];
+        years[3] = 2017;
+        let file = climate.to_library_csv(years);
+        assert!(file.contains("\nchosen_years;2021;2021;2021;2017;"));
+        assert_eq!(Climate::from_file(file.as_bytes()), Ok(climate.clone()));
+        let with_blank_lines = format!("\u{feff}{file}\r\n\n");
+        assert_eq!(Climate::from_file(with_blank_lines.as_bytes()), Ok(climate));
+
+        let short: String = file.lines().take(100).map(|l| format!("{l}\n")).collect();
+        let error = Climate::from_file(short.as_bytes());
+        assert_eq!(error, Err(ClimateError::WrongLength(94)));
+    }
+
+    #[test]
+    fn an_actual_year_has_its_own_weekdays() {
+        let typical = Climate::from_library("lulea").unwrap();
+        assert_eq!((typical.actual_year, typical.weekday(8)), (None, 1));
+        let of = |year| {
+            let file = typical.to_library_csv([year; 12]);
+            Climate::from_file(file.as_bytes()).unwrap()
+        };
+        assert_eq!(of(2023).actual_year, Some(2023));
+        let [monday, thursday, friday, sunday] = [0, 3, 4, 6];
+        for (year, day, weekday) in [
+            (2023, 0, sunday),
+            (2023, 364, sunday),
+            (2024, 0, monday),
+            // 28 February and 1 March 2024, which are neighbours here.
+            (2024, 58, 2),
+            (2024, 59, friday),
+            (2024, 364, 1),
+            (2026, 0, thursday),
+        ] {
+            assert_eq!(of(year).weekday(day), weekday, "{year} {day}");
+        }
+        for wrong in ["", ";2021", ";a;b;c;d;e;f;g;h;i;j;k;l"] {
+            let file = typical.to_library_csv([2021; 12]);
+            let file = file.replacen(&";2021".repeat(12), wrong, 1);
+            assert!(matches!(
+                Climate::from_file(file.as_bytes()),
+                Err(ClimateError::Malformed { line: 5, .. })
+            ));
         }
     }
 

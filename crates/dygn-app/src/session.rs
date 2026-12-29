@@ -10,6 +10,7 @@ use dygn_core::doubts::{Doubt, doubts};
 use dygn_core::file::{self, FileError};
 use dygn_core::library::example_house;
 use dygn_core::model::{ClimateChoice, Project};
+use dygn_core::resolve::resolved;
 use dygn_core::results::{Results, calculate};
 use dygn_core::validate::{Finding, validate};
 use gpui_kit::{AppContext as _, Context, EntityId, SharedString, Task};
@@ -25,7 +26,10 @@ const COPY_PAUSE: Duration = Duration::from_secs(5);
 
 /// A finished year with everything the views need, for the project as it was then.
 pub struct Calculation {
+    /// With the areas and thermal bridges that had to be worked out.
     pub project: Project,
+    /// As it was typed in.
+    pub entered: Project,
     pub climate: Climate,
     pub results: Results,
     pub rules: Result<Compliance, ComplianceError>,
@@ -81,18 +85,21 @@ fn load_climate(
 ) -> Result<Climate, SharedString> {
     match choice {
         ClimateChoice::Library(id) => Climate::from_library(id),
-        ClimateChoice::File(path) => Climate::from_epw_file(&read_weather(path, project_file)?),
+        ClimateChoice::File(path) => Climate::from_file(&read_weather(path, project_file)?),
     }
     .map_err(|error| text::climate_error(&error))
 }
 
 fn work(project: Project, project_file: Option<&Path>) -> Result<Calculation, SharedString> {
     let climate = load_climate(&project.site.climate, project_file)?;
-    let results = calculate(&project, &climate).map_err(|_| text::tr("error.simulation"))?;
+    let entered = project;
+    let project = resolved(&entered).map_err(|error| text::simulation_error(&error))?;
+    let results = calculate(&project, &climate).map_err(|error| text::simulation_error(&error))?;
     let rules = check(&project, &climate, project.level);
-    let doubts = doubts(&project, &results);
+    let doubts = doubts(&entered, &results);
     Ok(Calculation {
         project,
+        entered,
         climate,
         results,
         rules,
@@ -313,7 +320,7 @@ impl Session {
         }
     }
 
-    fn recalculate(&mut self, cx: &mut Context<Self>) {
+    pub fn recalculate(&mut self, cx: &mut Context<Self>) {
         cx.notify();
         self.copy_unsaved_work(cx);
         let findings = validate(&self.project);

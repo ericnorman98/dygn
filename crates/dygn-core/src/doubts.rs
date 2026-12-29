@@ -2,9 +2,12 @@
 //! engineer should look twice.
 
 use crate::climate::LibraryPlace;
-use crate::model::{ClimateChoice, Exposure, Id, Project};
+use crate::model::{ClimateChoice, Construction, Exposure, Id, Part, Project, Zone};
+use crate::resolve::with_all_areas;
 use crate::results::Results;
+use crate::simulate::{ZoneHour, heated_from};
 use crate::solar::Orientation;
+use crate::validate::Place;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Doubt {
@@ -29,6 +32,37 @@ pub enum Doubt {
         zone: Id,
         warmest_c: f64,
     },
+    /// The same wall seems to be entered in both of the zones it separates.
+    PartitionTwice {
+        zone: Id,
+        other: Id,
+    },
+    /// The boreholes give so little that the water around them freezes.
+    ColdBoreholes {
+        coldest_c: f64,
+    },
+    /// The floor would get warmer than is comfortable to stand on.
+    HotFloor {
+        construction: Id,
+    },
+    /// Next to the heated floor, the zone has a heater that always keeps up and hides how slowly
+    /// the floor answers.
+    HeatedFloorNeverAlone {
+        zone: Id,
+    },
+    /// A window faces another way than the wall or roof that it sits in.
+    WindowFacesElsewhere {
+        zone: Id,
+        window: usize,
+    },
+    /// The fans speed up while the zone still needs heat, so the air has to be heated.
+    BoostWhileHeating {
+        zone: Id,
+    },
+    /// A cooler that is taken not to condense any water, though it is used.
+    DryCooling(Place),
+    /// Humidity matters, but nobody gives off any moisture indoors.
+    NoMoisture,
     /// The weather in the library isn't from the place nearest to the municipality.
     WeatherFromElsewhere {
         nearest: &'static str,
@@ -50,6 +84,12 @@ const WALL_TO_DEG: f64 = 120.0;
 /// Extraction a little above the supply is good practice. Twice as much is a typing mistake.
 const MOST_UNEVEN: f64 = 1.5;
 const TOO_HOT_C: f64 = 45.0;
+/// The brine leaves the pumps 3 K colder than it enters them, and ice grows around the pipes.
+const COLDEST_BRINE_C: f64 = -4.0;
+/// Between a window and the wall around it. A bay window can stand at an angle.
+const MOST_TURNED_DEG: f64 = 45.0;
+/// Makes the surface of a floor 29 °C in a room at 20 °C, the most where people stay (SS-EN 1264).
+const WARMEST_FLOOR_W_M2: f64 = 100.0;
 
 fn side(orientation: Orientation) -> Side {
     if orientation.tilt_deg < WALL_FROM_DEG {
@@ -70,11 +110,149 @@ fn has(project: &Project, wanted: Side) -> bool {
         Exposure::Ground { .. } => wanted != Side::Roof,
         // An attic, a garage or a crawl space: the project doesn't say which.
         Exposure::Unheated { .. } => true,
-        Exposure::Internal => false,
+        Exposure::Internal | Exposure::Zone { .. } => false,
     }) || windows.any(|window| side(window.orientation) == wanted)
 }
 
-pub fn doubts(project: &Project, results: &Results) -> Vec<Doubt> {
+/// Two zones can well have several walls in common, but hardly one from each side that is as large
+/// and built the same.
+fn partitions_entered_twice(project: &Project) -> Vec<Doubt> {
+    let between = |zone: &Zone, other: &Zone| -> Vec<(Id, f64)> {
+        let parts = zone.parts.iter();
+        parts
+            .filter(|part| part.exposure == Exposure::Zone { id: other.id })
+            .map(|part| (part.construction, part.area_m2))
+            .collect()
+    };
+    let mut doubts = Vec::new();
+    for (index, zone) in project.zones.iter().enumerate() {
+        for other in &project.zones[index + 1..] {
+            let seen_from_other = between(other, zone);
+            if between(zone, other)
+                .iter()
+                .any(|part| seen_from_other.contains(part))
+            {
+                doubts.push(Doubt::PartitionTwice {
+                    zone: zone.id,
+                    other: other.id,
+                });
+            }
+        }
+    }
+    doubts
+}
+
+fn heated_layers(project: &Project) -> Vec<Doubt> {
+    let heat_w_m2 = |part: &Part| {
+        let construction = project.construction(part.construction);
+        construction.map_or(0.0, Construction::full_heat_w_m2)
+    };
+    let is_floor = |part: &Part| match part.exposure {
+        Exposure::Ground { .. } => true,
+        Exposure::Outdoor(orientation) => side(orientation) == Side::Floor,
+        // It isn't known which way these face.
+        Exposure::Unheated { .. } | Exposure::Internal | Exposure::Zone { .. } => false,
+    };
+    let mut doubts = Vec::new();
+    for zone in &project.zones {
+        let too_hot = |part: &&Part| is_floor(part) && heat_w_m2(part) > WARMEST_FLOOR_W_M2;
+        for part in zone.parts.iter().filter(too_hot) {
+            let doubt = Doubt::HotFloor {
+                construction: part.construction,
+            };
+            if !doubts.contains(&doubt) {
+                doubts.push(doubt);
+            }
+        }
+    }
+    for (index, zone) in project.zones.iter().enumerate() {
+        let mut parts = project
+            .zones
+            .iter()
+            .enumerate()
+            .flat_map(|(owner, other)| other.parts.iter().map(move |part| (owner, part)));
+        let has_own = parts.any(|(owner, part)| {
+            heat_w_m2(part) > 0.0 && heated_from(project, owner, part) == index
+        });
+        if zone.max_heating_w.is_none() && has_own {
+            doubts.push(Doubt::HeatedFloorNeverAlone { zone: zone.id });
+        }
+    }
+    doubts
+}
+
+/// The angle between the directions that two surfaces face.
+fn between_deg(a: Orientation, b: Orientation) -> f64 {
+    let [(a_tilt, a_turn), (b_tilt, b_turn)] =
+        [a, b].map(|o| (o.tilt_deg.to_radians(), o.azimuth_deg.to_radians()));
+    let cosine =
+        a_tilt.cos() * b_tilt.cos() + a_tilt.sin() * b_tilt.sin() * (a_turn - b_turn).cos();
+    cosine.clamp(-1.0, 1.0).acos().to_degrees()
+}
+
+fn windows_and_fans(project: &Project) -> Vec<Doubt> {
+    let mut doubts = Vec::new();
+    for zone in &project.zones {
+        for (index, window) in zone.windows.iter().enumerate() {
+            let part = window.sits_in.and_then(|part| zone.parts.get(part));
+            if let Some(Exposure::Outdoor(orientation)) = part.map(|part| part.exposure)
+                && between_deg(orientation, window.orientation) > MOST_TURNED_DEG
+            {
+                doubts.push(Doubt::WindowFacesElsewhere {
+                    zone: zone.id,
+                    window: index,
+                });
+            }
+        }
+        let warmest_c = project
+            .cases_of(zone)
+            .map(|case| case.heat_to_c)
+            .fold(f64::NEG_INFINITY, f64::max);
+        if zone.boost.is_some_and(|boost| boost.from_c < warmest_c) {
+            doubts.push(Doubt::BoostWhileHeating { zone: zone.id });
+        }
+    }
+    doubts
+}
+
+/// Cooling and humidifiers whose moisture is left out. Only asked for where the weather file tells
+/// how humid it is outdoors, as nothing can be worked out otherwise.
+fn forgotten_moisture(project: &Project, results: &Results) -> Vec<Doubt> {
+    let zones = || project.zones.iter().zip(&results.simulation.zones);
+    let mut hours = zones().flat_map(|(_, hours)| hours);
+    if hours.any(|hour| hour.relative_humidity.is_none()) {
+        return Vec::new();
+    }
+    let mut doubts = Vec::new();
+    for (zone, hours) in zones() {
+        if zone.cooler_surface_c.is_none() && hours.iter().any(|hour| hour.cooling_w > 0.0) {
+            doubts.push(Doubt::DryCooling(Place::Zone(zone.id)));
+        }
+    }
+    for unit in &project.air_handling_units {
+        let cools = |(zone, hours): (&Zone, &Vec<ZoneHour>)| {
+            zone.air_handling_unit == Some(unit.id)
+                && hours.iter().any(|hour| hour.coil_cooling_w > 0.0)
+        };
+        if unit.coil_surface_c.is_none() && zones().any(cools) {
+            doubts.push(Doubt::DryCooling(Place::AirHandlingUnit(unit.id)));
+        }
+    }
+    let is_dry = |zone: &Zone| {
+        project
+            .cases_of(zone)
+            .all(|case| case.moisture_g_h_m2 == 0.0)
+    };
+    if project.needs_humidity() && project.zones.iter().all(is_dry) {
+        doubts.push(Doubt::NoMoisture);
+    }
+    doubts
+}
+
+/// Looks at a project as it was entered: once everything is worked out, it no longer tells which
+/// wall a window sits in.
+pub fn doubts(entered: &Project, results: &Results) -> Vec<Doubt> {
+    let project = &with_all_areas(entered);
     let mut doubts = Vec::new();
     for zone in &project.zones {
         let height_m = zone.air_volume_m3 / zone.floor_area_m2;
@@ -115,6 +293,8 @@ pub fn doubts(project: &Project, results: &Results) -> Vec<Doubt> {
             exhaust_l_s,
         });
     }
+    doubts.extend(partitions_entered_twice(project));
+    doubts.extend(windows_and_fans(entered));
     for (zone, hours) in project.zones.iter().zip(&results.simulation.zones) {
         let warmest_c = hours
             .iter()
@@ -127,6 +307,14 @@ pub fn doubts(project: &Project, results: &Results) -> Vec<Doubt> {
             });
         }
     }
+    let coldest_c = results.coldest_brine_c();
+    doubts.extend(
+        coldest_c
+            .filter(|coldest_c| *coldest_c < COLDEST_BRINE_C)
+            .map(|coldest_c| Doubt::ColdBoreholes { coldest_c }),
+    );
+    doubts.extend(heated_layers(project));
+    doubts.extend(forgotten_moisture(project, results));
     if let ClimateChoice::Library(id) = &project.site.climate
         && let Some(nearest) = LibraryPlace::nearest_to(&project.site.municipality)
         && nearest.id != id
@@ -161,6 +349,34 @@ mod tests {
     }
 
     #[test]
+    fn cooling_whose_condensation_is_left_out_is_pointed_out() {
+        let cooled = |p: &mut Project| {
+            p.operating_cases[0].cool_to_c = Some(23.0);
+            p.plant.cooling = Some(crate::model::CoolingSource::DistrictCooling);
+        };
+        assert_eq!(doubts_after(cooled), [Doubt::DryCooling(Place::Zone(1))]);
+        let with_coil = |p: &mut Project| {
+            cooled(p);
+            p.zones[0].cooler_surface_c = Some(12.0);
+            p.air_handling_units[0].cool_supply_to_c = Some(17.0);
+            p.operating_cases[0].moisture_g_h_m2 = 3.0;
+        };
+        assert_eq!(
+            doubts_after(with_coil),
+            [Doubt::DryCooling(Place::AirHandlingUnit(1))]
+        );
+        // Everything told, except that people give off moisture.
+        assert_eq!(
+            doubts_after(|p| {
+                with_coil(p);
+                p.air_handling_units[0].coil_surface_c = Some(10.0);
+                p.operating_cases[0].moisture_g_h_m2 = 0.0;
+            }),
+            [Doubt::NoMoisture]
+        );
+    }
+
+    #[test]
     fn typing_mistakes_are_pointed_out() {
         // A comma that was left out: 3900 m³ instead of 390.
         let height = doubts_after(|p| p.zones[0].air_volume_m3 *= 10.0);
@@ -173,6 +389,48 @@ mod tests {
             }
         });
         assert!(matches!(windows[0], Doubt::MostlyWindows { .. }));
+    }
+
+    #[test]
+    fn a_window_that_faces_another_way_than_its_wall_is_pointed_out() {
+        let turned = |azimuth_deg: f64, tilt_deg: f64| {
+            doubts_after(|p| {
+                let zone = &mut p.zones[0];
+                let facade = Orientation {
+                    tilt_deg: 90.0,
+                    azimuth_deg: 10.0,
+                };
+                let mut wall = zone.parts[0].clone();
+                wall.exposure = Exposure::Outdoor(facade);
+                wall.area_m2 = 100.0;
+                zone.parts.push(wall);
+                zone.windows[1].sits_in = Some(zone.parts.len() - 1);
+                zone.windows[1].orientation = Orientation {
+                    tilt_deg,
+                    azimuth_deg,
+                };
+            })
+        };
+        let doubt = Doubt::WindowFacesElsewhere { zone: 1, window: 1 };
+        // A few degrees across north are nothing.
+        assert!(!turned(350.0, 90.0).contains(&doubt));
+        assert!(turned(100.0, 90.0).contains(&doubt));
+        assert!(turned(10.0, 30.0).contains(&doubt));
+    }
+
+    #[test]
+    fn fans_that_speed_up_in_a_zone_that_needs_heat_are_pointed_out() {
+        let boosted_from = |from_c: f64| {
+            doubts_after(|p| {
+                p.zones[0].boost = Some(crate::model::Boost {
+                    largest_share: 2.0,
+                    from_c,
+                    to_c: 26.0,
+                });
+            })
+        };
+        assert_eq!(boosted_from(21.0), []);
+        assert_eq!(boosted_from(20.0), [Doubt::BoostWhileHeating { zone: 1 }]);
     }
 
     #[test]

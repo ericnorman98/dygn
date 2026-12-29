@@ -4,14 +4,22 @@
 //! describes the hour centred on its time.
 
 pub mod airflow;
+mod boreholes;
 pub mod climate;
+pub mod comfort;
 pub mod compliance;
 pub mod conduction;
+mod conduction_grid;
+pub mod costs;
+pub mod details;
 pub mod doubts;
 pub mod file;
 pub mod ground;
 pub mod library;
 pub mod model;
+pub mod moist_air;
+mod moisture;
+pub mod resolve;
 pub mod results;
 pub mod simulate;
 pub mod solar;

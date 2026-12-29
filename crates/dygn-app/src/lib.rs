@@ -10,6 +10,7 @@ rust_i18n::i18n!("locales", fallback = "sv");
 
 mod app;
 mod charts;
+mod detail;
 mod export;
 mod fields;
 mod figures;
@@ -25,7 +26,7 @@ mod session;
 mod text;
 mod theme;
 
-pub use app::{ExportReport, MainWindow, init, window_options};
+pub use app::{ExportReport, FetchYear, MainWindow, init, window_options};
 pub use nav::{List, Page};
 pub use recovery::folder as recovery_folder;
 pub use session::{Session, Status};

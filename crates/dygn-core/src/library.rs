@@ -4,9 +4,10 @@
 //! A real project replaces them with the declared values of the products used.
 
 use crate::model::{
-    AirHandlingUnit, Boiler, Category, ClimateChoice, Construction, Deductions, EnergyCarrier,
-    Exposure, HeatPump, HeatSource, Id, Info, Layer, Level, Material, OperatingCase, Part, Plant,
-    Project, Shading, Site, ThermalBridge, Window, WindowType, Zone,
+    AirHandlingUnit, Boiler, Category, ClimateChoice, Construction, Deductions, Detail,
+    DetailBlock, EnergyCarrier, Exposure, Fill, HeatPump, HeatSource, Id, Info, Layer, Level,
+    Material, OperatingCase, Part, Plant, Project, Shading, Site, ThermalBridge, Window,
+    WindowType, Zone,
 };
 use crate::solar::Orientation;
 
@@ -33,8 +34,12 @@ const MATERIALS: &[(&str, f64, f64, f64)] = &[
     ("Cellglas", 0.041, 115.0, 1000.0),
     ("Luftspalt 25 mm, oventilerad", 0.139, 0.0, 0.0),
     ("Stål", 50.0, 7800.0, 450.0),
+    ("Rostfritt stål", 17.0, 7900.0, 500.0),
+    ("Aluminium", 160.0, 2800.0, 880.0),
     ("Makadam", 2.0, 1800.0, 1000.0),
     ("Klinker", 1.3, 2300.0, 840.0),
+    ("Mark av sand eller grus", 2.0, 2000.0, 1000.0),
+    ("Mark av lera eller silt", 1.5, 1500.0, 2000.0),
 ];
 
 pub fn materials() -> Vec<Material> {
@@ -57,6 +62,7 @@ fn layers(list: &[(&str, f64)]) -> Vec<Layer> {
         .filter_map(|(name, thickness_m)| {
             let material = all.iter().find(|m| m.name == *name)?.clone();
             Some(Layer {
+                heated_w_m2: None,
                 material,
                 thickness_m: *thickness_m,
             })
@@ -175,6 +181,8 @@ pub fn operating_cases() -> Vec<OperatingCase> {
             building_electricity_w_m2: 0.0,
             people_w_m2: 1.1,
             hot_water_w_m2: 2.3,
+            moisture_g_h_m2: 0.0,
+            activity: None,
             ventilation_share: 1.0,
         },
         OperatingCase {
@@ -187,6 +195,8 @@ pub fn operating_cases() -> Vec<OperatingCase> {
             building_electricity_w_m2: 1.5,
             people_w_m2: 4.0,
             hot_water_w_m2: 0.8,
+            moisture_g_h_m2: 0.0,
+            activity: None,
             ventilation_share: 1.0,
         },
         OperatingCase {
@@ -199,6 +209,8 @@ pub fn operating_cases() -> Vec<OperatingCase> {
             building_electricity_w_m2: 0.3,
             people_w_m2: 0.0,
             hot_water_w_m2: 0.1,
+            moisture_g_h_m2: 0.0,
+            activity: None,
             ventilation_share: 0.2,
         },
     ]
@@ -214,10 +226,14 @@ pub fn air_handling_units() -> Vec<AirHandlingUnit> {
         AirHandlingUnit {
             id,
             name: name.to_owned(),
+            recirculated_share: 0.0,
+            holds_outdoor_air: false,
             heat_recovery: recovery.map(|(share, _)| share),
+            moisture_recovery: 0.0,
             coldest_exhaust_c: recovery.map_or(PLATE_C, |(_, coldest_c)| coldest_c),
             heat_supply_to_c,
             cool_supply_to_c: None,
+            coil_surface_c: None,
             supply_fan_kw_per_m3_s: fans[0],
             exhaust_fan_kw_per_m3_s: fans[1],
         }
@@ -248,6 +264,47 @@ fn wall(azimuth_deg: f64) -> Orientation {
     }
 }
 
+/// A concrete floor that goes into the insulation of an outer wall, to start a drawing from.
+pub fn detail() -> Detail {
+    let block = |fill, [x_m, width_m, y_m, height_m]: [f64; 4]| DetailBlock {
+        fill,
+        x_m,
+        width_m,
+        y_m,
+        height_m,
+        z_m: 0.0,
+        depth_m: 1.0,
+    };
+    let all = materials();
+    let solid = |name: &str, place| {
+        let material = all.iter().find(|material| material.name == name)?;
+        Some(block(Fill::Solid(material.clone()), place))
+    };
+    let outdoors = Fill::Outdoors {
+        surface_m2k_w: 0.04,
+    };
+    let indoors = Fill::Indoors {
+        surface_m2k_w: 0.13,
+    };
+    Detail {
+        id: 1,
+        name: "Bjälklagskant i yttervägg".to_owned(),
+        is_point: false,
+        passes_partitions: true,
+        blocks: [
+            Some(block(outdoors, [0.0, 0.1, 0.0, 2.2])),
+            solid("Mineralull 36", [0.1, 0.2, 0.0, 2.2]),
+            solid("Betong", [0.3, 0.15, 0.0, 2.2]),
+            Some(block(indoors, [0.45, 1.0, 0.0, 2.2])),
+            solid("Betong", [0.2, 1.25, 1.0, 0.2]),
+        ]
+        .into_iter()
+        .flatten()
+        .collect(),
+        deductions: Vec::new(),
+    }
+}
+
 /// A made-up two-storey house of 160 m², 10 x 8 m, with a ground source heat pump.
 pub fn example_house() -> Project {
     let part = |name: &str, construction, area_m2, exposure, height_m| Part {
@@ -264,10 +321,12 @@ pub fn example_house() -> Project {
         orientation: wall(azimuth_deg),
         height_m: 2.5,
         horizon_deg: 10.0,
+        sits_in: None,
     };
     let bridge = |name: &str, psi_w_mk, length_m| ThermalBridge {
         name: name.to_owned(),
         psi_w_mk,
+        detail: None,
         length_m,
     };
     let zone = Zone {
@@ -321,8 +380,13 @@ pub fn example_house() -> Project {
         air_handling_unit: Some(1),
         supply_air_l_s: 54.0,
         exhaust_air_l_s: 56.0,
+        air_from: Vec::new(),
+        measures: Vec::new(),
+        boost: None,
         max_heating_w: None,
         max_cooling_w: None,
+        cooler_surface_c: None,
+        humidifier: None,
     };
     Project {
         level: Some(Level::NewNearlyZeroEnergy),
@@ -341,22 +405,26 @@ pub fn example_house() -> Project {
         window_types: window_types(),
         operating_cases: operating_cases(),
         air_handling_units: air_handling_units(),
+        details: Vec::new(),
         zones: vec![zone],
         deductions: Deductions::default(),
+        prices: None,
         plant: Plant {
-            heat_pump: Some(HeatPump {
+            heat_pumps: vec![HeatPump {
                 source: HeatSource::Ground { brine_c: 0.0 },
                 rated_heat_w: 5000.0,
                 rated_cop: 4.5,
                 rated_source_c: 0.0,
                 rated_supply_c: 35.0,
                 makes_hot_water: true,
-            }),
+            }],
+            boreholes: None,
             boiler: Boiler {
                 carrier: EnergyCarrier::Electricity,
                 efficiency: 1.0,
             },
             cooling: None,
+            free_cooling: None,
             supply_c_coldest: 38.0,
             supply_c_warmest: 24.0,
             hot_water_c: 55.0,
@@ -364,7 +432,8 @@ pub fn example_house() -> Project {
             circulation_loss_useful_share: 0.5,
             auxiliary_electricity_w: 30.0,
             solar_collector: None,
-            solar_cells: None,
+            solar_cells: Vec::new(),
+            battery: None,
         },
     }
 }

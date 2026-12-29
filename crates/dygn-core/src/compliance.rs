@@ -6,18 +6,21 @@
 use std::collections::BTreeMap;
 
 use crate::climate::{Climate, DesignWinter};
-use crate::conduction::u_value;
+use crate::conduction::{Slab, outward_share, u_value};
 use crate::ground::GroundFloor;
 pub use crate::model::Level;
 use crate::model::{
-    AirHandlingUnit, Category, EnergyCarrier, Exposure, Layer, OperatingCase, Part, Project, Zone,
+    AirHandlingUnit, Category, Construction, EnergyCarrier, Exposure, HumidifierHeat, Layer,
+    OperatingCase, Part, Project, ThermalBridge, Zone,
 };
-use crate::results::{Results, calculate};
+use crate::moist_air::{EVAPORATION_J_KG, at_relative_humidity_kg_kg, saturated_kg_kg};
+use crate::resolve::resolved;
+use crate::results::{Results, add_up};
 use crate::simulate::{
-    PassedOn, SETPOINT_EPSILON_K, SimulationError, SupplyAir, ZoneFlow, ZoneHour,
-    inner_surface_m2k_w, supply_air,
+    AIR_HEAT_J_KGK, PARTITION_M2K_W, PassedOn, SETPOINT_EPSILON_K, SimulationError, SupplyAir,
+    Transfer, ZoneFlow, ZoneHour, heated_from, inner_surface_m2k_w, simulate, supply_air,
 };
-use crate::systems::{ExhaustAir, run_heat_pump, supply_temperature_c};
+use crate::systems::{ExhaustAir, Sources, run_heat_pumps, supply_temperature_c};
 
 const MUNICIPALITIES: &str = include_str!("../data/municipalities.csv");
 const HOURS_PER_YEAR: f64 = 8760.0;
@@ -26,6 +29,15 @@ const AIR_WH_M3K: f64 = 0.335;
 /// The rules give no temperature for opening windows in summer, so the same is assumed for every
 /// building. Otherwise the energy figure would depend on the user's own habit.
 pub const AIRING_ABOVE_C: f64 = 24.0;
+/// Nor do they tell how much moisture people, cooking and washing give off, which matters where
+/// there are humidifiers or cooling that condenses water. About what a small family gives off in a
+/// house, or an office where everybody is at work.
+pub const MOISTURE_G_H_M2: f64 = 2.0;
+// Humidifying is not named in the rules either. It treats the air of the ventilation, which the
+// energy figure covers (chapter 1, section 8), so electricity for steam counts there. The electric
+// power only covers heating and hot water (section 15), so steam is left out of it. Heat from the
+// heating system counts in both, whatever it evaporates.
+const MOST_FLOW_STEPS: usize = 100;
 /// Atemp only counts space meant to be heated to more than this (chapter 1, section 5).
 pub(crate) const COLDEST_COUNTED_C: f64 = 10.0;
 
@@ -100,6 +112,9 @@ pub enum ComplianceError {
     UnknownMunicipality(String),
     #[error("the weather is not from Sweden")]
     ForeignClimate,
+    /// 1 kap. 9 § asks for the weather of a normal year.
+    #[error("{0} is not a normal year")]
+    ActualYear(i32),
     #[error("the conditioned area is below 50 m²")]
     BelowMinimumArea,
     #[error("the rules leave out every zone")]
@@ -271,26 +286,90 @@ pub fn typical_use_in(project: &Project, zone: &Zone) -> Option<TypicalUse> {
     })
 }
 
+fn is_counted(zone: &Zone) -> bool {
+    zone.category != Category::NotCounted
+}
+
 /// The building without the zones that the rules leave out. The other zones keep their share, by
-/// area, of what the whole building has in common.
+/// area, of what the whole building has in common. What is left can border on zones that are gone,
+/// so it holds the installations and the areas but can't be simulated.
 fn counted(project: &Project) -> Project {
     let mut rest = project.clone();
-    rest.zones.retain(|z| z.category != Category::NotCounted);
+    rest.zones.retain(is_counted);
     let share = rest.floor_area_m2() / project.floor_area_m2();
     let plant = &mut rest.plant;
     plant.circulation_loss_w *= share;
     plant.auxiliary_electricity_w *= share;
-    if let Some(pump) = &mut plant.heat_pump {
+    for pump in &mut plant.heat_pumps {
         pump.rated_heat_w *= share;
+    }
+    if let Some(boreholes) = &mut plant.boreholes {
+        // Shorter boreholes answer nearly the same for each metre.
+        boreholes.depth_m *= share;
+    }
+    if let Some(cooling) = &mut plant.free_cooling {
+        cooling.max_power_w *= share;
     }
     if let Some(collector) = &mut plant.solar_collector {
         collector.area_m2 *= share;
         collector.tank_l *= share;
     }
-    if let Some(cells) = &mut plant.solar_cells {
+    for cells in &mut plant.solar_cells {
         cells.peak_power_w *= share;
     }
+    if let Some(battery) = &mut plant.battery {
+        battery.capacity_wh *= share;
+        battery.max_power_w *= share;
+    }
     rest
+}
+
+/// What a unit supplies, extracts, and at most sends back to the rooms, l/s.
+fn unit_flows_l_s(project: &Project, unit: &AirHandlingUnit) -> (f64, f64, f64) {
+    let zones = project.zones.iter();
+    let (supply, exhaust) = zones
+        .filter(|zone| zone.air_handling_unit == Some(unit.id))
+        .fold((0.0, 0.0), |(supply, exhaust), zone| {
+            (supply + zone.supply_air_l_s, exhaust + zone.exhaust_air_l_s)
+        });
+    let returned = f64::min(unit.recirculated_share * supply, exhaust);
+    (supply, exhaust, returned)
+}
+
+/// Raises the flows of the counted zones until as much air comes from outdoors as before, now
+/// that their units send some of it back.
+fn make_up_for_recirculation(project: &mut Project) {
+    for index in 0..project.air_handling_units.len() {
+        let id = Some(project.air_handling_units[index].id);
+        let wanted: Vec<(f64, f64)> = project
+            .zones
+            .iter()
+            .map(|zone| (zone.supply_air_l_s, zone.exhaust_air_l_s))
+            .collect();
+        // Once is enough, unless a zone that keeps its own flow is on the unit too.
+        for _ in 0..MOST_FLOW_STEPS {
+            let (supply, exhaust, returned) =
+                unit_flows_l_s(project, &project.air_handling_units[index]);
+            let through = supply.max(exhaust);
+            if through <= 0.0 {
+                break;
+            }
+            let rise = through / (through - returned);
+            let mut moved_l_s: f64 = 0.0;
+            for (zone, (supply, exhaust)) in project.zones.iter_mut().zip(&wanted) {
+                if is_counted(zone) && zone.air_handling_unit == id {
+                    moved_l_s = moved_l_s
+                        .max((supply * rise - zone.supply_air_l_s).abs())
+                        .max((exhaust * rise - zone.exhaust_air_l_s).abs());
+                    zone.supply_air_l_s = supply * rise;
+                    zone.exhaust_air_l_s = exhaust * rise;
+                }
+            }
+            if moved_l_s < 1e-9 {
+                break;
+            }
+        }
+    }
 }
 
 /// The same building at typical use. Retain the timing of installed equipment, including
@@ -307,15 +386,17 @@ pub fn with_typical_use(project: &Project) -> Project {
             // shortfall as an energy saving here would reward an undersized installation.
             zone.max_heating_w = None;
             zone.max_cooling_w = None;
+            // The rules set the flow, whatever the temperature.
+            zone.boost = None;
             // The flow ratio belongs to the installation, even when the schedule stops the fans.
             let flow = zone.supply_air_l_s.max(zone.exhaust_air_l_s);
             let wanted = use_.outdoor_air_l_sm2 * zone.floor_area_m2;
             if flow > 0.0 {
                 zone.supply_air_l_s *= wanted / flow;
                 zone.exhaust_air_l_s *= wanted / flow;
+                supply_l_s += zone.supply_air_l_s;
+                exhaust_l_s += zone.exhaust_air_l_s;
             }
-            supply_l_s += zone.supply_air_l_s;
-            exhaust_l_s += zone.exhaust_air_l_s;
             wanted_l_s += wanted;
         }
 
@@ -349,6 +430,8 @@ pub fn with_typical_use(project: &Project) -> Project {
                         air_out_above_c: own.air_out_above_c.map(|_| AIRING_ABOVE_C),
                         activity_electricity_w_m2: (use_.internal_load_w_m2 - lighting).max(0.0),
                         people_w_m2: 0.0,
+                        moisture_g_h_m2: MOISTURE_G_H_M2,
+                        activity: None,
                         hot_water_w_m2: use_.hot_water_kwh_m2 * 1000.0 / HOURS_PER_YEAR,
                         ventilation_share: 1.0,
                         ..own
@@ -362,11 +445,15 @@ pub fn with_typical_use(project: &Project) -> Project {
     let through_l_s = f64::max(supply_l_s, exhaust_l_s);
     if through_l_s > 0.0 {
         for zone in &mut typical.zones {
-            if zone.category != Category::NotCounted {
+            if is_counted(zone) {
                 zone.supply_air_l_s *= wanted_l_s / through_l_s;
                 zone.exhaust_air_l_s *= wanted_l_s / through_l_s;
             }
         }
+    }
+    make_up_for_recirculation(&mut typical);
+    for unit in &mut typical.air_handling_units {
+        unit.holds_outdoor_air = true;
     }
     typical
 }
@@ -380,13 +467,13 @@ pub struct Envelope {
 
 impl Envelope {
     /// The effective transmittance used for Um, including corrections and the boundary
-    /// on the other side. Internal partitions have no entry in the envelope.
+    /// on the other side. Walls and floors within the building have no entry in the envelope.
     pub fn part_u_w_m2k(project: &Project, part: &Part) -> Option<f64> {
         let construction = project.construction(part.construction)?;
         let slabs = construction.slabs();
         let extra = construction.extra_u_w_m2k;
         Some(match part.exposure {
-            Exposure::Internal => return None,
+            Exposure::Internal | Exposure::Zone { .. } => return None,
             Exposure::Outdoor(orientation) => {
                 u_value(
                     &slabs,
@@ -431,7 +518,7 @@ impl Envelope {
             envelope.loss_w_k += zone
                 .thermal_bridges
                 .iter()
-                .map(|b| b.psi_w_mk * b.length_m)
+                .map(ThermalBridge::loss_w_k)
                 .sum::<f64>();
         }
         envelope
@@ -475,7 +562,8 @@ fn effective_capacity_wh_k(project: &Project) -> f64 {
             let layers = &construction.layers;
             let thickness_m: f64 = layers.iter().map(|l| l.thickness_m).sum();
             // The two finishes can differ. Stop at the middle to count each layer only once.
-            let capacity = if part.exposure == Exposure::Internal {
+            let is_inside = matches!(part.exposure, Exposure::Internal | Exposure::Zone { .. });
+            let capacity = if is_inside {
                 face_wh_m2k(layers.iter().rev(), thickness_m / 2.0)
                     + face_wh_m2k(layers.iter(), thickness_m / 2.0)
             } else {
@@ -504,16 +592,23 @@ fn total_l_s(zones: &[Zone], flow: fn(&Zone) -> f64) -> f64 {
     zones.iter().map(flow).sum()
 }
 
+/// The building with the flows that the operating case of each zone asks of its fans.
+fn with_running_fans(project: &Project) -> Project {
+    let mut running = project.clone();
+    for zone in &mut running.zones {
+        let case = project.operating_case(zone.operating_case);
+        let share = case.map_or(1.0, |case| case.ventilation_share);
+        zone.supply_air_l_s *= share;
+        zone.exhaust_air_l_s *= share;
+    }
+    running
+}
+
 /// Nominal recovery for the time constant, before selecting the design temperature.
 fn air_loss_w_k(project: &Project) -> f64 {
     let recovered = |unit: &AirHandlingUnit| {
-        let zones = project.zones.iter();
-        let (supply, exhaust) = zones
-            .filter(|z| z.air_handling_unit == Some(unit.id))
-            .fold((0.0, 0.0), |(supply, exhaust), z| {
-                (supply + z.supply_air_l_s, exhaust + z.exhaust_air_l_s)
-            });
-        unit.heat_recovery.unwrap_or(0.0) * f64::min(supply, exhaust)
+        let (supply, exhaust, returned) = unit_flows_l_s(project, unit);
+        returned + unit.heat_recovery.unwrap_or(0.0) * (f64::min(supply, exhaust) - returned)
     };
     let supply = total_l_s(&project.zones, |z| z.supply_air_l_s);
     let exhaust = total_l_s(&project.zones, |z| z.exhaust_air_l_s);
@@ -522,85 +617,248 @@ fn air_loss_w_k(project: &Project) -> f64 {
     (supply.max(exhaust) - recovered + leaking) * 3.6 * AIR_WH_M3K
 }
 
-/// Electric power for heating and hot water at the design temperature, in watts. Every zone must
-/// have a typical use.
-fn electric_power_w(typical: &Project, design_c: f64) -> f64 {
-    let area_m2 = typical.floor_area_m2();
-    let plant = &typical.plant;
+/// Heat transfer coefficient of a wall between two zones, from room to room.
+pub fn partition_u_w_m2k(construction: &Construction) -> f64 {
+    u_value(&construction.slabs(), PARTITION_M2K_W, PARTITION_M2K_W) + construction.extra_u_w_m2k
+}
+
+/// Heat that zones give each other through their walls and floors, W per zone.
+fn to_zones_w(project: &Project, indoor_c: &[f64]) -> Vec<f64> {
+    let mut leaves_w = vec![0.0; project.zones.len()];
+    for (inner, zone) in project.zones.iter().enumerate() {
+        for part in &zone.parts {
+            let Exposure::Zone { id } = part.exposure else {
+                continue;
+            };
+            let (Some(outer), Some(construction)) = (
+                project.zone_index(id),
+                project.construction(part.construction),
+            ) else {
+                continue;
+            };
+            let passes_w = partition_u_w_m2k(construction)
+                * part.area_m2
+                * (indoor_c[inner] - indoor_c[outer]);
+            leaves_w[inner] += passes_w;
+            leaves_w[outer] -= passes_w;
+        }
+    }
+    leaves_w
+}
+
+/// What the heating inside floors, walls and ceilings has to give on top of what the zone needs,
+/// since some of it leaves the counted building instead, W. The zone's own heater covers the rest.
+fn lost_from_layers_w(project: &Project, zone: usize, needed_w: f64) -> f64 {
+    let (mut reaches_w, mut lost_w) = (0.0, 0.0);
+    for (owner, other) in project.zones.iter().enumerate() {
+        for part in &other.parts {
+            let Some(construction) = project.construction(part.construction) else {
+                continue;
+            };
+            let full_w = construction.full_heat_w_m2() * part.area_m2;
+            if full_w <= 0.0 || heated_from(project, owner, part) != zone {
+                continue;
+            }
+            let lost_share = lost_share(project, (owner, part), zone, construction);
+            reaches_w += full_w * (1.0 - lost_share);
+            lost_w += full_w * lost_share;
+        }
+    }
+    if reaches_w <= 0.0 {
+        return 0.0;
+    }
+    lost_w * (needed_w.max(0.0) / reaches_w).min(1.0)
+}
+
+/// The share of the heat released inside a part that leaves the counted building when nothing
+/// changes. `zone` is the one that it heats, and `owner` the one that it is entered in.
+fn lost_share(
+    project: &Project,
+    (owner, part): (usize, &Part),
+    zone: usize,
+    construction: &Construction,
+) -> f64 {
+    let slabs = construction.slabs();
+    let layers_m2k_w: f64 = slabs.iter().map(Slab::resistance_m2k_w).sum();
+    match part.exposure {
+        Exposure::Outdoor(orientation) => {
+            let inner = inner_surface_m2k_w(orientation.tilt_deg);
+            outward_share(&slabs, OUTER_SURFACE_M2K_W, inner)
+        }
+        Exposure::Unheated { .. } => {
+            let inner = inner_surface_m2k_w(90.0);
+            outward_share(&slabs, inner, inner)
+        }
+        Exposure::Ground { perimeter_m } => {
+            let inner = inner_surface_m2k_w(180.0);
+            let surfaces = inner + OUTER_SURFACE_M2K_W;
+            let conductivity = project.site.ground_conductivity_w_mk;
+            let floor = GroundFloor::new(
+                part.area_m2,
+                perimeter_m,
+                layers_m2k_w,
+                surfaces,
+                conductivity,
+            );
+            outward_share(&slabs, 1.0 / floor.u_w_m2k - layers_m2k_w - inner, inner)
+        }
+        Exposure::Internal => 0.0,
+        Exposure::Zone { id } => {
+            let outwards = outward_share(&slabs, PARTITION_M2K_W, PARTITION_M2K_W);
+            let behind = if owner == zone {
+                project.zone_index(id)
+            } else {
+                Some(owner)
+            };
+            let behind = behind.and_then(|behind| project.zones.get(behind));
+            // Whatever reaches another counted zone is of use there.
+            match behind.map(is_counted) {
+                Some(true) | None => 0.0,
+                Some(false) if owner == zone => outwards,
+                Some(false) => 1.0 - outwards,
+            }
+        }
+    }
+}
+
+/// Heat that the heating system gives a humidifier for the outdoor air in a zone, W. The air is
+/// taken to be saturated outdoors, as it nearly is on a cold day.
+fn evaporation_w(zone: &Zone, indoor_c: f64, outdoor_l_s: f64, design_c: f64) -> f64 {
+    let Some(humidifier) = zone
+        .humidifier
+        .filter(|humidifier| humidifier.heat == HumidifierHeat::HeatingSystem)
+    else {
+        return 0.0;
+    };
+    let wanted = at_relative_humidity_kg_kg(indoor_c, humidifier.lowest_relative_humidity);
+    let missing_kg_kg = (wanted - saturated_kg_kg(design_c)).max(0.0);
+    outdoor_l_s * 3.6 * AIR_WH_M3K / AIR_HEAT_J_KGK * missing_kg_kg * EVAPORATION_J_KG
+}
+
+/// Electric power for heating and hot water at the design temperature, in watts. `whole` is the
+/// building at typical use, and `counted` what is left of it without the zones left out. Those
+/// keep the temperature and the fans of their own use, and only matter for what they exchange with
+/// the others.
+/// `brine_c` is what the boreholes give then, when the project tells how they are made.
+fn electric_power_w(
+    whole: &Project,
+    counted: &Project,
+    design_c: f64,
+    brine_c: Option<f64>,
+) -> f64 {
+    let area_m2 = counted.floor_area_m2();
+    let plant = &counted.plant;
     let useful_w = plant.circulation_loss_w * plant.circulation_loss_useful_share;
     let mut water_w = plant.circulation_loss_w;
     let mut heating_w = 0.0;
-    let mut exhaust = Vec::with_capacity(typical.zones.len());
-    let zones: Vec<(&Zone, TypicalUse, ZoneFlow)> = typical
+    let mut exhaust = Vec::with_capacity(counted.zones.len());
+    let flows: Vec<ZoneFlow> = whole
         .zones
         .iter()
-        .filter_map(|zone| {
-            let use_ = typical_use_in(typical, zone)?;
-            let flow = ZoneFlow {
+        .map(|zone| {
+            let own = whole.operating_case(zone.operating_case);
+            let use_ = typical_use(zone.category);
+            // The references have been validated.
+            let heat_to_c = use_
+                .map(|u| u.heat_to_c)
+                .or(own.map(|case| case.heat_to_c))
+                .unwrap_or(f64::NAN);
+            ZoneFlow {
                 supply_l_s: zone.supply_air_l_s,
                 exhaust_l_s: zone.exhaust_air_l_s,
-                indoor_c: use_.heat_to_c,
-                heat_to_c: use_.heat_to_c,
-                cooled: use_.cool_to_c.is_some(),
-            };
-            Some((zone, use_, flow))
+                indoor_c: heat_to_c,
+                heat_to_c,
+                cooled: use_.is_some_and(|u| u.cool_to_c.is_some()),
+            }
         })
         .collect();
-    let surplus = |flow: &ZoneFlow| flow.supply_l_s - flow.exhaust_l_s;
-    let left_over: Vec<(f64, f64)> = zones
+    let indoor_c: Vec<f64> = flows.iter().map(|flow| flow.indoor_c).collect();
+    let to_zones_w = to_zones_w(whole, &indoor_c);
+    let transfers = Transfer::all(whole);
+    let left_over: Vec<(f64, f64)> = flows
         .iter()
-        .map(|(_, _, flow)| (surplus(flow), flow.indoor_c))
+        .enumerate()
+        .map(|(zone, flow)| {
+            let led_l_s = Transfer::net_l_s(&transfers, zone);
+            (flow.supply_l_s - flow.exhaust_l_s + led_l_s, flow.indoor_c)
+        })
         .collect();
     let passed_on = PassedOn::between(&left_over);
-    for (zone, use_, flow) in &zones {
-        let indoor_c = use_.heat_to_c;
+    for (index, (zone, flow)) in whole.zones.iter().zip(&flows).enumerate() {
+        let Some(use_) = typical_use_in(whole, zone) else {
+            continue;
+        };
+        let indoor_c = flow.indoor_c;
         let unit = zone
             .air_handling_unit
-            .and_then(|id| typical.air_handling_unit(id));
+            .and_then(|id| whole.air_handling_unit(id));
         let supply = match unit {
             Some(unit) => {
+                let zones = whole.zones.iter().zip(&flows);
                 let on_unit: Vec<ZoneFlow> = zones
-                    .iter()
-                    .filter(|(other, ..)| other.air_handling_unit == Some(unit.id))
-                    .map(|(_, _, flow)| *flow)
+                    .filter(|(other, _)| other.air_handling_unit == Some(unit.id))
+                    .map(|(_, flow)| *flow)
                     .collect();
                 supply_air(unit, &on_unit, design_c, AIR_WH_M3K * 3600.0)
             }
             None => SupplyAir::without_unit(design_c, indoor_c),
         };
-        exhaust.push((flow.exhaust_l_s, supply.exhaust_leaves_c));
+        exhaust.push(ExhaustAir {
+            flow_l_s: flow.exhaust_l_s * supply.leaving_share,
+            temperature_c: supply.exhaust_leaves_c,
+            // Little condenses from the dry air of a cold day, so it isn't counted on.
+            vapour_kg_kg: None,
+        });
 
-        let envelope = Envelope::of(typical, std::slice::from_ref(zone));
-        let from_zones_l_s = passed_on.to(surplus(flow));
-        let outdoor_l_s = flow.supply_l_s.max(flow.exhaust_l_s) - from_zones_l_s;
+        let envelope = Envelope::of(whole, std::slice::from_ref(zone));
         let w_k = |flow_l_s: f64| flow_l_s * 3.6 * AIR_WH_M3K;
-        let loss_w = (envelope.loss_w_k + w_k(outdoor_l_s + leakage_l_s(typical, zone)))
-            * (indoor_c - design_c)
-            + w_k(from_zones_l_s) * (indoor_c - passed_on.temperature_c);
+        let led_w: f64 = transfers
+            .iter()
+            .filter(|t| t.to == index)
+            .map(|t| w_k(t.flow_l_s) * (indoor_c - flows[t.from].indoor_c))
+            .sum();
+        let surplus_l_s = left_over[index].0;
+        let from_zones_l_s = passed_on.to(surplus_l_s);
         let supply_w_k = w_k(flow.supply_l_s);
+        let drawn_in_l_s = (-surplus_l_s).max(0.0) - from_zones_l_s;
+        let loss_w = (envelope.loss_w_k + w_k(drawn_in_l_s + leakage_l_s(whole, zone)))
+            * (indoor_c - design_c)
+            + supply.carried_w(supply_w_k, indoor_c, design_c)
+            + w_k(from_zones_l_s) * (indoor_c - passed_on.temperature_c)
+            + led_w
+            + to_zones_w[index];
         let gain_w = (use_.internal_load_w_m2 + useful_w / area_m2) * zone.floor_area_m2
             + supply.fan_k * supply_w_k;
         // The room can need no heat, but an installed supply heater still runs to its target.
         let need_w = loss_w - gain_w - supply_w_k * (supply.recovered_k - supply.cooling_k);
-        heating_w += need_w.max(supply_w_k * supply.heating_k);
+        let coil_w = supply_w_k * supply.heating_k;
+        heating_w += need_w.max(coil_w) + lost_from_layers_w(whole, index, need_w - coil_w);
+        let moisture_kept = unit
+            .filter(|unit| unit.heat_recovery.is_some())
+            .map_or(0.0, |unit| unit.moisture_recovery);
+        let dry_l_s = flow.supply_l_s * (1.0 - supply.recirculated_share) * (1.0 - moisture_kept)
+            + drawn_in_l_s
+            + leakage_l_s(whole, zone);
+        heating_w += evaporation_w(zone, indoor_c, dry_l_s, design_c);
         water_w += use_.hot_water_kwh_m2 * zone.floor_area_m2 * 1000.0 / HOURS_PER_YEAR;
     }
 
     let mut left_w = water_w + heating_w;
     let mut electricity_w = 0.0;
-    if let Some(pump) = &plant.heat_pump {
-        let exhaust = ExhaustAir::mix(exhaust.into_iter());
-        let supply_c = supply_temperature_c(plant, design_c, design_c);
-        let (water, heating, used) = run_heat_pump(
-            pump,
-            design_c,
-            exhaust,
-            (water_w, plant.hot_water_c),
-            (heating_w, supply_c),
-        );
-        left_w -= water + heating;
-        electricity_w += used;
-    }
+    let sources = Sources {
+        outdoor_c: design_c,
+        exhaust: ExhaustAir::mix(exhaust.into_iter()),
+        brine_c,
+    };
+    let supply_c = supply_temperature_c(plant, design_c, design_c);
+    let delivered = run_heat_pumps(
+        &plant.heat_pumps,
+        &sources,
+        (water_w, plant.hot_water_c),
+        (heating_w, supply_c),
+    );
+    left_w -= delivered.hot_water_w + delivered.heating_w;
+    electricity_w += delivered.electricity_w;
     if plant.boiler.carrier == EnergyCarrier::Electricity {
         electricity_w += left_w.max(0.0) / plant.boiler.efficiency;
     }
@@ -626,17 +884,24 @@ pub fn check_in_winter(
     winter: &DesignWinter,
     level: impl Into<Option<Level>>,
 ) -> Result<Compliance, ComplianceError> {
+    let project = &resolved(project)?;
     let level = crate::validate::for_compliance(project, level.into())?;
     let factor = geographic_factor(&project.site.municipality)
         .ok_or_else(|| ComplianceError::UnknownMunicipality(project.site.municipality.clone()))?;
     if !climate.is_in_sweden() {
         return Err(ComplianceError::ForeignClimate);
     }
+    if let Some(year) = climate.actual_year {
+        return Err(ComplianceError::ActualYear(year));
+    }
 
     // The envelope is judged as a whole, but energy and power without the zones left out.
     let whole = with_typical_use(project);
     let typical_project = counted(&whole);
-    let typical = calculate(&typical_project, climate)?;
+    let mut simulation = simulate(&whole, climate)?;
+    simulation.keep(whole.zones.iter().map(is_counted));
+    let typical = add_up(&typical_project, climate, simulation);
+    let coldest_brine_c = typical.coldest_brine_c();
     let area_m2 = typical_project.floor_area_m2();
     let weighted_energy: f64 = typical
         .bought
@@ -646,7 +911,8 @@ pub fn check_in_winter(
         .sum();
 
     let envelope = Envelope::of(project, &project.zones);
-    let loss_w_k = envelope.loss_w_k + air_loss_w_k(&whole);
+    let on_the_coldest_day = with_running_fans(&whole);
+    let loss_w_k = envelope.loss_w_k + air_loss_w_k(&on_the_coldest_day);
     let time_constant_h = effective_capacity_wh_k(project) / loss_w_k;
     let design_temperature_c = winter.temperature_c(time_constant_h);
     // Chapter 2 is for new buildings. When an existing one is altered, the limits for the
@@ -676,7 +942,12 @@ pub fn check_in_winter(
             limit: when_new(weighted(project, |z| mean_u_limit(z.category, storeys))),
         },
         electric_power: Requirement {
-            value: electric_power_w(&typical_project, design_temperature_c) / area_m2,
+            value: electric_power_w(
+                &on_the_coldest_day,
+                &typical_project,
+                design_temperature_c,
+                coldest_brine_c,
+            ) / area_m2,
             limit: when_new(weighted(&typical_project, |z| {
                 power_limit(z.category, area_m2, factor)
             })),
@@ -813,6 +1084,14 @@ mod tests {
             check(&project, &foreign, Level::Existing),
             Err(ComplianceError::ForeignClimate)
         ));
+        let last_year = Climate {
+            actual_year: Some(2025),
+            ..climate()
+        };
+        assert!(matches!(
+            check(&project, &last_year, Level::Existing),
+            Err(ComplianceError::ActualYear(2025))
+        ));
         project.site.municipality = "Atlantis".to_owned();
         assert!(matches!(
             check(&project, &climate(), Level::Existing),
@@ -827,7 +1106,7 @@ mod tests {
             .unwrap()
             .electric_power
             .value;
-        project.plant.heat_pump = None;
+        project.plant.heat_pumps.clear();
         project.plant.boiler.carrier = EnergyCarrier::Electricity;
         let direct = check(&project, &climate(), Level::Existing)
             .unwrap()

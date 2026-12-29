@@ -60,6 +60,16 @@ pub const SUPPLIED: &[Flow] = &[
         value: |b| b.boiler_heat,
     },
     Flow {
+        key: "condensation",
+        color: 0x0058_A6A6,
+        value: |b| b.condensation,
+    },
+    Flow {
+        key: "steam",
+        color: 0x00C7_6F9C,
+        value: |b| b.humidifier_electricity,
+    },
+    Flow {
         key: "from_storage",
         color: 0x00B8_B0A0,
         value: |b| b.from_storage.max(0.0),
@@ -149,6 +159,11 @@ pub const EMITTED: &[Flow] = &[
         value: |b| b.cooling,
     },
     Flow {
+        key: "humidification",
+        color: 0x00C7_6F9C,
+        value: |b| b.humidification,
+    },
+    Flow {
         key: "to_storage",
         color: 0x00B8_B0A0,
         value: |b| (-b.from_storage).max(0.0),
@@ -173,6 +188,11 @@ pub const ELECTRICITY: &[Flow] = &[
         value: |b| b.chiller_electricity,
     },
     Flow {
+        key: "free_cooling_electricity",
+        color: 0,
+        value: |b| b.free_cooling_electricity,
+    },
+    Flow {
         key: "fan_electricity",
         color: 0,
         value: |b| b.fan_electricity,
@@ -181,6 +201,11 @@ pub const ELECTRICITY: &[Flow] = &[
         key: "auxiliary_electricity",
         color: 0,
         value: |b| b.auxiliary_electricity,
+    },
+    Flow {
+        key: "humidifier_electricity",
+        color: 0,
+        value: |b| b.humidifier_electricity,
     },
     Flow {
         key: "building_electricity",
@@ -201,6 +226,16 @@ pub const ELECTRICITY: &[Flow] = &[
         key: "solar_cells_used",
         color: 0,
         value: |b| b.solar_cells_used,
+    },
+    Flow {
+        key: "solar_cells_activity",
+        color: 0,
+        value: |b| b.solar_cells_activity,
+    },
+    Flow {
+        key: "solar_cells_sold",
+        color: 0,
+        value: |b| b.solar_cells_sold,
     },
 ];
 
@@ -267,16 +302,27 @@ mod tests {
 
     #[test]
     fn the_electricity_rows_reconcile_to_purchases_with_electric_heat_and_cooling() {
-        use dygn_core::model::{CoolingSource, EnergyCarrier, SolarCells};
+        use dygn_core::model::{
+            CoolingSource, EnergyCarrier, FreeCooling, FreeCoolingSource, SolarCells,
+        };
 
         let mut project = example_house();
-        project.plant.heat_pump = None;
-        project.plant.cooling = Some(CoolingSource::Chiller { cop: 3.0 });
+        project.plant.heat_pumps.clear();
+        project.plant.cooling = Some(CoolingSource::Chiller {
+            cop: 3.0,
+            rated: None,
+        });
         project.operating_cases[0].cool_to_c = Some(23.0);
-        project.plant.solar_cells = Some(SolarCells {
+        project.plant.solar_cells.push(SolarCells {
             orientation: project.zones[0].windows[0].orientation,
             peak_power_w: 2000.0,
             performance_ratio: 0.8,
+        });
+        project.plant.free_cooling = Some(FreeCooling {
+            source: FreeCoolingSource::OutdoorAir,
+            max_power_w: 2000.0,
+            warmest_source_c: 18.0,
+            cop: 10.0,
         });
         let climate = Climate::from_library("goteborg").unwrap();
         for district in [false, true] {
@@ -287,14 +333,10 @@ mod tests {
             let results = calculate(&project, &climate).unwrap();
             let b = &results.year;
             assert!(b.boiler_heat > 0.0 && b.cooling > 0.0 && b.solar_cells_used > 0.0);
+            assert!(b.free_cooling_electricity > 0.0);
             let gross: f64 = ELECTRICITY
                 .iter()
-                .filter(|f| {
-                    !matches!(
-                        f.key,
-                        "solar_cells" | "solar_cells_used" | "activity_electricity"
-                    )
-                })
+                .filter(|f| !f.key.starts_with("solar_cells") && f.key != "activity_electricity")
                 .map(|f| (f.value)(b))
                 .sum();
             let purchased = results.bought.carrier(EnergyCarrier::Electricity);

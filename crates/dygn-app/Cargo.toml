@@ -17,6 +17,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1"
 dygn-core.workspace = true
+dygn-smhi.workspace = true
 gpui-kit = "1.2"
 jiff = "0.2"
 rust-i18n = "4"
@@ -25,6 +26,7 @@ rust-i18n = "4"
 embed-resource = "3"
 
 [dev-dependencies]
+serde_json.workspace = true
 gpui-kit = { version = "1.2", features = ["test-support"] }
 tempfile = "3"
 

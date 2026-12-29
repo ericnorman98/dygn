@@ -64,6 +64,12 @@ pub enum Section {
         rows: Vec<Row>,
         add: Edit,
     },
+    /// Something that isn't a field, such as a drawing.
+    View {
+        title: SharedString,
+        hint: SharedString,
+        view: AnyView,
+    },
 }
 
 /// Makes the cells of a form. Everything it makes reads and writes through the session.
@@ -221,6 +227,14 @@ impl<'a> Builder<'a> {
             title: tr(&format!("section.{title}")),
             hint: Some(tr(&format!("hint.{title}"))),
             cells,
+        });
+    }
+
+    pub fn view(&mut self, title: &str, view: impl Into<AnyView>) {
+        self.sections.push(Section::View {
+            title: tr(&format!("section.{title}")),
+            hint: tr(&format!("hint.{title}")),
+            view: view.into(),
         });
     }
 
@@ -468,6 +482,10 @@ impl Render for FormView {
                         .gap_3()
                         .child(heading(tr(&format!("section.{key}")), hint.clone(), app))
                         .child(self.table(key, columns, rows, add, app)),
+                    Section::View { title, hint, view } => v_flex()
+                        .gap_3()
+                        .child(heading(title.clone(), Some(hint.clone()), app))
+                        .child(view.clone()),
                 }
             }))
     }

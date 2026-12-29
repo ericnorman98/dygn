@@ -37,6 +37,7 @@ fn construction(id: u32, layers: &[(f64, f64, f64, f64)]) -> Construction {
         .iter()
         .map(
             |(thickness_m, conductivity_w_mk, density_kg_m3, specific_heat_j_kgk)| Layer {
+                heated_w_m2: None,
                 thickness_m: *thickness_m,
                 material: Material {
                     name: String::new(),
@@ -118,6 +119,7 @@ fn room(heavy: bool, windows_deg: [f64; 2]) -> Project {
             },
             height_m: 1.35,
             horizon_deg: 0.0,
+            sits_in: None,
         })
         .to_vec();
     zone.parts = [(0.0, 21.6), (90.0, 16.2), (180.0, 21.6), (270.0, 16.2)]
