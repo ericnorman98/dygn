@@ -7,7 +7,7 @@ use dygn_core::climate::{Climate, Weather};
 use crate::client::{Client, Observation, Position, Radiation, SmhiError};
 use crate::humidity::{Vapour, relative_humidity};
 use crate::series::{Hour, Series, hours_of_month, interpolated, latest};
-use crate::stations::Measured;
+use crate::stations::{Measured, Month};
 
 /// From here on STRÅNG gives within about a tenth of what SMHI's own sun stations measured over the
 /// year. In earlier years it is up to a fifth too low (2010) or too high (2017-2019).
@@ -15,7 +15,7 @@ pub const FIRST_YEAR: i32 = 2020;
 /// The sun of a day farther away than this says little.
 const MOST_DAYS_AWAY: i64 = 3;
 
-struct Month {
+struct Hours {
     temperature_c: Vec<f64>,
     wind_speed_m_s: Vec<f64>,
     wind_direction_deg: Vec<f64>,
@@ -24,8 +24,8 @@ struct Month {
     direct_w_m2: Vec<f64>,
 }
 
-impl Month {
-    fn hours(self) -> impl Iterator<Item = Weather> {
+impl Hours {
+    fn weather(self) -> impl Iterator<Item = Weather> {
         (0..self.temperature_c.len()).map(move |hour| Weather {
             temperature_c: self.temperature_c[hour],
             wind_speed_m_s: self.wind_speed_m_s[hour],
@@ -40,39 +40,50 @@ impl Month {
     }
 }
 
-/// Values for every hour, and the days that had to borrow from the days around them. STRÅNG lacks
-/// a few whole days in some years. A day gets the mean of the same hour on the nearest days that
-/// are known. `None` when they are too far away.
+/// Values for every hour, and the hours that had to borrow from the days around them. STRÅNG lacks
+/// a few whole days in some years. An hour gets the mean of the same hour on the nearest days that
+/// are known. `None` when they are too far away. The hours beside it are of no use, as the sun
+/// moves too far.
 fn without_gaps(
     series: &Series,
     hours: impl Iterator<Item = Hour>,
-) -> Option<(Vec<f64>, BTreeSet<i64>)> {
-    let mut filled_days = BTreeSet::new();
+) -> Option<(Vec<f64>, BTreeSet<Hour>)> {
+    let mut filled = BTreeSet::new();
     let known = |hour: Hour, step: Hour| {
         (1..=MOST_DAYS_AWAY).find_map(|days| series.get(&(hour + step * days * 24)).copied())
     };
     let values: Option<Vec<f64>> = hours
         .map(|hour| {
-            if let Some(value) = interpolated(series, hour) {
-                return Some(value);
+            if let Some(value) = series.get(&hour) {
+                return Some(*value);
             }
-            filled_days.insert(hour.div_euclid(24));
+            filled.insert(hour);
             Some(f64::midpoint(known(hour, -1)?, known(hour, 1)?))
         })
         .collect();
-    Some((values?, filled_days))
+    Some((values?, filled))
 }
 
-/// Tells about the borrowed days in the source of the climate, which the report shows.
-fn filled_text(days: usize) -> String {
-    match days {
-        0 => String::new(),
-        1 => ". Solstrålningen saknas för 1 dygn, som har fått medelvärdet av dygnen intill"
-            .to_owned(),
-        _ => format!(
-            ". Solstrålningen saknas för {days} dygn, som har fått medelvärdet av dygnen intill"
-        ),
+/// Tells what has been filled in the source of the climate, which the report shows.
+fn filled_text(radiation_h: usize, stations_h: usize) -> String {
+    let hours = |count: usize| match count {
+        1 => "1 timme".to_owned(),
+        _ => format!("{count} timmar"),
+    };
+    let mut text = String::new();
+    if radiation_h > 0 {
+        text += &format!(
+            ". Solstrålningen saknas under {}, som har fått medelvärdet av samma tid dygnen intill",
+            hours(radiation_h)
+        );
     }
+    if stations_h > 0 {
+        text += &format!(
+            ". Stationerna saknar något värde under {}, som har fyllts med timmarna intill",
+            hours(stations_h)
+        );
+    }
+    text
 }
 
 /// Fetches a year for a place. Every month comes from the nearest stations that measured all of it.
@@ -86,44 +97,41 @@ pub fn actual_year(
     let wind_speed = Measured::new(client, Observation::WindSpeed)?;
     let wind_direction = Measured::new(client, Observation::WindDirection)?;
     let vapour = Vapour::new(client)?;
-    // The first hour in Sweden belongs to the year before in UTC.
-    let radiation = |kind: Radiation| -> Result<Series, SmhiError> {
-        let mut series = client.radiation(place, kind, year - 1)?;
-        series.extend(client.radiation(place, kind, year)?);
-        Ok(series)
-    };
+    // Gaps beside New Year are filled from the days on both sides of it.
+    let radiation =
+        |kind: Radiation| client.radiation(place, kind, year, MOST_DAYS_AWAY.unsigned_abs() + 1);
     let global = radiation(Radiation::GlobalHorizontal)?;
     let direct = radiation(Radiation::DirectNormal)?;
 
     let mut stations = BTreeSet::new();
-    let mut filled_days = BTreeSet::new();
+    let mut filled_radiation = BTreeSet::new();
+    let mut filled_stations = BTreeSet::new();
     let mut hours = Vec::new();
     for month in 1..=12 {
+        let mut told = |found: Month| {
+            stations.insert(found.station);
+            filled_stations.extend(found.filled);
+            found.values
+        };
         let mut measured = |measured: &Measured, value: fn(&Series, Hour) -> Option<f64>| {
-            let (values, station) = measured.month(place, year, month, value)?;
-            stations.insert(station);
-            Ok::<_, SmhiError>(values)
+            measured.month(place, year, month, value).map(&mut told)
         };
         let mut radiation = |series: &Series| -> Result<Vec<f64>, SmhiError> {
             let hours = hours_of_month(year, month).into_iter().flatten();
             let (values, filled) =
                 without_gaps(series, hours).ok_or(SmhiError::NoRadiation(year))?;
-            filled_days.extend(filled);
+            filled_radiation.extend(filled);
             Ok(values)
         };
-        let month = Month {
+        let month = Hours {
             temperature_c: measured(&temperature, interpolated)?,
             wind_speed_m_s: measured(&wind_speed, interpolated)?,
             wind_direction_deg: measured(&wind_direction, latest)?,
             global_w_m2: radiation(&global)?,
             direct_w_m2: radiation(&direct)?,
-            vapour_pa: {
-                let (values, station) = vapour.month_pa(place, year, month)?;
-                stations.insert(station);
-                values
-            },
+            vapour_pa: told(vapour.month_pa(place, year, month)?),
         };
-        hours.extend(month.hours());
+        hours.extend(month.weather());
     }
     let stations: Vec<String> = stations.iter().map(u32::to_string).collect();
     Ok(Climate {
@@ -131,7 +139,7 @@ pub fn actual_year(
         source: format!(
             "Verkligt väder {year} från SMHI:s stationer {} och STRÅNG{}",
             stations.join(", "),
-            filled_text(filled_days.len())
+            filled_text(filled_radiation.len(), filled_stations.len())
         ),
         latitude_deg: place.latitude_deg,
         longitude_deg: place.longitude_deg,
@@ -166,11 +174,17 @@ mod tests {
 
         series.retain(|hour, _| !(3 * 24..5 * 24).contains(hour));
         let (values, filled) = without_gaps(&series, 0..240).unwrap();
-        assert_eq!(filled, BTreeSet::from([3, 4]));
+        assert_eq!(filled, (3 * 24..5 * 24).collect());
         assert_eq!(values.len(), 240);
         // Both lie between day 2 and day 5.
         assert_eq!((values[3 * 24 + 12], values[4 * 24 + 12]), (3.5, 3.5));
         assert_eq!(values[3 * 24 + 5], 0.0);
+
+        // Noon alone is missing. It isn't dark because the hours beside it are.
+        series.remove(&(7 * 24 + 12));
+        let (values, filled) = without_gaps(&series, 0..240).unwrap();
+        assert_eq!(values[7 * 24 + 12], 7.0);
+        assert!(filled.contains(&(7 * 24 + 12)));
 
         series.retain(|hour, _| !(3 * 24..7 * 24).contains(hour));
         assert!(without_gaps(&series, 0..240).is_none());
@@ -178,8 +192,10 @@ mod tests {
 
     #[test]
     fn the_source_tells_how_much_was_filled() {
-        assert_eq!(filled_text(0), "");
-        assert!(filled_text(1).contains("1 dygn"));
-        assert!(filled_text(4).contains("4 dygn"));
+        assert_eq!(filled_text(0, 0), "");
+        assert!(filled_text(1, 0).contains("Solstrålningen saknas under 1 timme,"));
+        let both = filled_text(48, 3);
+        assert!(both.contains("48 timmar") && both.contains("under 3 timmar"));
+        assert!(!filled_text(0, 3).contains("Solstrålningen"));
     }
 }

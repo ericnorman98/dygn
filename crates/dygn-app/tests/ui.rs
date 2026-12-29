@@ -8,7 +8,7 @@
 use std::time::Duration;
 
 use dygn_app::{List, MainWindow, Page, Session, Status, init};
-use dygn_core::model::ClimateChoice;
+use dygn_core::model::{ClimateChoice, HeatSource, Measure, Measured};
 use gpui_kit::base::Root;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
@@ -75,6 +75,16 @@ impl Opened {
         self.settle(cx);
     }
 
+    /// Picks the line below the current one in a list of choices.
+    fn choose_next(&self, field: &'static str, cx: &mut TestAppContext) {
+        self.act(cx, |window, cx| window.click(field, cx));
+        self.settle(cx);
+        for key in ["down", "enter"] {
+            self.act(cx, |window, cx| window.press(key, cx));
+            self.settle(cx);
+        }
+    }
+
     fn bought_kwh(&self, cx: &mut TestAppContext) -> f64 {
         self.view.read_with(cx, |view, cx| {
             let session = view.session().read(cx);
@@ -99,11 +109,25 @@ fn the_example_is_calculated_when_the_program_starts(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn every_page_can_be_drawn(cx: &mut TestAppContext) {
     let opened = open(cx);
+    let session = opened.view.read_with(cx, |view, _| view.session().clone());
+    session.update(cx, |session, cx| {
+        session.edit_layout(
+            |project| {
+                let line = dygn_core::library::detail();
+                let mut point = line.clone();
+                point.id = 2;
+                point.is_point = true;
+                project.details = vec![line, point];
+            },
+            cx,
+        );
+    });
+    opened.settle(cx);
     let lists = List::ALL
         .into_iter()
         .flat_map(|list| [Page::List(list), Page::Item(list, 1)]);
     for page in lists
-        .chain([Page::Project, Page::Plant])
+        .chain([Page::Item(List::Details, 2), Page::Project, Page::Plant])
         .chain(Page::RESULTS)
     {
         opened.show(page, cx);
@@ -131,6 +155,50 @@ fn a_changed_figure_gives_a_new_result_and_undo_brings_the_old_one_back(cx: &mut
         Some("21"),
         "the form shows the project again"
     );
+}
+
+#[gpui_kit::test]
+fn a_heat_pump_of_another_kind_keeps_what_was_typed(cx: &mut TestAppContext) {
+    let opened = open(cx);
+    let session = opened.view.read_with(cx, |view, _| view.session().clone());
+    opened.show(Page::Plant, cx);
+    opened.fill("heat_pumps-0-rated_heat", "11", cx);
+    opened.choose_next("heat_pumps-0-heat_source", cx);
+    session.read_with(cx, |session, _| {
+        let pump = &session.project().plant.heat_pumps[0];
+        assert_eq!(pump.source, HeatSource::OutdoorAir);
+        assert_eq!(pump.rated_source_c, 7.0);
+        assert_eq!(pump.rated_heat_w, 11_000.0);
+    });
+}
+
+#[gpui_kit::test]
+fn a_new_name_shows_at_once_where_it_can_be_chosen(cx: &mut TestAppContext) {
+    let opened = open(cx);
+    let session = opened.view.read_with(cx, |view, _| view.session().clone());
+    session.update(cx, |session, cx| {
+        session.edit_layout(
+            |project| {
+                let zone = &mut project.zones[0];
+                zone.windows[0].sits_in = Some(0);
+                zone.measures.push(Measure {
+                    of: Measured::Part(0),
+                    count: 1.0,
+                    width_m: 10.0,
+                    height_m: 5.0,
+                });
+            },
+            cx,
+        );
+    });
+    opened.show(Page::Item(List::Zones, 1), cx);
+    opened.fill("parts-0-name", "Gavel", cx);
+    for choice in ["windows-0-sits_in", "measures-0-measured"] {
+        let shown = opened.act(cx, |window, _| {
+            window.find(choice).value().map(str::to_owned)
+        });
+        assert_eq!(shown.as_deref(), Some("Gavel"), "{choice}");
+    }
 }
 
 #[gpui_kit::test]

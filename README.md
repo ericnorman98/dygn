@@ -58,7 +58,8 @@ visar dygnsmedelvärden. Välj en månad för att se timvärden för en zon. Und
 - Ventilation med värmeåtervinning, återluft, värme- och kylbatterier, flöde som följer
   rumstemperaturen, valda luftvägar mellan zoner samt vädring genom fönster.
 - Luftfuktighet, kondens i kylan och befuktning.
-- Golvvärme och andra rör eller kablar i ett skikt, med den extra värmeförlust som de ger.
+- Golvvärme och andra rör eller kablar i ett skikt, med den extra värmeförlust som de ger. Mellan två
+  zoner styrs värmen av den zon som får mest av den.
 - Flera värmepumper, borrhål vars temperatur följer uttaget, panna, fjärrvärme, kylmaskin vars
   köldfaktor kan följa vädret, frikyla, fjärrkyla, solfångare med ackumulatortank, solceller åt flera
   håll och batteri.
@@ -93,7 +94,8 @@ Dygn visar vad som behöver rättas om filen har värden som inte går att räkn
   hur många timmar lufttemperaturen underskrider värmebörvärdet eller överskrider kylbörvärdet
   i varje zon. Räkna med värme- och kylbatterier utöver rummets effektgränser.
 - Vid normalt brukande beräknas behovet för att hålla börvärdena utan rummens effektgränser.
-  Uteluftsflödet är konstant med bibehållen fördelning mellan till- och frånluft.
+  Uteluftsflödet och andelen återluft är konstanta med bibehållen fördelning mellan till- och
+  frånluft. Fukttillskottet från brukarna antas vara 2 g/h per m².
   Den fasta belysningen i allmänna utrymmen följer driftfallen. Övrig internlast fördelas jämnt över året så att
   medelvärdet av den totala internlasten motsvarar byggnadskategorins värde.
 - Vid normalt brukande öppnas fönster över 24 °C. I energibalansen styr driftfallen vädringen.
@@ -105,6 +107,9 @@ Dygn visar vad som behöver rättas om filen har värden som inte går att räkn
 - När kategorin saknar ett kylbörvärde används projektets egna kylbörvärden. Om en zon utan
   kylkälla överskrider kategorins kylbörvärde vid normalt brukande visar Dygn antalet timmar och
   avvaktar med E-talet tills det finns underlag för att uppskatta komfortkylan. Um och Pel visas ändå.
+- BFS 2026:9 nämner inte befuktning. Dygn räknar den som en del av ventilationen, så el till
+  ångbefuktare ingår i E-talet men inte i Pel. Värme från värmesystemet till vattenbefuktare ingår i
+  båda.
 - Solel som ett batteri flyttar till en senare timme räknas som använd i byggnaden på samma sätt som
   solel som används direkt.
 - Uteluft och varmvatten vid normalt brukande kan minskas för energieffektiva installationer
@@ -153,15 +158,17 @@ av komforten. Kravkontrollen godtar en klimatfil för en plats i Sverige, men in
 klimatfil. Då kan du jämföra beräkningen med uppmätt energianvändning. Åren börjar 2020, eftersom
 solstrålningen i STRÅNG avviker mer från SMHI:s mätningar tidigare år. Till skillnad från typåren rättas
 den inte mot solstationerna. Under 2020–2025 avviker årets solstrålning oftast med mindre än 5 % från den
-uppmätta, men i Kiruna är den upp till 12 % för låg. De dagar då solstrålning saknas får medelvärdet av
-dagarna intill, och rapporten visar hur många de är. Dygn använder nätet bara när du hämtar ett år.
+uppmätta, men i Kiruna är den upp till 12 % för låg. Timmar utan solstrålning får medelvärdet av samma
+tid dygnen intill. Saknar stationen ett värde i högst sex timmar fylls det med timmarna intill. Rapporten
+visar hur många timmar det gäller. Dygn använder nätet bara när du hämtar ett år.
 
 ### Typår
 
 Typåren bygger på SMHI:s stationsobservationer och solstrålning från modellen STRÅNG för perioden
 2006–2025, i Västmanland utom Sala 2010–2025. För varje kalendermånad väljs en representativ månad
 utifrån temperatur, solstrålning och vind. Luftfuktigheten för samma månad beräknas ur daggpunkten vid
-närmaste station som har mätt den. SMHI:s öppna data har licensen
+närmaste station som har mätt den. Luckor på högst sex timmar fylls med timmarna intill. SMHI:s öppna
+data har licensen
 [Creative Commons Erkännande 4.0](https://creativecommons.org/licenses/by/4.0/).
 
 I Västmanland mäter SMHI temperaturen varje timme bara i Sala. I Västerås mäts den morgon och kväll.

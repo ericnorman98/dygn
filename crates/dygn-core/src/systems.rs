@@ -19,7 +19,9 @@ const KELVIN: f64 = 273.15;
 const CAPACITY_PER_K: f64 = 0.025;
 /// Between the brine that enters a pump and leaves it at the rating point (SS-EN 14511).
 const BRINE_SPREAD_K: f64 = 3.0;
-const MOST_BRINE_STEPS: usize = 20;
+const MOST_BRINE_STEPS: usize = 40;
+/// Then the bounds are halved instead, for boreholes so short that the steps swing back and forth.
+const FREE_BRINE_STEPS: usize = 6;
 const SETTLED_BRINE_K: f64 = 1e-4;
 /// The years before have settled when the brine repeats itself to within this.
 const SETTLED_YEAR_K: f64 = 0.01;
@@ -167,6 +169,20 @@ impl ExhaustAir {
             * (AIR_HEAT_J_KGK * (self.temperature_c - coldest_c)
                 + condensed_kg_kg * EVAPORATION_J_KG)
     }
+
+    /// Its temperature when so much heat has been taken from it, down to `coldest_c` at most.
+    fn cooled_by_c(&self, taken_w: f64, coldest_c: f64) -> f64 {
+        let (mut low, mut high) = (coldest_c.min(self.temperature_c), self.temperature_c);
+        for _ in 0..30 {
+            let middle = f64::midpoint(low, high);
+            if self.heat_above_w(middle) > taken_w {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        high
+    }
 }
 
 /// What heat pumps can take heat from during an hour.
@@ -190,13 +206,21 @@ pub struct Delivered {
     pub from_exhaust_w: f64,
 }
 
+/// What the pumps before one have left of the exhaust air.
+#[derive(Clone, Copy)]
+struct AirLeft {
+    /// The temperature that the pump cools it from. Pumps that cool it equally far work side by
+    /// side, and start from the same.
+    starts_c: f64,
+    taken_w: f64,
+}
+
 /// Runs a heat pump for hot water first and then for the radiators, within its capacity. Both are
-/// needs in watts, with the temperature of the water. `taken_w` has already been taken from the
-/// exhaust air by other pumps.
+/// needs in watts, with the temperature of the water.
 fn run_heat_pump(
     pump: &HeatPump,
     sources: &Sources,
-    taken_w: f64,
+    air: AirLeft,
     hot_water: (f64, f64),
     heating: (f64, f64),
 ) -> Delivered {
@@ -204,8 +228,11 @@ fn run_heat_pump(
         HeatSource::OutdoorAir => (sources.outdoor_c, f64::INFINITY),
         HeatSource::Ground { brine_c } => (sources.brine_c.unwrap_or(brine_c), f64::INFINITY),
         HeatSource::ExhaustAir { coldest_c } => {
-            let source_c = f64::midpoint(sources.exhaust.temperature_c, coldest_c);
-            (source_c, sources.exhaust.heat_above_w(coldest_c) - taken_w)
+            let source_c = f64::midpoint(air.starts_c, coldest_c);
+            (
+                source_c,
+                sources.exhaust.heat_above_w(coldest_c) - air.taken_w,
+            )
         }
     };
     let capacity_w = pump.capacity_w(source_c);
@@ -257,11 +284,20 @@ pub fn run_heat_pumps(
     (water_w, water_c): (f64, f64),
     (heating_w, supply_c): (f64, f64),
 ) -> Delivered {
+    let mut starts_c = sources.exhaust.temperature_c;
+    let mut cooled_to_c: Option<f64> = None;
     pumps.iter().fold(Delivered::default(), |sum, pump| {
+        let taken_w = sum.from_exhaust_w;
+        if let HeatSource::ExhaustAir { coldest_c } = pump.source {
+            if let Some(before_c) = cooled_to_c.filter(|before_c| *before_c != coldest_c) {
+                starts_c = sources.exhaust.cooled_by_c(taken_w, before_c);
+            }
+            cooled_to_c = Some(cooled_to_c.map_or(coldest_c, |c| c.min(coldest_c)));
+        }
         let one = run_heat_pump(
             pump,
             sources,
-            sum.from_exhaust_w,
+            AirLeft { starts_c, taken_w },
             (water_w - sum.hot_water_w, water_c),
             (heating_w - sum.heating_w, supply_c),
         );
@@ -459,8 +495,9 @@ fn run_from_boreholes(
         fluid_c + load * BRINE_SPREAD_K / 2.0
     };
     let mut delivered = Delivered::default();
-    // The pumps give less from a colder ground, but only a little, so this soon settles.
-    for _ in 0..MOST_BRINE_STEPS {
+    // The pumps take less from a colder ground, so the answer lies between what has been tried.
+    let (mut least_w, mut most_w) = (0.0, f64::INFINITY);
+    for step in 0..MOST_BRINE_STEPS {
         let sources = Sources {
             brine_c: Some(brine_c(taken_w)),
             ..asked.sources
@@ -471,11 +508,23 @@ fn run_from_boreholes(
             (asked.water_w, plant.hot_water_c),
             (asked.hour.space_heating_w, asked.supply_c),
         );
-        let moved_k = (delivered.from_ground_w - taken_w).abs() * ground.cooling_k_w;
-        taken_w = delivered.from_ground_w;
-        if moved_k < SETTLED_BRINE_K {
+        let next_w = delivered.from_ground_w;
+        if (next_w - taken_w).abs() * ground.cooling_k_w < SETTLED_BRINE_K {
+            taken_w = next_w;
             break;
         }
+        if next_w > taken_w {
+            least_w = taken_w;
+        } else {
+            most_w = taken_w;
+        }
+        taken_w = if step < FREE_BRINE_STEPS && next_w > least_w && next_w < most_w {
+            next_w
+        } else if most_w.is_finite() {
+            f64::midpoint(least_w, most_w)
+        } else {
+            next_w
+        };
     }
     (delivered, brine_c(taken_w))
 }
@@ -713,6 +762,64 @@ mod tests {
         ];
         let more = run(&colder, indoor_air(50.0), 0.0, 9000.0);
         assert!((more.from_exhaust_w / one.from_exhaust_w - 21.0 / 16.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_pump_that_cools_the_air_further_starts_with_the_air_it_gets() {
+        let pumps = [10.0, 0.0].map(|coldest_c| pump(HeatSource::ExhaustAir { coldest_c }));
+        let first = run(&pumps[..1], indoor_air(100.0), 0.0, 9000.0);
+        let both = run(&pumps, indoor_air(100.0), 0.0, 9000.0);
+        let second_w = both.heating_w - first.heating_w;
+        let electricity_w = both.electricity_w - first.electricity_w;
+        assert!((second_w / electricity_w - pumps[1].cop(5.0, 35.0)).abs() < 1e-3);
+        // When the first has little to do, the air is still warm.
+        let small = HeatPump {
+            rated_heat_w: 100.0,
+            ..pumps[0].clone()
+        };
+        let both = run(&[small, pumps[1].clone()], indoor_air(100.0), 0.0, 9000.0);
+        assert!(both.electricity_w < 9000.0 / pumps[1].cop(9.9, 35.0));
+        // Humid air stays warmer, as it gives off the heat of what condenses too.
+        let humid = ExhaustAir {
+            vapour_kg_kg: Some(0.010),
+            ..indoor_air(100.0)
+        };
+        let dry_c = indoor_air(100.0).cooled_by_c(2000.0, -5.0);
+        assert!(humid.cooled_by_c(2000.0, -5.0) > dry_c + 1.0);
+        assert!((humid.heat_above_w(humid.cooled_by_c(2000.0, -5.0)) - 2000.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn boreholes_that_are_far_too_short_still_get_one_answer() {
+        let mut plant = crate::library::example_house().plant;
+        plant.heat_pumps = vec![HeatPump {
+            rated_heat_w: 12_000.0,
+            ..pump(GROUND)
+        }];
+        let asked = Asked {
+            hour: PlantHour {
+                space_heating_w: 15_000.0,
+                ..PlantHour::default()
+            },
+            water_w: 0.0,
+            supply_c: 35.0,
+            sources: Sources::default(),
+        };
+        for cooling_k_w in [0.0005, 0.003, 0.006, 0.012, 0.025] {
+            let ground = Ground {
+                unloaded_c: 8.0,
+                cooling_k_w,
+            };
+            let (given, brine_c) = run_from_boreholes(&plant, &asked, ground, 0.0);
+            let sources = Sources {
+                brine_c: Some(brine_c),
+                ..asked.sources
+            };
+            let needs = ((0.0, 55.0), (15_000.0, 35.0));
+            let again = run_heat_pumps(&plant.heat_pumps, &sources, needs.0, needs.1);
+            let moved_k = (again.from_ground_w - given.from_ground_w).abs() * cooling_k_w;
+            assert!(moved_k < 0.01, "{cooling_k_w}: {given:?} {again:?}");
+        }
     }
 
     #[test]

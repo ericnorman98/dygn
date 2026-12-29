@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 use std::ops::Range;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::conduction_grid::{Block, Medium, Solution, solve};
+use crate::conduction_grid::{Block, Medium, Settled, Solution, solve};
 use crate::model::{Detail, Fill};
 
 pub use crate::conduction_grid::Unsolved;
@@ -33,6 +33,9 @@ pub struct Outcome {
     /// All heat that passes for each degree: W/mK along a line, W/K for a point.
     pub coupling_w_k: f64,
     pub flanks: Vec<Flank>,
+    /// The length of what else parts indoors from outdoors, such as a window frame or a post
+    /// between two walls. Its heat is in the thermal bridge.
+    pub left_out_m: f64,
     /// Whether every part that is cut off has been deducted. Ground has no other side to find.
     pub is_closed: bool,
     /// The thermal bridge: ψ in W/mK along a line, χ in W/K for a point.
@@ -83,15 +86,26 @@ struct Crossing {
     /// The last cell of the room and the first of the solid, along the row.
     room: usize,
     surface: usize,
+    /// The first cell of the air outdoors.
+    outside: usize,
 }
 
 impl Crossing {
+    /// Whether it starts and ends where another does.
+    fn is_in_line_with(&self, other: &Self) -> bool {
+        self.room == other.room && self.surface == other.surface && self.outside == other.outside
+    }
+
     /// Whether it goes through the same building part as another, at the same place.
     fn continues_in(&self, other: &Self) -> bool {
-        self.room == other.room
-            && self.surface == other.surface
-            && (self.u_w_m2k / other.u_w_m2k - 1.0).abs() < SAME_U
+        self.is_in_line_with(other) && (self.u_w_m2k / other.u_w_m2k - 1.0).abs() < SAME_U
     }
+}
+
+/// A building part and the columns of the drawing that it goes on over.
+struct Reach {
+    crossing: Crossing,
+    columns: Range<usize>,
 }
 
 struct Row<'a> {
@@ -140,16 +154,17 @@ impl Row<'_> {
             let after = (index < count).then(|| air(self.medium(index))).flatten();
             match (before, after) {
                 (Some((a_c, a)), Some((b_c, b))) if a_c != b_c => {
-                    let (room, surface) = if a_c > b_c {
-                        (start - 1, start)
+                    let (room, surface, outside) = if a_c > b_c {
+                        (start - 1, start, index)
                     } else {
-                        (index, index - 1)
+                        (index, index - 1, start - 1)
                     };
                     let u_w_m2k = 1.0 / (a + self.resistance_m2k_w(start..index) + b);
                     crossings.push(Crossing {
                         u_w_m2k,
                         room,
                         surface,
+                        outside,
                     });
                 }
                 (Some((air_c, _)), None) | (None, Some((air_c, _))) if air_c == INDOORS_C => {
@@ -179,77 +194,137 @@ impl Edges<'_> {
         }
     }
 
-    /// The length over which something holds, from one side of the drawing and inwards.
-    fn length_m(
+    fn count(&self, across: usize) -> usize {
+        self.solution.counts()[across]
+    }
+
+    fn length_m(&self, across: usize, columns: &Range<usize>) -> f64 {
+        let edges_m = &self.solution.edges_m[across];
+        edges_m[columns.end] - edges_m[columns.start]
+    }
+
+    /// The columns where something holds, from one side of the drawing and inwards.
+    fn columns(
         &self,
         across: usize,
         from_end: bool,
         holds: impl Fn(usize) -> bool,
-    ) -> (f64, bool) {
-        let edges_m = &self.solution.edges_m[across];
-        let count = edges_m.len() - 1;
-        let columns = (0..count).map(|i| if from_end { count - 1 - i } else { i });
-        let held: Vec<usize> = columns.take_while(|column| holds(*column)).collect();
-        let length_m = held.iter().map(|c| edges_m[c + 1] - edges_m[*c]).sum();
-        (length_m, held.len() == count)
+    ) -> Range<usize> {
+        let count = self.count(across);
+        if from_end {
+            (0..count).rev().find(|c| !holds(*c)).map_or(0, |c| c + 1)..count
+        } else {
+            0..(0..count).find(|c| !holds(*c)).unwrap_or(count)
+        }
     }
 
-    /// The parts that the drawing is cut through at both ends of an axis, and whether some of them
-    /// can't be found.
-    fn across(&self, across: usize) -> (Vec<Flank>, bool) {
+    /// The parts that the drawing is cut through at both ends of an axis.
+    fn across(&self, across: usize) -> Found {
         let along = 1 - across;
-        let last = self.solution.counts()[across] - 1;
+        let count = self.count(across);
         let (first, first_open) = self.row(along, 0).crossings();
-        let (mut others, last_open) = self.row(along, last).crossings();
-        let mut flanks = Vec::new();
+        let (mut last, last_open) = self.row(along, count - 1).crossings();
+        let mut reaches = Vec::new();
+        let mut rest = Vec::new();
         for crossing in first {
-            let same = others.iter().position(|other| crossing.continues_in(other));
-            let (length_m, is_whole) = self.surface_m(&crossing, across, false);
-            let size = match same {
+            let same = last.iter().position(|other| crossing.continues_in(other));
+            let surface = self.surface(&crossing, across, false);
+            match same {
                 // The same wall on both sides, past a stud or the end of a floor.
-                Some(place) if is_whole || self.passes_partitions => {
-                    others.remove(place);
-                    self.length_m(across, false, |_| true).0
+                Some(place) if surface.len() == count || self.passes_partitions => {
+                    last.remove(place);
+                    reaches.push(Reach {
+                        crossing,
+                        columns: 0..count,
+                    });
                 }
-                None if is_whole => self.unchanged_m(&crossing, across, false),
-                _ => length_m,
-            };
-            flanks.push(Flank {
-                u_w_m2k: crossing.u_w_m2k,
-                size,
-            });
+                _ => rest.push(self.reach(crossing, across, false)),
+            }
         }
-        for crossing in others {
-            let (length_m, is_whole) = self.surface_m(&crossing, across, true);
-            let size = if is_whole {
-                self.unchanged_m(&crossing, across, true)
+        let mut last: Vec<Reach> = last
+            .into_iter()
+            .map(|crossing| self.reach(crossing, across, true))
+            .collect();
+        let mut shared_m = 0.0;
+        if let ([a], [b]) = (&rest[..], &last[..])
+            && self.passes_partitions
+            && self.is_partition(across, a, b)
+        {
+            // Two walls meet at it, and each is measured to its middle.
+            shared_m = self.length_m(across, &(a.columns.end..b.columns.start)) / 2.0;
+        }
+        rest.append(&mut last);
+        let flank = |reach: &Reach, more_m: f64| Flank {
+            u_w_m2k: reach.crossing.u_w_m2k,
+            size: self.length_m(across, &reach.columns) + more_m,
+        };
+        let flanks = reaches.iter().map(|reach| flank(reach, 0.0));
+        let flanks = flanks.chain(rest.iter().map(|reach| flank(reach, shared_m)));
+        let flanks = flanks.collect();
+        reaches.append(&mut rest);
+        Found {
+            flanks,
+            is_open: first_open || last_open,
+            left_out_m: if shared_m > 0.0 {
+                0.0
             } else {
-                length_m
-            };
-            flanks.push(Flank {
-                u_w_m2k: crossing.u_w_m2k,
-                size,
-            });
+                self.left_out_m(across, &reaches)
+            },
         }
-        (flanks, first_open || last_open)
     }
 
-    /// How far the surface towards the room goes on.
-    fn surface_m(&self, crossing: &Crossing, across: usize, from_end: bool) -> (f64, bool) {
-        self.length_m(across, from_end, |column| {
+    /// How far a part goes on: as long as the surface towards the room does, or as the layers
+    /// behind it stay the same when the surface goes all the way.
+    fn reach(&self, crossing: Crossing, across: usize, from_end: bool) -> Reach {
+        let surface = self.surface(&crossing, across, from_end);
+        let columns = if surface.len() == self.count(across) {
+            self.columns(across, from_end, |column| {
+                let (crossings, _) = self.row(1 - across, column).crossings();
+                crossings.iter().any(|other| crossing.continues_in(other))
+            })
+        } else {
+            surface
+        };
+        Reach { crossing, columns }
+    }
+
+    /// Where the surface towards the room goes on.
+    fn surface(&self, crossing: &Crossing, across: usize, from_end: bool) -> Range<usize> {
+        self.columns(across, from_end, |column| {
             let row = self.row(1 - across, column);
             air(row.medium(crossing.room)).is_some() && is_solid(row.medium(crossing.surface))
         })
     }
 
-    /// How far the layers behind the surface stay the same.
-    fn unchanged_m(&self, crossing: &Crossing, across: usize, from_end: bool) -> f64 {
-        let is_same = |column: usize| {
-            let (crossings, _) = self.row(1 - across, column).crossings();
-            crossings.iter().any(|other| crossing.continues_in(other))
-        };
-        self.length_m(across, from_end, is_same).0
+    /// Whether what stands between two parts only parts them: a floor or an inner wall that goes
+    /// on into the building, or a post in a wall that is in line on both sides of it. A window
+    /// frame is neither, and has a U-value of its own.
+    fn is_partition(&self, across: usize, a: &Reach, b: &Reach) -> bool {
+        let mut between = a.columns.end..b.columns.start;
+        let has_crossing = |column| !self.row(1 - across, column).crossings().0.is_empty();
+        a.crossing.is_in_line_with(&b.crossing) || !between.any(has_crossing)
     }
+
+    /// The length where solids part indoors from outdoors without belonging to a part that the
+    /// drawing is cut through.
+    fn left_out_m(&self, across: usize, reaches: &[Reach]) -> f64 {
+        (0..self.count(across))
+            .filter(|column| {
+                let (crossings, _) = self.row(1 - across, *column).crossings();
+                let is_in = |reach: &&Reach| reach.columns.contains(column);
+                crossings.len() > reaches.iter().filter(is_in).count()
+            })
+            .map(|column| self.length_m(across, &(column..column + 1)))
+            .sum()
+    }
+}
+
+/// What the drawing is cut through.
+struct Found {
+    flanks: Vec<Flank>,
+    /// Whether some part can't be found, as it has nothing on its other side.
+    is_open: bool,
+    left_out_m: f64,
 }
 
 /// The plane building part that a point sits in: the same at all four corners of the drawing.
@@ -284,20 +359,31 @@ fn plane_part(solution: &Solution) -> Option<Flank> {
     })
 }
 
-fn flanks(detail: &Detail, solution: &Solution) -> (Vec<Flank>, bool) {
+fn found(detail: &Detail, solution: &Solution) -> Found {
     if detail.is_point {
         let part = plane_part(solution);
-        return (part.into_iter().collect(), part.is_some());
+        return Found {
+            flanks: part.into_iter().collect(),
+            is_open: part.is_none(),
+            left_out_m: 0.0,
+        };
     }
     let edges = Edges {
         solution,
         passes_partitions: detail.passes_partitions,
     };
-    let (mut flanks, is_open) = edges.across(0);
-    let (others, others_open) = edges.across(1);
-    flanks.extend(others);
-    let is_closed = !flanks.is_empty() && !is_open && !others_open;
-    (flanks, is_closed)
+    let [mut one, other] = [0, 1].map(|across| edges.across(across));
+    one.flanks.extend(other.flanks);
+    Found {
+        is_open: one.flanks.is_empty() || one.is_open || other.is_open,
+        left_out_m: one.left_out_m + other.left_out_m,
+        flanks: one.flanks,
+    }
+}
+
+/// Heat that passes the parts on their own for each degree.
+fn own_w_k(flanks: &[Flank]) -> f64 {
+    flanks.iter().map(|flank| flank.u_w_m2k * flank.size).sum()
 }
 
 fn blocks(detail: &Detail) -> Vec<Block> {
@@ -394,15 +480,21 @@ impl Picture {
 }
 
 fn work_out(detail: &Detail) -> Result<Outcome, Unsolved> {
-    let solution = solve(&blocks(detail))?;
-    let coupling_w_k = solution.heat_from_w(INDOORS_C) / (INDOORS_C - OUTDOORS_C);
-    let (flanks, is_found) = flanks(detail, &solution);
-    let own: f64 = flanks.iter().map(|flank| flank.u_w_m2k * flank.size).sum();
     let given: f64 = detail
         .deductions
         .iter()
         .map(|deduction| deduction.value * deduction.size)
         .sum();
+    let between_k = INDOORS_C - OUTDOORS_C;
+    let Settled { solution, heat_w } = solve(&blocks(detail), |solution| {
+        (own_w_k(&found(detail, solution).flanks) + given) * between_k
+    })?;
+    let coupling_w_k = heat_w / between_k;
+    let Found {
+        flanks,
+        is_open,
+        left_out_m,
+    } = found(detail, &solution);
     let coldest_c = solution
         .surfaces()
         .filter(|surface| surface.air_c == INDOORS_C)
@@ -410,9 +502,10 @@ fn work_out(detail: &Detail) -> Result<Outcome, Unsolved> {
         .fold(INDOORS_C, f64::min);
     Ok(Outcome {
         coupling_w_k,
+        value_w_k: coupling_w_k - own_w_k(&flanks) - given,
         flanks,
-        is_closed: is_found || !detail.deductions.is_empty(),
-        value_w_k: coupling_w_k - own - given,
+        left_out_m,
+        is_closed: !is_open || !detail.deductions.is_empty(),
         temperature_factor: share(coldest_c),
         picture: picture(&solution),
     })
@@ -596,6 +689,56 @@ mod tests {
         let mut sizes: Vec<f64> = outcome.flanks.iter().map(|flank| flank.size).collect();
         sizes.sort_by(f64::total_cmp);
         assert!(close(sizes[0], 0.8) && close(sizes[1], 1.2) && sizes.len() == 2);
+    }
+
+    /// A wall with something 200 mm wide in the middle, and another wall above it.
+    fn two_walls(upper_w_mk: f64, middle: DetailBlock) -> Detail {
+        detail(vec![
+            block(YARD, [0.0, 0.0, 100.0, 2000.0]),
+            block(solid(0.036), [100.0, 0.0, 200.0, 1000.0]),
+            block(solid(upper_w_mk), [100.0, 1000.0, 200.0, 1000.0]),
+            block(ROOM, [300.0, 0.0, 1000.0, 2000.0]),
+            middle,
+        ])
+    }
+
+    #[test]
+    fn what_parts_two_walls_is_shared_by_them_even_when_they_differ() {
+        let post = block(solid(0.13), [100.0, 900.0, 200.0, 200.0]);
+        let floor = block(solid(1.7), [150.0, 900.0, 1150.0, 200.0]);
+        for middle in [post, floor] {
+            let same = outcome(&two_walls(0.036, middle.clone())).unwrap();
+            let nearly = outcome(&two_walls(0.0361, middle.clone())).unwrap();
+            assert_eq!((same.flanks.len(), nearly.flanks.len()), (1, 2));
+            assert!(nearly.flanks.iter().all(|flank| close(flank.size, 1.0)));
+            assert!((nearly.value_w_k / same.value_w_k - 1.0).abs() < 0.01);
+            assert_eq!((same.left_out_m, nearly.left_out_m), (0.0, 0.0));
+            let up_to = outcome(&Detail {
+                passes_partitions: false,
+                ..two_walls(0.0361, middle)
+            });
+            assert!(up_to.unwrap().flanks.iter().all(|f| close(f.size, 0.9)));
+        }
+    }
+
+    #[test]
+    fn a_window_frame_is_left_for_the_user_to_deduct() {
+        let pane = |y: f64, height: f64| block(solid(0.03), [200.0, y, 30.0, height]);
+        let mut window = detail(vec![
+            block(YARD, [0.0, 0.0, 200.0, 2000.0]),
+            block(ROOM, [200.0, 0.0, 200.0, 2000.0]),
+            block(solid(0.036), [100.0, 0.0, 200.0, 1000.0]),
+            pane(1100.0, 900.0),
+            block(solid(0.13), [180.0, 1000.0, 70.0, 100.0]),
+        ]);
+        let found = outcome(&window).unwrap();
+        assert!(found.is_closed && close(found.left_out_m, 0.1));
+        let sizes: Vec<f64> = found.flanks.iter().map(|flank| flank.size).collect();
+        assert!(close(sizes[0], 1.0) && close(sizes[1], 0.9), "{sizes:?}");
+        // Without a frame there is nothing to tell about.
+        window.blocks.truncate(3);
+        window.blocks.push(pane(1000.0, 1000.0));
+        assert_eq!(outcome(&window).unwrap().left_out_m, 0.0);
     }
 
     #[test]

@@ -9,7 +9,7 @@ use dygn_core::climate::{Climate, Weather};
 use dygn_core::compliance::{Envelope, Level, check};
 use dygn_core::doubts::{Doubt, doubts};
 use dygn_core::library::example_house;
-use dygn_core::model::{Boiler, Construction, EnergyCarrier, Exposure, Part, Project};
+use dygn_core::model::{Boiler, Category, Construction, EnergyCarrier, Exposure, Part, Project};
 use dygn_core::results::{Results, calculate};
 use dygn_core::simulate::ZoneHour;
 use dygn_core::validate::{Place, Problem, validate};
@@ -161,8 +161,9 @@ fn the_heater_of_the_zone_covers_what_the_floor_does_not_reach() {
     assert!(both.clone().all(|h| h.layer_heating_w > 0.999 * full_w));
 }
 
-#[test]
-fn a_heated_floor_between_two_zones_also_warms_the_one_below() {
+/// Two storeys with a floor between them, heated right under its surface and entered in the zone
+/// above, and nothing else that heats them.
+fn with_heated_storey_floor() -> Project {
     let mut project = example_house();
     let mut below = project.zones[0].clone();
     below.id = 2;
@@ -183,6 +184,22 @@ fn a_heated_floor_between_two_zones_also_warms_the_one_below() {
         height_m: 2.5,
     });
     project.zones = vec![above, below];
+    project
+}
+
+/// The same building, with the floor entered in the zone below.
+fn entered_below(project: &Project) -> Project {
+    let mut turned = project.clone();
+    let mut part = turned.zones[0].parts.pop().unwrap();
+    part.exposure = Exposure::Zone { id: 1 };
+    turned.zones[1].parts.push(part);
+    turned.constructions.last_mut().unwrap().layers.reverse();
+    turned
+}
+
+#[test]
+fn a_heated_floor_between_two_zones_also_warms_the_one_below() {
+    let mut project = with_heated_storey_floor();
     let results = calculate(&project, &steady(-5.0)).unwrap();
     assert_balanced(&results);
     let [above, below] = [0, 1].map(|zone| results.simulation.zones[zone][8000]);
@@ -194,9 +211,55 @@ fn a_heated_floor_between_two_zones_also_warms_the_one_below() {
     assert!(above.to_zones_w > 0.0);
     assert!(above.indoor_c > below.indoor_c + 3.0);
     // Without the heat from above, the zone below would only have its gains.
-    project.constructions.last_mut().unwrap().layers[layer].heated_w_m2 = None;
+    let layers = &mut project.constructions.last_mut().unwrap().layers;
+    layers.last_mut().unwrap().heated_w_m2 = None;
     let cold = calculate(&project, &steady(-5.0)).unwrap();
     assert!(below.indoor_c > cold.simulation.zones[1][8000].indoor_c + 0.5);
+}
+
+#[test]
+fn the_zone_that_gets_most_of_the_heat_controls_a_floor_wherever_it_is_entered() {
+    let mut project = with_heated_storey_floor();
+    let turned = entered_below(&project);
+    let climate = climate();
+    let [above, below] = [&project, &turned].map(|p| calculate(p, &climate).unwrap());
+    for zone in [0, 1] {
+        let hours = above.simulation.zones[zone].iter();
+        for (one, other) in hours.zip(&below.simulation.zones[zone]) {
+            assert!((one.indoor_c - other.indoor_c).abs() < 1e-5);
+            assert!((one.layer_heating_w - other.layer_heating_w).abs() < 1e-2);
+        }
+    }
+    assert_balanced(&below);
+
+    // A heater in the zone above hides how the floor answers, also when it is entered below.
+    let mut with_heater = turned.clone();
+    with_heater.zones[0].max_heating_w = None;
+    let results = calculate(&with_heater, &climate).unwrap();
+    let hidden = Doubt::HeatedFloorNeverAlone { zone: 1 };
+    assert!(doubts(&with_heater, &results).contains(&hidden));
+    let mut with_heater = turned.clone();
+    with_heater.zones[1].max_heating_w = None;
+    let results = calculate(&with_heater, &climate).unwrap();
+    assert!(
+        !doubts(&with_heater, &results)
+            .iter()
+            .any(|doubt| matches!(doubt, Doubt::HeatedFloorNeverAlone { .. }))
+    );
+
+    // What goes down to a store that isn't counted is lost to the rest.
+    let power = |project: &Project| {
+        let rules = check(project, &climate, Level::NewNearlyZeroEnergy).unwrap();
+        rules.electric_power.value
+    };
+    project.zones[1].category = Category::NotCounted;
+    let heated = power(&project);
+    let same = power(&entered_below(&project));
+    assert!((heated - same).abs() < 1e-9, "{heated} {same}");
+    let layers = &mut project.constructions.last_mut().unwrap().layers;
+    layers.last_mut().unwrap().heated_w_m2 = None;
+    let radiators = power(&project);
+    assert!(heated > radiators + 1e-3, "{heated} {radiators}");
 }
 
 #[test]

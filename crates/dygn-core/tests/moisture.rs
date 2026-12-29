@@ -338,6 +338,48 @@ fn a_humidifier_on_the_heating_system_needs_power_on_the_coldest_day() {
 }
 
 #[test]
+fn humidifying_counts_in_the_energy_figure_whatever_heats_the_water() {
+    let climate = climate();
+    let energy = |project: &Project| {
+        let rules = check(project, &climate, Level::NewNearlyZeroEnergy).unwrap();
+        let steam_kwh_m2 = rules.typical.year.humidifier_electricity / project.floor_area_m2();
+        (rules.energy_performance.unwrap().value, steam_kwh_m2)
+    };
+    let (plain, _) = energy(&tight_house());
+    let (boiled, steam_kwh_m2) = energy(&humidified_house(HumidifierHeat::Electricity));
+    let (heated, _) = energy(&humidified_house(HumidifierHeat::HeatingSystem));
+    assert!(steam_kwh_m2 > 0.5, "{steam_kwh_m2}");
+    let weighted = 1.8 * steam_kwh_m2;
+    assert!(
+        (boiled - plain - weighted).abs() < 1e-6,
+        "{boiled} {plain} {weighted}"
+    );
+    assert!(heated > plain + 0.1, "{heated} {plain}");
+}
+
+#[test]
+fn the_users_own_moisture_does_not_change_the_energy_figure() {
+    let energy = |moisture_g_h_m2: f64| {
+        let mut project = humidified_house(HumidifierHeat::Electricity);
+        project.operating_cases[0].moisture_g_h_m2 = moisture_g_h_m2;
+        let rules = check(&project, &climate(), Level::NewNearlyZeroEnergy).unwrap();
+        rules.energy_performance.unwrap().value
+    };
+    assert_eq!(energy(0.0), energy(6.0));
+}
+
+#[test]
+fn a_coil_that_is_switched_off_condenses_nothing() {
+    let mut project = tight_house();
+    let unit = &mut project.air_handling_units[0];
+    unit.cool_supply_to_c = None;
+    // Out of range, but the coil isn't there.
+    unit.coil_surface_c = Some(90.0);
+    assert!(!project.needs_humidity());
+    assert_eq!(validate(&project), []);
+}
+
+#[test]
 fn impossible_moisture_is_refused() {
     let problems = |change: fn(&mut Project)| {
         let mut project = cooled_house();

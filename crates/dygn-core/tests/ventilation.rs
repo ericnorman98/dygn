@@ -8,7 +8,7 @@
 use dygn_core::climate::{Climate, Weather};
 use dygn_core::compliance::{Level, check, with_typical_use};
 use dygn_core::library::example_house;
-use dygn_core::model::{Boost, CoolingSource, Project};
+use dygn_core::model::{Boost, Category, CoolingSource, Project, Zone};
 use dygn_core::results::{Results, calculate};
 use dygn_core::simulate::ZoneHour;
 use dygn_core::validate::{Place, Problem, validate};
@@ -191,19 +191,67 @@ fn the_rules_count_outdoor_air_and_not_what_is_sent_back() {
         unit.exhaust_fan_kw_per_m3_s = 0.0;
     }
     project.zones[0].boost = Some(BOOST);
-    let power = |project: &Project| {
+    let figures = |project: &Project| {
         let rules = check(project, &climate(), Level::NewNearlyZeroEnergy).unwrap();
-        rules.electric_power.value
+        let energy = rules.energy_performance.unwrap().value;
+        [energy, rules.electric_power.value]
     };
-    let before = power(&project);
+    let before = figures(&project);
     project.air_handling_units[0].recirculated_share = 0.5;
     let typical = with_typical_use(&project);
     let supplied = typical.zones[0].supply_air_l_s;
     // 0.35 l/s m² from outdoors, and as much again from the rooms.
     assert!((supplied - 2.0 * 0.35 * 160.0).abs() < 1e-9, "{supplied}");
     assert_eq!(typical.zones[0].boost, None);
-    let after = power(&project);
-    assert!((after / before - 1.0).abs() < 1e-6, "{after} {before}");
+    // Not even in mild weather is there more outdoor air than the rules say.
+    for (after, before) in figures(&project).into_iter().zip(before) {
+        // The air that is sent back is as warm as the rooms were when the hour began.
+        assert!((after / before - 1.0).abs() < 1e-3, "{after} {before}");
+    }
+}
+
+/// What the units take from outdoors and blow out, when they send back as much as they may.
+fn outdoor_air_l_s(project: &Project) -> (f64, f64) {
+    let [supply, exhaust] = [
+        |zone: &Zone| zone.supply_air_l_s,
+        |zone: &Zone| zone.exhaust_air_l_s,
+    ]
+    .map(|flow| project.zones.iter().map(flow).sum::<f64>());
+    let returned = f64::min(
+        project.air_handling_units[0].recirculated_share * supply,
+        exhaust,
+    );
+    (supply - returned, exhaust - returned)
+}
+
+#[test]
+fn the_rules_count_outdoor_air_when_other_rooms_are_extracted_from() {
+    let mut project = example_house();
+    project.air_handling_units[0].recirculated_share = 0.9;
+    let zone = &mut project.zones[0];
+    zone.floor_area_m2 /= 2.0;
+    let mut other = zone.clone();
+    other.id = 2;
+    (zone.supply_air_l_s, zone.exhaust_air_l_s) = (100.0, 0.0);
+    (other.supply_air_l_s, other.exhaust_air_l_s) = (0.0, 90.0);
+    project.zones.push(other);
+    let wanted_l_s = 0.35 * 160.0;
+    let (taken_in, blown_out) = outdoor_air_l_s(&with_typical_use(&project));
+    assert!((taken_in - wanted_l_s).abs() < 1e-6, "{taken_in}");
+    assert!((blown_out - wanted_l_s).abs() < 1e-6, "{blown_out}");
+
+    // A zone that keeps its own flow is on the same unit.
+    let mut left_out = project.zones[1].clone();
+    left_out.id = 3;
+    left_out.category = Category::NotCounted;
+    (left_out.supply_air_l_s, left_out.exhaust_air_l_s) = (40.0, 40.0);
+    project.zones.push(left_out);
+    let typical = with_typical_use(&project);
+    assert_eq!(typical.zones[2].supply_air_l_s, 40.0);
+    let unit_supply_l_s = typical.zones[0].supply_air_l_s + 40.0;
+    let outdoor_share = outdoor_air_l_s(&typical).0 / unit_supply_l_s;
+    let counted_l_s = typical.zones[0].supply_air_l_s * outdoor_share;
+    assert!((counted_l_s - wanted_l_s).abs() < 1e-6, "{counted_l_s}");
 }
 
 #[test]

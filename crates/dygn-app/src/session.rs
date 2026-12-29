@@ -96,7 +96,7 @@ fn work(project: Project, project_file: Option<&Path>) -> Result<Calculation, Sh
     let project = resolved(&entered).map_err(|error| text::simulation_error(&error))?;
     let results = calculate(&project, &climate).map_err(|error| text::simulation_error(&error))?;
     let rules = check(&project, &climate, project.level);
-    let doubts = doubts(&project, &results);
+    let doubts = doubts(&entered, &results);
     Ok(Calculation {
         project,
         entered,
@@ -320,7 +320,7 @@ impl Session {
         }
     }
 
-    fn recalculate(&mut self, cx: &mut Context<Self>) {
+    pub fn recalculate(&mut self, cx: &mut Context<Self>) {
         cx.notify();
         self.copy_unsaved_work(cx);
         let findings = validate(&self.project);

@@ -359,21 +359,45 @@ impl SearchableListItem for Line {
     }
 }
 
+fn lines(titles: &[SharedString]) -> Vec<Line> {
+    let titles = titles.iter().cloned().enumerate();
+    titles.map(|(index, title)| Line { title, index }).collect()
+}
+
 /// Picks one of a list of values.
 pub struct ChoiceField {
     key: SharedString,
     name: SharedString,
     shows_label: bool,
+    titles: Vec<SharedString>,
     select: Entity<SelectState<Vec<Line>>>,
-    _events: Subscription,
+    _subscriptions: Vec<Subscription>,
 }
+
+type Titles = Box<dyn Fn(&Project) -> Vec<SharedString>>;
 
 pub struct Options<T> {
     pub values: Vec<(SharedString, T)>,
     /// Tells which line the current value belongs to.
     pub same: fn(&T, &T) -> bool,
+    /// Puts the chosen value in the place of the current one.
+    pub put: fn(&mut T, T),
     /// Whether the choice changes which fields the form has.
     pub rebuilds: bool,
+    /// Reads the titles again after a change, when they are names that the same page can change.
+    pub titles: Option<Titles>,
+}
+
+impl<T> Options<T> {
+    pub fn new(values: Vec<(SharedString, T)>, same: fn(&T, &T) -> bool) -> Self {
+        Self {
+            values,
+            same,
+            put: |current, new| *current = new,
+            rebuilds: false,
+            titles: None,
+        }
+    }
 }
 
 /// More lines than this get a search field.
@@ -391,19 +415,14 @@ impl ChoiceField {
         let Options {
             values,
             same,
+            put,
             rebuilds,
+            titles: read_titles,
         } = options;
         let selected = read(&find, session.read(cx).project())
             .and_then(|current| values.iter().position(|(_, value)| same(value, &current)))
             .map(IndexPath::new);
-        let lines: Vec<Line> = values
-            .iter()
-            .enumerate()
-            .map(|(index, (title, _))| Line {
-                title: title.clone(),
-                index,
-            })
-            .collect();
+        let titles: Vec<_> = values.iter().map(|(title, _)| title.clone()).collect();
         let Description {
             key,
             name,
@@ -413,9 +432,16 @@ impl ChoiceField {
         let session = session.clone();
         cx.new(|cx: &mut Context<Self>| {
             let field = cx.entity_id();
-            let searchable = lines.len() > MOST_WITHOUT_SEARCH;
-            let select =
-                cx.new(|cx| SelectState::new(lines, selected, window, cx).searchable(searchable));
+            let searchable = titles.len() > MOST_WITHOUT_SEARCH;
+            let select = cx.new(|cx| {
+                SelectState::new(lines(&titles), selected, window, cx).searchable(searchable)
+            });
+            let renaming = read_titles.map(|read_titles| {
+                cx.observe_in(&session, window, move |field, session, window, cx| {
+                    let titles = read_titles(session.read(cx).project());
+                    field.rename(titles, window, cx);
+                })
+            });
             let events = cx.subscribe(&select, move |_, _, event: &SelectEvent<Vec<Line>>, cx| {
                 let SelectEvent::Confirm(Some(index)) = event else {
                     return;
@@ -431,7 +457,7 @@ impl ChoiceField {
                 let (find, new) = (find.clone(), new.clone());
                 let change = move |project: &mut Project| {
                     if let Some(value) = find(project) {
-                        *value = new;
+                        put(value, new);
                     }
                 };
                 session.update(cx, |session, cx| {
@@ -446,10 +472,24 @@ impl ChoiceField {
                 key,
                 name,
                 shows_label,
+                titles,
                 select,
-                _events: events,
+                _subscriptions: [events].into_iter().chain(renaming).collect(),
             }
         })
+    }
+
+    /// Shows new names for the same values. With other values, the form is built again anyway.
+    fn rename(&mut self, titles: Vec<SharedString>, window: &mut Window, cx: &mut Context<Self>) {
+        if titles == self.titles || titles.len() != self.titles.len() {
+            return;
+        }
+        self.select.update(cx, |select, cx| {
+            let selected = select.selected_index(cx);
+            select.set_items(lines(&titles), window, cx);
+            select.set_selected_index(selected, window, cx);
+        });
+        self.titles = titles;
     }
 }
 

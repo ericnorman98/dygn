@@ -573,3 +573,79 @@ fn a_wall_entered_from_both_sides_is_pointed_out() {
     project.zones[1].parts.last_mut().unwrap().area_m2 = 12.0;
     assert!(!twice(&project));
 }
+
+#[test]
+fn air_that_only_moves_between_zones_does_not_air_the_building() {
+    let is_unaired = |project: &Project| match check(project, &climate(), NEW) {
+        Err(ComplianceError::NoAirFlow(name)) => name == project.zones[0].name,
+        Err(other) => panic!("{other}"),
+        Ok(_) => false,
+    };
+    let mut project = halves();
+    for zone in &mut project.zones {
+        zone.supply_air_l_s = 0.0;
+        zone.exhaust_air_l_s = 0.0;
+    }
+    project.zones[0].air_from = led(2, 30.0);
+    project.zones[1].air_from = led(1, 30.0);
+    assert!(is_unaired(&project));
+    // The fans of a workshop don't air the flats next to it.
+    project.zones[1].supply_air_l_s = 30.0;
+    assert!(!is_unaired(&project));
+    project.zones[1].category = Category::NotCounted;
+    assert!(is_unaired(&project));
+}
+
+#[test]
+fn fans_that_stand_still_in_a_zone_left_out_cost_no_power() {
+    let power = |project: &Project| rules(project, NEW).electric_power.value;
+    let mut project = with_partition(12.0);
+    project.zones[1].category = Category::NotCounted;
+    let running = power(&project);
+    project
+        .operating_cases
+        .last_mut()
+        .unwrap()
+        .ventilation_share = 0.0;
+    let stopped = power(&project);
+    project
+        .operating_cases
+        .last_mut()
+        .unwrap()
+        .ventilation_share = 1.0;
+    project.zones[1].supply_air_l_s = 0.0;
+    project.zones[1].exhaust_air_l_s = 0.0;
+    let without = power(&project);
+    assert!((stopped - without).abs() < 1e-9, "{stopped} {without}");
+    assert!((stopped - running).abs() > 1e-3, "{stopped} {running}");
+}
+
+#[test]
+fn windows_still_open_in_time_when_zones_share_a_lot_of_air() {
+    let mut project = halves();
+    for (zone, share) in project.zones.iter_mut().zip([2.0, 0.2]) {
+        for window in &mut zone.windows {
+            window.area_m2 *= share;
+        }
+    }
+    project.zones[0].air_from = led(2, 10_000.0);
+    project.zones[1].air_from = led(1, 10_000.0);
+    let climate = climate();
+    let results = calculate(&project, &climate).unwrap();
+    assert_balanced(&results, "much air");
+    let limit_c = project.operating_cases[0].air_out_above_c.unwrap();
+    for hours in &results.simulation.zones {
+        for (hour, weather) in hours.iter().zip(&climate.hours) {
+            let is_cooler_outside = weather.temperature_c < limit_c - 1.0;
+            let is_shut = hour.airing_w < 1.0;
+            assert!(
+                !(is_cooler_outside && is_shut && hour.indoor_c > limit_c + 0.1),
+                "{hour:?}"
+            );
+            assert!(
+                hour.airing_w < 1.0 || hour.indoor_c > limit_c - 0.1,
+                "{hour:?}"
+            );
+        }
+    }
+}

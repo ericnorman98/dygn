@@ -9,3 +9,4 @@ pub mod year;
 
 pub use client::{Client, Observation, Position, Radiation, SmhiError, Station};
 pub use series::{Hour, Series};
+pub use stations::Month;

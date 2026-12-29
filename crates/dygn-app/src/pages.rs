@@ -73,10 +73,19 @@ fn same_kind<T>(a: &T, b: &T) -> bool {
 }
 
 fn plain<T: PartialEq>(values: Vec<(SharedString, T)>) -> Options<T> {
+    Options::new(values, |a, b| a == b)
+}
+
+/// Things on the page itself, under names that can change while the page is shown.
+fn on_this_page<T: PartialEq>(
+    b: &Builder,
+    read: impl Fn(&Project) -> Vec<(SharedString, T)> + 'static,
+) -> Options<T> {
+    let values = read(b.session.read(b.cx).project());
+    let titles = move |p: &Project| read(p).into_iter().map(|(title, _)| title).collect();
     Options {
-        values,
-        same: |a, b| a == b,
-        rebuilds: false,
+        titles: Some(Box::new(titles)),
+        ..plain(values)
     }
 }
 
@@ -269,13 +278,13 @@ fn construction_page(b: &mut Builder, id: Id) {
     });
     b.table("layers", &columns, layers.len(), true, add, |b, i| {
         let layer = finder(move |p| construction(p, id)?.layers.get_mut(i));
+        let materials = materials_with(Some(&layers[i].material))
+            .into_iter()
+            .map(|m| (m.name.clone().into(), m))
+            .collect();
         let materials = Options {
-            values: materials_with(Some(&layers[i].material))
-                .into_iter()
-                .map(|m| (m.name.clone().into(), m))
-                .collect(),
-            same: |a: &Material, b: &Material| a.name == b.name,
             rebuilds: true,
+            ..Options::new(materials, |a: &Material, b| a.name == b.name)
         };
         Row {
             cells: vec![
@@ -390,13 +399,13 @@ fn fills(current: &Fill) -> Options<Fill> {
             .into_iter()
             .map(|m| (m.name.clone().into(), Fill::Solid(m))),
     );
+    let same = |a: &Fill, b: &Fill| match (a, b) {
+        (Fill::Solid(a), Fill::Solid(b)) => a.name == b.name,
+        _ => same_kind(a, b),
+    };
     Options {
-        values,
-        same: |a, b| match (a, b) {
-            (Fill::Solid(a), Fill::Solid(b)) => a.name == b.name,
-            _ => same_kind(a, b),
-        },
         rebuilds: true,
+        ..Options::new(values, same)
     }
 }
 
@@ -873,11 +882,16 @@ fn area(b: &mut Builder, id: Id, current: &Zone, what: Measured) -> Cell {
 
 /// What has been measured on the drawings, for the floor, the parts and the windows.
 fn measures(b: &mut Builder, id: Id, current: &Zone) {
-    let mut things = vec![(tr("field.floor_area"), Measured::Floor)];
-    let parts = current.parts.iter().enumerate();
-    things.extend(parts.map(|(i, part)| (part.name.clone().into(), Measured::Part(i))));
-    let windows = current.windows.iter().enumerate();
-    things.extend(windows.map(|(i, window)| (window.name.clone().into(), Measured::Window(i))));
+    let things = move |p: &Project| {
+        let mut things = vec![(tr("field.floor_area"), Measured::Floor)];
+        if let Some(zone) = p.zones.iter().find(|z| z.id == id) {
+            let parts = zone.parts.iter().enumerate();
+            things.extend(parts.map(|(i, part)| (part.name.clone().into(), Measured::Part(i))));
+            let windows = zone.windows.iter().enumerate();
+            things.extend(windows.map(|(i, w)| (w.name.clone().into(), Measured::Window(i))));
+        }
+        things
+    };
     let add = edit(move |p| {
         if let Some(zone) = zone(p, id) {
             // Most things have more than one measurement.
@@ -903,7 +917,7 @@ fn measures(b: &mut Builder, id: Id, current: &Zone) {
         let things = Options {
             // The area turns from something to type in into something worked out.
             rebuilds: true,
-            ..plain(things.clone())
+            ..on_this_page(b, things)
         };
         Row {
             cells: vec![
@@ -957,26 +971,26 @@ fn parts(b: &mut Builder, id: Id, current: &Zone) {
     });
     b.table("parts", &columns, current.parts.len(), true, add, |b, i| {
         let part = finder(move |p| zone(p, id)?.parts.get_mut(i));
-        let mut exposures = Options {
-            values: vec![
-                (tr("exposure.outdoor"), Exposure::Outdoor(SOUTH_WALL)),
-                (
-                    tr("exposure.ground"),
-                    Exposure::Ground { perimeter_m: 40.0 },
-                ),
-                (
-                    tr("exposure.unheated"),
-                    Exposure::Unheated { reduction: 0.5 },
-                ),
-                (tr("exposure.internal"), Exposure::Internal),
-            ],
-            same: same_kind,
-            rebuilds: true,
-        };
+        let mut exposures = vec![
+            (tr("exposure.outdoor"), Exposure::Outdoor(SOUTH_WALL)),
+            (
+                tr("exposure.ground"),
+                Exposure::Ground { perimeter_m: 40.0 },
+            ),
+            (
+                tr("exposure.unheated"),
+                Exposure::Unheated { reduction: 0.5 },
+            ),
+            (tr("exposure.internal"), Exposure::Internal),
+        ];
         if let Some((_, other)) = other_zones(b, id).first() {
             let shared = Exposure::Zone { id: *other };
-            exposures.values.push((tr("exposure.zone"), shared));
+            exposures.push((tr("exposure.zone"), shared));
         }
+        let exposures = Options {
+            rebuilds: true,
+            ..Options::new(exposures, same_kind)
+        };
         let constructions = plain(references(b, List::Constructions));
         let mut cells = vec![
             b.text("name", move |p| Some(&mut part(p)?.name)),
@@ -1111,17 +1125,27 @@ fn windows(b: &mut Builder, id: Id, current: &Zone) {
             });
         }
     });
-    let mut walls = vec![(tr("choice.already_deducted"), None)];
-    let parts = current.parts.iter().enumerate();
-    walls.extend(
-        parts
-            .filter(|(_, part)| part.exposure != Exposure::Internal)
-            .map(|(i, part)| (part.name.clone().into(), Some(i))),
-    );
+    let walls = move |p: &Project| {
+        let mut walls = vec![(tr("choice.already_deducted"), None)];
+        if let Some(zone) = p.zones.iter().find(|z| z.id == id) {
+            let parts = zone.parts.iter().enumerate();
+            walls.extend(
+                parts
+                    .filter(|(_, part)| part.exposure != Exposure::Internal)
+                    .map(|(i, part)| (part.name.clone().into(), Some(i))),
+            );
+        }
+        walls
+    };
     let count = current.windows.len();
     b.table("windows", &columns, count, true, add, |b, i| {
         let window = finder(move |p| zone(p, id)?.windows.get_mut(i));
         let types = plain(references(b, List::WindowTypes));
+        let walls = Options {
+            // The column of net areas comes and goes.
+            rebuilds: true,
+            ..on_this_page(b, walls)
+        };
         Row {
             cells: vec![
                 b.text("name", move |p| Some(&mut window(p)?.name)),
@@ -1129,15 +1153,7 @@ fn windows(b: &mut Builder, id: Id, current: &Zone) {
                     Some(&mut window(p)?.window_type)
                 }),
                 area(b, id, current, Measured::Window(i)),
-                b.choice(
-                    "sits_in",
-                    Options {
-                        // The column of net areas comes and goes.
-                        rebuilds: true,
-                        ..plain(walls.clone())
-                    },
-                    move |p| Some(&mut window(p)?.sits_in),
-                ),
+                b.choice("sits_in", walls, move |p| Some(&mut window(p)?.sits_in)),
                 b.number("azimuth", "°", 1.0, move |p| {
                     Some(&mut window(p)?.orientation.azimuth_deg)
                 }),
@@ -1176,7 +1192,7 @@ fn thermal_bridges(b: &mut Builder, id: Id, current: &[ThermalBridge]) {
     if has_details {
         columns.push(("psi_from", 2.4));
     }
-    columns.extend([("psi", 1.2), ("length_or_count", 1.4), ("loss", 1.2)]);
+    columns.extend([("psi", 1.5), ("length_or_count", 1.4), ("loss", 1.2)]);
     let count = current.len();
     b.table("thermal_bridges", &columns, count, true, add, |b, i| {
         let bridge = finder(move |p| zone(p, id)?.thermal_bridges.get_mut(i));
@@ -1206,7 +1222,7 @@ fn thermal_bridges(b: &mut Builder, id: Id, current: &[ThermalBridge]) {
         let psi = if current[i].detail.is_some() {
             b.computed("psi", move |p| shown(p, |x| number(x.psi_w_mk, 3)))
         } else {
-            b.number("psi", "W/mK", 1.0, move |p| Some(&mut bridge(p)?.psi_w_mk))
+            b.number("psi", "", 1.0, move |p| Some(&mut bridge(p)?.psi_w_mk))
         };
         cells.extend([
             psi,
@@ -1353,26 +1369,27 @@ fn plant(b: &mut Builder) {
     ];
     b.fields("hot_water", cells);
 
+    let sources = vec![
+        (tr("choice.no_cooling"), None),
+        (
+            tr("choice.chiller"),
+            Some(CoolingSource::Chiller {
+                cop: 3.5,
+                rated: None,
+            }),
+        ),
+        (
+            tr("choice.district_cooling"),
+            Some(CoolingSource::DistrictCooling),
+        ),
+    ];
+    let same = |a: &Option<CoolingSource>, b: &Option<CoolingSource>| match (a, b) {
+        (Some(a), Some(b)) => same_kind(a, b),
+        _ => a.is_none() && b.is_none(),
+    };
     let sources = Options {
-        values: vec![
-            (tr("choice.no_cooling"), None),
-            (
-                tr("choice.chiller"),
-                Some(CoolingSource::Chiller {
-                    cop: 3.5,
-                    rated: None,
-                }),
-            ),
-            (
-                tr("choice.district_cooling"),
-                Some(CoolingSource::DistrictCooling),
-            ),
-        ],
-        same: |a: &Option<CoolingSource>, b: &Option<CoolingSource>| match (a, b) {
-            (Some(a), Some(b)) => same_kind(a, b),
-            _ => a.is_none() && b.is_none(),
-        },
         rebuilds: true,
+        ..Options::new(sources, same)
     };
     let mut cells = vec![b.choice("cooling_source", sources, |p| Some(&mut p.plant.cooling))];
     if let Some(CoolingSource::Chiller { rated, .. }) = current.cooling {
@@ -1394,8 +1411,8 @@ fn plant(b: &mut Builder) {
     b.fields_with_hint("deductions", cells);
 }
 
-/// A heat pump of another kind has a data sheet of its own, so its rating point comes along.
-fn rated_for(pump: &HeatPump, source: HeatSource) -> HeatPump {
+/// A usual heat pump of a kind.
+fn usual_pump(source: HeatSource) -> HeatPump {
     let (rated_source_c, rated_cop) = match source {
         HeatSource::Ground { .. } => (0.0, 4.5),
         HeatSource::OutdoorAir => (7.0, 4.5),
@@ -1403,11 +1420,22 @@ fn rated_for(pump: &HeatPump, source: HeatSource) -> HeatPump {
     };
     HeatPump {
         source,
-        rated_source_c,
+        rated_heat_w: 6000.0,
         rated_cop,
+        rated_source_c,
         rated_supply_c: 35.0,
-        ..pump.clone()
+        makes_hot_water: true,
     }
+}
+
+/// A heat pump of another kind has a data sheet of its own, so its rating point comes along.
+/// The rest is what the user has typed.
+fn change_kind(pump: &mut HeatPump, new: HeatPump) {
+    *pump = HeatPump {
+        rated_heat_w: pump.rated_heat_w,
+        makes_hot_water: pump.makes_hot_water,
+        ..new
+    };
 }
 
 const ROOF: Orientation = Orientation {
@@ -1427,14 +1455,8 @@ fn heat_pumps(b: &mut Builder, plant: &Plant) {
         ("rated_supply", 1.2),
     ];
     let add = edit(|p| {
-        p.plant.heat_pumps.push(HeatPump {
-            source: HeatSource::Ground { brine_c: 0.0 },
-            rated_heat_w: 6000.0,
-            rated_cop: 4.5,
-            rated_source_c: 0.0,
-            rated_supply_c: 35.0,
-            makes_hot_water: true,
-        });
+        let pump = usual_pump(HeatSource::Ground { brine_c: 0.0 });
+        p.plant.heat_pumps.push(pump);
     });
     let follows_boreholes = plant.boreholes.is_some();
     let count = plant.heat_pumps.len();
@@ -1446,12 +1468,13 @@ fn heat_pumps(b: &mut Builder, plant: &Plant) {
             HeatSource::OutdoorAir,
             HeatSource::ExhaustAir { coldest_c: 2.0 },
         ];
+        let sources = sources.map(|source| (text::heat_source(source), usual_pump(source)));
         let sources = Options {
-            values: sources
-                .map(|source| (text::heat_source(source), rated_for(current, source)))
-                .into(),
-            same: |a: &HeatPump, b: &HeatPump| same_kind(&a.source, &b.source),
+            put: change_kind,
             rebuilds: true,
+            ..Options::new(sources.into(), |a: &HeatPump, b| {
+                same_kind(&a.source, &b.source)
+            })
         };
         let uses = vec![
             (tr("choice.heating_and_water"), true),
@@ -1711,14 +1734,16 @@ mod tests {
     #[test]
     fn a_heat_pump_of_another_kind_brings_a_rating_point_of_its_own() {
         let project = library::example_house();
-        let pump = project.plant.heat_pumps[0].clone();
         for source in [
             HeatSource::Ground { brine_c: 0.0 },
             HeatSource::OutdoorAir,
             HeatSource::ExhaustAir { coldest_c: 2.0 },
         ] {
             let mut project = project.clone();
-            project.plant.heat_pumps[0] = rated_for(&pump, source);
+            project.plant.heat_pumps[0].rated_heat_w = 11_000.0;
+            change_kind(&mut project.plant.heat_pumps[0], usual_pump(source));
+            assert_eq!(project.plant.heat_pumps[0].source, source);
+            assert_eq!(project.plant.heat_pumps[0].rated_heat_w, 11_000.0);
             assert_eq!(dygn_core::validate::validate(&project), [], "{source:?}");
         }
     }

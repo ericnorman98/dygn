@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, NaiveDateTime, Utc};
+use chrono::{DateTime, Days, NaiveDate, NaiveDateTime, Utc};
 use serde::Deserialize;
 use thiserror::Error;
 use ureq::tls::{RootCerts, TlsConfig};
@@ -153,19 +153,24 @@ impl Client {
         parse_observations(&self.get(&url)?).map_err(unreadable(&url))
     }
 
+    /// The modelled radiation of a year and some days on both sides of it, as far as it has come.
     pub fn radiation(
         &self,
         place: Position,
         kind: Radiation,
         year: i32,
+        days_around: u64,
     ) -> Result<Series, SmhiError> {
         // The end date only includes its first hour, so the year ends with the next New Year.
+        let new_year = |year| NaiveDate::from_ymd_opt(year, 1, 1);
+        let from = new_year(year).and_then(|day| day.checked_sub_days(Days::new(days_around)));
+        let to = new_year(year + 1).and_then(|day| day.checked_add_days(Days::new(days_around)));
+        let (Some(from), Some(to)) = (from, to) else {
+            return Err(SmhiError::NoRadiation(year));
+        };
         let url = format!(
-            "{RADIATION_URL}/lon/{}/lat/{}/parameter/{}/data.json?from={year}-01-01&to={}-01-01&interval=hourly",
-            place.longitude_deg,
-            place.latitude_deg,
-            kind as u32,
-            year + 1
+            "{RADIATION_URL}/lon/{}/lat/{}/parameter/{}/data.json?from={from}&to={to}&interval=hourly",
+            place.longitude_deg, place.latitude_deg, kind as u32,
         );
         let values: Vec<RadiationValue> = serde_json::from_str(&self.get(&url)?)
             .map_err(|error| unreadable(&url)(error.to_string()))?;

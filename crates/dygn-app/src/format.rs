@@ -69,6 +69,14 @@ pub fn editable(value: f64) -> String {
     }
 }
 
+/// For reading: all the decimals that the value was typed in with, and spaces between thousands.
+pub fn exact(value: f64) -> String {
+    let decimals = editable(value)
+        .split_once(',')
+        .map_or(0, |(_, fraction)| fraction.len());
+    number(value, decimals)
+}
+
 /// Reads what a person types: comma or point, with or without spaces.
 pub fn parse(text: &str) -> Option<f64> {
     let plain: String = text
@@ -215,6 +223,20 @@ mod tests {
         }
         assert_eq!(editable(0.10), "0,1");
         assert_eq!(editable(-0.0), "0");
+    }
+
+    #[test]
+    fn what_was_typed_is_read_with_all_its_decimals() {
+        for (value, text) in [
+            (12.5, "12,5"),
+            (0.1 + 0.2, "0,3"),
+            (0.985 * 100.0, "98,5"),
+            (-0.085, "\u{2212}0,085"),
+            (12000.0, "12\u{a0}000"),
+            (0.0, "0"),
+        ] {
+            assert_eq!(exact(value), text);
+        }
     }
 
     #[test]

@@ -114,11 +114,15 @@ pub fn dissatisfied(
 }
 
 /// The strongest sun on a vertical window in Sweden between the equinoxes, and what is left on
-/// each when windows in two directions are lit at once (Miljöbyggnad 4.0, indicator 2).
+/// each when windows on two sides are lit at once (Miljöbyggnad 4.0, indicator 2).
 const STRONGEST_SUN_W_M2: f64 = 800.0;
 const SUN_FROM_TWO_SIDES_W_M2: f64 = 560.0;
 const EAST_DEG: f64 = 90.0;
 const WEST_DEG: f64 = 270.0;
+/// Windows within this angle are on the same side of the building, and within the wider one on two
+/// sides that meet. The sun never reaches east and west at the same time.
+const ONE_SIDE_DEG: f64 = 45.0;
+const TWO_SIDES_DEG: f64 = 135.0;
 /// The equinoxes, as days of the year from 0.
 const LIGHT_HALF: std::ops::Range<usize> = 79 * 24..266 * 24;
 
@@ -139,8 +143,7 @@ fn shaded_share(kind: &WindowType) -> f64 {
 }
 
 fn simple_solar_load_w_m2(project: &Project, zone: &Zone) -> Option<f64> {
-    // East, south and west.
-    let mut sides_m2 = [0.0; 3];
+    let mut lit: Vec<(f64, f64)> = Vec::new();
     for window in &zone.windows {
         let direction = window.orientation;
         // A door without glass can stand any way it likes.
@@ -152,13 +155,20 @@ fn simple_solar_load_w_m2(project: &Project, zone: &Zone) -> Option<f64> {
             return None;
         }
         if (EAST_DEG..=WEST_DEG).contains(&direction.azimuth_deg) {
-            sides_m2[((direction.azimuth_deg - EAST_DEG) / 90.0).round() as usize] += lets_in_m2;
+            lit.push((direction.azimuth_deg, lets_in_m2));
         }
     }
-    let [east, south, west] = sides_m2;
-    let one_side_w = STRONGEST_SUN_W_M2 * east.max(south).max(west);
-    // The sun never reaches east and west at the same time.
-    let two_sides_w = SUN_FROM_TWO_SIDES_W_M2 * (south + east.max(west));
+    let most_within_m2 = |width_deg: f64| {
+        let starts = lit.iter().map(|(azimuth_deg, _)| *azimuth_deg);
+        let sums = starts.map(|start_deg| -> f64 {
+            let sides = start_deg..start_deg + width_deg;
+            let near = lit.iter().filter(|(azimuth, _)| sides.contains(azimuth));
+            near.map(|(_, lets_in_m2)| lets_in_m2).sum()
+        });
+        sums.fold(0.0, f64::max)
+    };
+    let one_side_w = STRONGEST_SUN_W_M2 * most_within_m2(ONE_SIDE_DEG);
+    let two_sides_w = SUN_FROM_TWO_SIDES_W_M2 * most_within_m2(TWO_SIDES_DEG);
     Some(one_side_w.max(two_sides_w) / zone.floor_area_m2)
 }
 
@@ -296,6 +306,12 @@ mod tests {
         let small = face(&[(180.0, 10.0), (90.0, 1.0)]);
         let through = face(&[(90.0, 10.0), (270.0, 10.0)]);
         let north = face(&[(0.0, 10.0), (300.0, 10.0)]);
+        // Two windows that face nearly the same way, whichever way that is.
+        let bent = [100.0, 133.0, 134.0, 180.0, 224.0]
+            .map(|azimuth_deg| face(&[(azimuth_deg, 10.0), (azimuth_deg + 2.0, 10.0)]));
+        for bent in bent {
+            near(simple_solar_load_w_m2(&project, &bent), 800.0 * 8.0 / 100.0);
+        }
         near(
             simple_solar_load_w_m2(&project, &south),
             800.0 * 4.0 / 100.0,
@@ -328,8 +344,9 @@ mod tests {
     fn the_calculated_solar_load_is_the_highest_of_the_light_half() {
         let project = example_house();
         let mut hours = vec![ZoneHour::default(); crate::HOURS_PER_YEAR];
-        // Early March and late June.
-        hours[62 * 24 + 12].solar_w = 9000.0;
+        // The days beside the equinoxes, and late June.
+        hours[78 * 24 + 12].solar_w = 9000.0;
+        hours[266 * 24 + 12].solar_w = 9000.0;
         hours[172 * 24 + 12].solar_w = 4000.0;
         let load = solar_load(&project, &project.zones[0], &hours);
         assert_eq!(

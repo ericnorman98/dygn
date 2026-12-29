@@ -1605,6 +1605,7 @@ dependencies = [
  "gpui-kit",
  "jiff 0.2.46",
  "rust-i18n",
+ "serde_json",
  "tempfile",
 ]
 

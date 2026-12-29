@@ -317,6 +317,23 @@ pub fn u_value(slabs: &[Slab], outer_surface_m2k_w: f64, inner_surface_m2k_w: f6
     1.0 / (outer_surface_m2k_w + layers + inner_surface_m2k_w)
 }
 
+/// The share of the heat released inside a part that comes out on its outer side when nothing
+/// changes: the resistance on the way in, as a share of the whole. 0 without any heating.
+pub fn outward_share(slabs: &[Slab], outer_m2k_w: f64, inner_m2k_w: f64) -> f64 {
+    let full_w_m2: f64 = slabs.iter().map(|slab| slab.full_heat_w_m2).sum();
+    if full_w_m2 <= 0.0 {
+        return 0.0;
+    }
+    let mut inwards_m2k_w = inner_m2k_w;
+    let mut weighted = 0.0;
+    for slab in slabs.iter().rev() {
+        let through_m2k_w = slab.resistance_m2k_w();
+        weighted += slab.full_heat_w_m2 * (inwards_m2k_w + through_m2k_w / 2.0);
+        inwards_m2k_w += through_m2k_w;
+    }
+    weighted / full_w_m2 / (inwards_m2k_w + outer_m2k_w)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

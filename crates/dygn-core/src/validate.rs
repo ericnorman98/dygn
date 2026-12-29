@@ -171,6 +171,8 @@ pub enum Problem {
     DuplicateId,
     /// The flow would rise in a cooler room.
     ReversedBoost,
+    /// A window sits in something that isn't an outer wall or a roof.
+    WindowNotOutdoors,
     /// A wall or an air flow between a zone and itself.
     ToItself,
     HeatsAboveCooling,
@@ -218,12 +220,16 @@ impl Findings {
     /// Checks each row of a table, so that what is found says which row it is in.
     fn rows<T>(&mut self, rows: &[T], name: fn(&T) -> &str, mut check: impl FnMut(&mut Self, &T)) {
         for (index, row) in rows.iter().enumerate() {
-            self.row = Some(Row {
-                index,
-                name: name(row).to_owned(),
-            });
-            check(self, row);
+            self.row(index, name(row), |findings| check(findings, row));
         }
+    }
+
+    fn row(&mut self, index: usize, name: &str, check: impl FnOnce(&mut Self)) {
+        self.row = Some(Row {
+            index,
+            name: name.to_owned(),
+        });
+        check(self);
         self.row = None;
     }
 
@@ -294,10 +300,12 @@ fn check_areas(zone: &Zone, findings: &mut Findings) {
     findings.rows(
         &zone.windows,
         |window| &window.name,
-        |findings, window| {
-            if window.sits_in.is_some_and(|part| part >= zone.parts.len()) {
-                findings.add(at, Problem::Missing("sits_in"));
+        |findings, window| match window.sits_in.map(|part| zone.parts.get(part)) {
+            Some(None) => findings.add(at, Problem::Missing("sits_in")),
+            Some(Some(part)) if !matches!(part.exposure, Exposure::Outdoor(_)) => {
+                findings.add(at, Problem::WindowNotOutdoors);
             }
+            Some(Some(_)) | None => {}
         },
     );
     if findings.found.len() > before {
@@ -325,7 +333,8 @@ fn check_areas(zone: &Zone, findings: &mut Findings) {
     findings.rows(
         &with_areas(zone).parts,
         |part| &part.name,
-        |findings, part| findings.range(at, "net_area", part.area_m2, SMALLEST, ANY_AREA),
+        // Nothing is left of a wall that is all glass.
+        |findings, part| findings.range(at, "net_area", part.area_m2, 0.0, ANY_AREA),
     );
 }
 
@@ -396,9 +405,14 @@ fn check_zone(project: &Project, zone: &Zone, findings: &mut Findings) {
             findings.range(at, "length", bridge.length_m, 0.0, 1e6);
         },
     );
-    for air in &zone.air_from {
-        findings.range(at, "air_from", air.flow_l_s, 0.0, 1e5);
-        findings.other_zone(project, zone, air.zone);
+    for (index, air) in zone.air_from.iter().enumerate() {
+        let from = project
+            .zone_index(air.zone)
+            .map(|from| &project.zones[from]);
+        findings.row(index, from.map_or("", |from| &from.name), |findings| {
+            findings.range(at, "air_from", air.flow_l_s, 0.0, 1e5);
+            findings.other_zone(project, zone, air.zone);
+        });
     }
     if let Some(boost) = zone.boost {
         findings.range(at, "boost_share", boost.largest_share, 1.0, 10.0);
@@ -557,7 +571,7 @@ fn check_library(project: &Project, findings: &mut Findings) {
             findings.range(at, "cool_supply_to", cool, -70.0, 95.0);
         }
         findings.range(at, "moisture_recovery", unit.moisture_recovery, 0.0, 0.95);
-        if let Some(surface_c) = unit.coil_surface_c {
+        if let Some(surface_c) = unit.condensing_c() {
             findings.range(at, "coil_surface", surface_c, 0.0, WARMEST_COOLER_C);
             if unit.cool_supply_to_c.is_some_and(|to| to <= surface_c) {
                 findings.add(at, Problem::CoolerTooWarm);
@@ -891,8 +905,14 @@ pub(crate) fn for_compliance(
             continue;
         };
         any_counted = true;
+        // A hall can get all of its air from other rooms, but some fan has to move that air.
+        let is_aired = |zone: &Zone| zone.supply_air_l_s > 0.0 || zone.exhaust_air_l_s > 0.0;
+        let mut counted = project
+            .zones
+            .iter()
+            .filter(|z| typical_use(z.category).is_some());
         let has_air_from_zones = zone.air_from.iter().any(|air| air.flow_l_s > 0.0);
-        if zone.supply_air_l_s == 0.0 && zone.exhaust_air_l_s == 0.0 && !has_air_from_zones {
+        if !is_aired(zone) && !(has_air_from_zones && counted.any(is_aired)) {
             return Err(ComplianceError::NoAirFlow(zone.name.clone()));
         }
         if zone.mean_building_electricity_w_m2(project) > use_.internal_load_w_m2 + 1e-9 {
@@ -908,8 +928,11 @@ pub(crate) fn for_compliance(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::climate::Climate;
     use crate::library::example_house;
-    use crate::model::{Activity, CoolingSource, EnergyCarrier, Measure, Price, ScheduleRule};
+    use crate::model::{
+        Activity, AirFrom, CoolingSource, EnergyCarrier, Measure, Part, Price, ScheduleRule,
+    };
 
     fn is_out_of_range(project: &Project, at: Place, name: &str) -> bool {
         validate(project).iter().any(|finding| {
@@ -935,6 +958,56 @@ mod tests {
                 },
             }]
         );
+    }
+
+    #[test]
+    fn a_window_can_only_sit_in_what_faces_the_outdoors() {
+        let mut project = example_house();
+        let zone = &mut project.zones[0];
+        let ground = |part: &Part| matches!(part.exposure, Exposure::Ground { .. });
+        zone.windows[0].sits_in = zone.parts.iter().position(ground);
+        let [finding] = &validate(&project)[..] else {
+            panic!("one finding");
+        };
+        assert_eq!(finding.problem, Problem::WindowNotOutdoors);
+        assert_eq!(finding.row.as_ref().unwrap().index, 0);
+    }
+
+    #[test]
+    fn a_wall_can_be_all_glass_but_no_more() {
+        let mut project = example_house();
+        let zone = &mut project.zones[0];
+        let outdoor = |part: &Part| matches!(part.exposure, Exposure::Outdoor(_));
+        let wall = zone.parts.iter().position(outdoor).unwrap();
+        // In floating point, 0.3 - 0.1 - 0.2 is a hair below nothing.
+        zone.parts[wall].area_m2 = 0.3;
+        for (window, area_m2) in zone.windows.iter_mut().zip([0.1, 0.2]) {
+            window.area_m2 = area_m2;
+            window.sits_in = Some(wall);
+        }
+        assert_eq!(validate(&project), []);
+        let climate = Climate::from_library("goteborg").unwrap();
+        let results = crate::results::calculate(&project, &climate).unwrap();
+        assert!(results.year.space_heating.is_finite());
+        project.zones[0].parts[wall].area_m2 = 0.29;
+        assert!(is_out_of_range(&project, Place::Zone(1), "net_area"));
+    }
+
+    #[test]
+    fn a_fault_in_led_air_names_the_zone_it_comes_from() {
+        let mut project = example_house();
+        let mut other = project.zones[0].clone();
+        other.id = 2;
+        other.name = "Hall".to_owned();
+        project.zones.push(other);
+        project.zones[0].air_from = vec![AirFrom {
+            zone: 2,
+            flow_l_s: -5.0,
+        }];
+        let found = validate(&project);
+        let row = found[0].row.as_ref().unwrap();
+        assert_eq!((row.index, row.name.as_str()), (0, "Hall"));
+        assert!(is_out_of_range(&project, Place::Zone(1), "air_from"));
     }
 
     #[test]

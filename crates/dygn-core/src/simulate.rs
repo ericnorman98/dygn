@@ -9,12 +9,14 @@ use thiserror::Error;
 
 use crate::airflow::{Leaking, Opening, air_density_kg_m3, leakage};
 use crate::climate::{Climate, Reading, Weather};
-use crate::conduction::{Partition, Response, Slab, Surroundings, Wall, cut_in_middle};
+use crate::conduction::{
+    Partition, Response, Slab, Surroundings, Wall, cut_in_middle, outward_share,
+};
 use crate::details::Unsolved;
 use crate::ground::{GroundFloor, YearlySwing};
 use crate::model::{
-    AirHandlingUnit, Exposure, OperatingCase, Project, Shading, ThermalBridge, Window, WindowType,
-    Zone,
+    AirHandlingUnit, Construction, Exposure, OperatingCase, Part, Project, Shading, ThermalBridge,
+    Window, WindowType, Zone,
 };
 use crate::moist_air::{EVAPORATION_J_KG, at_relative_humidity_kg_kg, saturated_kg_kg};
 use crate::moisture::{self, Led, Room, Stream, UnitAir, unit_air};
@@ -52,8 +54,9 @@ const MAX_PASSES: usize = 10_000;
 /// The fans are controlled to within this share of their range.
 const SETTLED_OPENING: f64 = 0.005;
 /// Windows that open in one zone can close those of the next, and a heated floor can turn down the
-/// one below. After this many turns they stay as they are.
-const PASSES_WITH_MOVING_CONTROLS: usize = 20;
+/// one below. After this many turns they stay as they are. Zones that share ten times as much air
+/// as an open door lets through need some hundreds.
+const PASSES_WITH_MOVING_CONTROLS: usize = 1000;
 
 /// The most that open windows change the air. An assumption, for windows on more than one side.
 const AIRING_PER_HOUR: f64 = 4.0;
@@ -192,7 +195,8 @@ struct Between {
     wall: Partition,
     area_m2: f64,
     extra_w_k: f64,
-    /// The zone that the slabs are built towards, and the one behind it.
+    /// The zone that the slabs are built towards, which controls any heating in them, and the one
+    /// behind it.
     inner: usize,
     outer: usize,
 }
@@ -517,7 +521,7 @@ fn recirculated_share(
 ) -> f64 {
     let most = unit.recirculated_share.min(extracted_per_supplied);
     match wanted_c {
-        Some(wanted_c) if exhaust_c > outdoor_c => {
+        Some(wanted_c) if exhaust_c > outdoor_c && !unit.holds_outdoor_air => {
             most.min(((wanted_c - outdoor_c) / (exhaust_c - outdoor_c)).max(0.0))
         }
         _ => most,
@@ -599,7 +603,7 @@ pub(crate) fn supply_air(
     result
 }
 
-pub fn inner_surface_m2k_w(tilt_deg: f64) -> f64 {
+pub const fn inner_surface_m2k_w(tilt_deg: f64) -> f64 {
     if tilt_deg < 60.0 {
         0.10
     } else if tilt_deg <= 120.0 {
@@ -644,6 +648,28 @@ fn halves(slabs: &[Slab]) -> [Vec<Slab>; 2] {
     [first, second]
 }
 
+/// The surface resistance on both sides of a wall between two zones. The project doesn't tell which
+/// way it faces.
+pub(crate) const PARTITION_M2K_W: f64 = inner_surface_m2k_w(90.0);
+
+/// Whether most of the heat released inside a part between two zones comes out in the zone behind
+/// it, as from a heated floor that is entered in the storey below.
+fn heats_outwards(construction: &Construction) -> bool {
+    outward_share(&construction.slabs(), PARTITION_M2K_W, PARTITION_M2K_W) > 0.5
+}
+
+/// The place of the zone that controls the heating inside a part, since most of it comes out there.
+pub(crate) fn heated_from(project: &Project, owner: usize, part: &Part) -> usize {
+    let Exposure::Zone { id } = part.exposure else {
+        return owner;
+    };
+    let turned = project
+        .construction(part.construction)
+        .is_some_and(heats_outwards);
+    let behind = project.zone_index(id).filter(|_| turned);
+    behind.unwrap_or(owner)
+}
+
 /// The walls and floors between zones, which belong to both of them.
 fn between_zones(project: &Project, start_c: f64) -> Vec<Between> {
     let zones = project.zones.iter().enumerate();
@@ -654,13 +680,18 @@ fn between_zones(project: &Project, start_c: f64) -> Vec<Between> {
                     return None;
                 };
                 let construction = project.construction(part.construction)?;
-                let surface_m2k_w = inner_surface_m2k_w(90.0);
+                let mut slabs = construction.slabs();
+                let mut sides = [inner, project.zone_index(id)?];
+                if heats_outwards(construction) {
+                    slabs.reverse();
+                    sides.reverse();
+                }
                 Some(Between {
-                    wall: Partition::new(&construction.slabs(), surface_m2k_w, start_c)?,
+                    wall: Partition::new(&slabs, PARTITION_M2K_W, start_c)?,
                     area_m2: part.area_m2,
                     extra_w_k: construction.extra_u_w_m2k * part.area_m2,
-                    inner,
-                    outer: project.zone_index(id)?,
+                    inner: sides[0],
+                    outer: sides[1],
                 })
             })
         })
@@ -1467,7 +1498,8 @@ impl<'a> Building<'a> {
     }
 
     /// Finds the temperatures at which every zone agrees with its neighbours. Each zone answers to
-    /// a neighbour by less than the neighbour moved, so taking them in turn always ends.
+    /// a neighbour by less than the neighbour moved, so taking them in turn ends as soon as the
+    /// controls stay the same. Those can chase each other, so in the end they are held.
     fn settle(
         &self,
         cases: &[&OperatingCase],

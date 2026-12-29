@@ -99,7 +99,12 @@ fn fetch_station(
     let mut modelled = Series::new();
     // The first hour of a Swedish year belongs to the year before in UTC.
     for year in years.start() - 1..=*years.end() {
-        modelled.extend(client.radiation(station.position, Radiation::GlobalHorizontal, year)?);
+        modelled.extend(client.radiation(
+            station.position,
+            Radiation::GlobalHorizontal,
+            year,
+            0,
+        )?);
     }
     let months = years
         .flat_map(|year| (1..=12).map(move |month| (year, month)))

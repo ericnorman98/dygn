@@ -90,7 +90,7 @@ pub(crate) fn unit_air(
         unit.moisture_recovery * supply.recovered_k / (efficiency * warmer_k) * difference
     };
     let before = outdoor_kg_kg + supply.recirculated_share * difference + gained;
-    let after = match unit.coil_surface_c {
+    let after = match unit.condensing_c() {
         Some(surface_c) if supply.cooling_k > 0.0 => {
             let to_c = supply.temperature_c;
             dried(before, to_c + supply.cooling_k, to_c, surface_c)
@@ -124,23 +124,26 @@ impl Room<'_> {
             vapour_kg_kg: vapour_kg_s / flow_kg_s,
             ..Settled::default()
         };
-        if let Some(surface_c) = self.zone.cooler_surface_c
-            && self.cooling_w > 0.0
-        {
-            let at_surface = saturated_kg_kg(surface_c);
-            // The air that has to be cooled to the surface to give this much cooling.
-            let touching_kg_s = self.cooling_w / (AIR_HEAT_J_KGK * (self.indoor_c - surface_c));
-            if result.vapour_kg_kg > at_surface {
-                result.vapour_kg_kg =
-                    (vapour_kg_s + touching_kg_s * at_surface) / (flow_kg_s + touching_kg_s);
-                result.condensed_kg_s = touching_kg_s * (result.vapour_kg_kg - at_surface);
-            }
+        // The air that has to be cooled to the surface to give this much cooling.
+        let (touching_kg_s, at_surface) = match self.zone.cooler_surface_c {
+            Some(surface_c) if self.cooling_w > 0.0 => (
+                self.cooling_w / (AIR_HEAT_J_KGK * (self.indoor_c - surface_c)),
+                saturated_kg_kg(surface_c),
+            ),
+            _ => (0.0, 0.0),
+        };
+        if touching_kg_s > 0.0 && result.vapour_kg_kg > at_surface {
+            result.vapour_kg_kg =
+                (vapour_kg_s + touching_kg_s * at_surface) / (flow_kg_s + touching_kg_s);
+            result.condensed_kg_s = touching_kg_s * (result.vapour_kg_kg - at_surface);
         }
         if let Some(humidifier) = self.zone.humidifier {
             let wanted =
                 at_relative_humidity_kg_kg(self.indoor_c, humidifier.lowest_relative_humidity);
             if result.vapour_kg_kg < wanted {
-                result.humidified_kg_s = flow_kg_s * (wanted - result.vapour_kg_kg);
+                // The cooler works in the air that has been humidified, and takes some of it back.
+                result.condensed_kg_s = touching_kg_s * (wanted - at_surface).max(0.0);
+                result.humidified_kg_s = flow_kg_s * wanted - vapour_kg_s + result.condensed_kg_s;
                 result.vapour_kg_kg = wanted;
             }
         }
@@ -268,6 +271,30 @@ mod tests {
                 .humidified_kg_s,
             0.0
         );
+    }
+
+    #[test]
+    fn a_humidifier_makes_up_for_what_condenses_in_the_same_room() {
+        let mut zone = example_house().zones.remove(0);
+        zone.cooler_surface_c = Some(8.0);
+        zone.humidifier = Some(Humidifier {
+            lowest_relative_humidity: 0.5,
+            heat: HumidifierHeat::Electricity,
+        });
+        let cooled = Room {
+            cooling_w: 2000.0,
+            ..room(&zone, 0.003)
+        };
+        let settled = cooled.settle(std::iter::empty());
+        let wanted = at_relative_humidity_kg_kg(22.0, 0.5);
+        assert!((settled.vapour_kg_kg - wanted).abs() < 1e-12);
+        let touching_kg_s = 2000.0 / (AIR_HEAT_J_KGK * (22.0 - 8.0));
+        let condensed_kg_s = touching_kg_s * (wanted - saturated_kg_kg(8.0));
+        assert!((settled.condensed_kg_s - condensed_kg_s).abs() < 1e-12);
+        // The air comes in at 3 g/kg and starts the hour at 8, and leaves as damp as is wanted.
+        let missing_kg_s = 0.1 * (wanted - 0.003) + 0.1 * (wanted - 0.008);
+        let added_kg_s = missing_kg_s + condensed_kg_s;
+        assert!((settled.humidified_kg_s - added_kg_s).abs() < 1e-12);
     }
 
     #[test]

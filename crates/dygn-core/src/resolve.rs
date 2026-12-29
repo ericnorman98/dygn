@@ -6,6 +6,9 @@ use crate::model::{Measured, Project, Zone};
 use crate::simulate::SimulationError;
 use crate::validate;
 
+/// Areas that differ by less are the same.
+const SAME_M2: f64 = 1e-6;
+
 /// The zone with the areas that follow from its measurements, and with the windows taken away
 /// from the parts they sit in. Nothing is left to work out in it.
 pub fn with_areas(zone: &Zone) -> Zone {
@@ -31,6 +34,10 @@ pub fn with_areas(zone: &Zone) -> Zone {
         let part = window.sits_in.take();
         if let Some(part) = part.and_then(|part| zone.parts.get_mut(part)) {
             part.area_m2 -= window.area_m2;
+            // A wall that is all glass must not end up a hair below nothing.
+            if part.area_m2.abs() < SAME_M2 {
+                part.area_m2 = 0.0;
+            }
         }
     }
     zone
@@ -59,6 +66,10 @@ pub fn resolved(project: &Project) -> Result<Project, SimulationError> {
             return Err(SimulationError::MissingDeduction(name()));
         }
         bridge.psi_w_mk = outcome.value_w_k;
+    }
+    for zone in &mut resolved.zones {
+        // All glass. The windows are left, and nothing refers to the wall around them any more.
+        zone.parts.retain(|part| part.area_m2 != 0.0);
     }
     validate::losses(&resolved)?;
     Ok(resolved)

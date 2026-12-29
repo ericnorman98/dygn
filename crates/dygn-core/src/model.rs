@@ -461,6 +461,10 @@ pub struct AirHandlingUnit {
     /// The most of the supply air that is taken from the rooms instead of from outdoors.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub recirculated_share: f64,
+    /// Whether that share is kept in mild weather too, instead of letting in more outdoor air. Set
+    /// for typical use, as the rules decide the outdoor air flow. No project has it.
+    #[serde(skip)]
+    pub holds_outdoor_air: bool,
     /// Temperature efficiency of the heat recovery, `None` without one.
     pub heat_recovery: Option<f64>,
     /// Moisture efficiency of the heat recovery. 0 for a plate exchanger.
@@ -680,6 +684,13 @@ impl Construction {
     }
 }
 
+impl AirHandlingUnit {
+    /// How cold the cooling coil is, when there is one and water condenses on it.
+    pub fn condensing_c(&self) -> Option<f64> {
+        self.cool_supply_to_c.and(self.coil_surface_c)
+    }
+}
+
 impl ScheduleRule {
     /// `day` counts from 0 for 1 January, `weekday` from 0 for Monday.
     pub fn applies(&self, day: u16, weekday: usize, hour: u8) -> bool {
@@ -785,7 +796,7 @@ impl Project {
         let mut coils = self.air_handling_units.iter();
         let mut cases = self.zones.iter().flat_map(|zone| self.cases_of(zone));
         damp.any(|is_damp| is_damp)
-            || coils.any(|unit| unit.coil_surface_c.is_some())
+            || coils.any(|unit| unit.condensing_c().is_some())
             || cases.any(|case| case.activity.is_some())
     }
 

@@ -8,7 +8,7 @@ use dygn_core::moist_air::saturation_pa;
 
 use crate::client::{Client, Observation, Position, SmhiError};
 use crate::series::interpolated;
-use crate::stations::Measured;
+use crate::stations::{Measured, Month};
 
 pub struct Vapour<'a> {
     dew_point: Measured<'a>,
@@ -21,18 +21,13 @@ impl<'a> Vapour<'a> {
         })
     }
 
-    /// Vapour pressure in every hour of a month, in Pa, and the station it was measured at.
-    pub fn month_pa(
-        &self,
-        place: Position,
-        year: i32,
-        month: u32,
-    ) -> Result<(Vec<f64>, u32), SmhiError> {
-        let (dew_points_c, station) = self.dew_point.month(place, year, month, interpolated)?;
-        Ok((
-            dew_points_c.into_iter().map(saturation_pa).collect(),
-            station,
-        ))
+    /// Vapour pressure in every hour of a month, in Pa.
+    pub fn month_pa(&self, place: Position, year: i32, month: u32) -> Result<Month, SmhiError> {
+        let mut found = self.dew_point.month(place, year, month, interpolated)?;
+        for value in &mut found.values {
+            *value = saturation_pa(*value);
+        }
+        Ok(found)
     }
 }
 

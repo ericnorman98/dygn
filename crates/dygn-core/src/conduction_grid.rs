@@ -32,6 +32,8 @@ struct Fineness {
     smallest_m: f64,
     /// How much larger each cell may be than the one before, away from the boundaries.
     growth: f64,
+    /// The cells of a thin box, at most, as a share of half its width.
+    share_of_thin: f64,
 }
 
 pub struct Solution {
@@ -79,8 +81,24 @@ fn edges(blocks: &[Block], axis: usize, fineness: Fineness) -> Vec<f64> {
         .collect();
     corners.sort_by(f64::total_cmp);
     corners.dedup_by(|a, b| (*a - *b).abs() < SAME_M);
+    let mut smallest_m: Vec<f64> = corners
+        .windows(2)
+        .map(|pair| (pair[1] - pair[0]) / 2.0 * fineness.share_of_thin)
+        .map(|thin_m| thin_m.min(fineness.smallest_m))
+        .collect();
+    // What is beside a thin box is cut nearly as finely where they meet.
+    for i in 1..smallest_m.len() {
+        smallest_m[i] = smallest_m[i].min(smallest_m[i - 1] * fineness.growth);
+    }
+    for i in (1..smallest_m.len()).rev() {
+        smallest_m[i - 1] = smallest_m[i - 1].min(smallest_m[i] * fineness.growth);
+    }
     let mut edges: Vec<f64> = corners.first().copied().into_iter().collect();
-    for pair in corners.windows(2) {
+    for (pair, smallest_m) in corners.windows(2).zip(smallest_m) {
+        let fineness = Fineness {
+            smallest_m,
+            ..fineness
+        };
         edges.extend(cut(pair[0], pair[1], fineness));
     }
     edges
@@ -112,24 +130,40 @@ impl Cells {
         })
     }
 
-    /// Whether heat can pass between the air and every solid part. Otherwise a part has no
-    /// temperature.
-    fn all_solids_touch_air(&self) -> bool {
+    /// Whether every solid part touches air, as it has no temperature otherwise, and heat can pass
+    /// through some part from warm air to cold.
+    fn check(&self) -> Result<(), Unsolved> {
         let is_solid = |cell: usize| matches!(self.media[cell], Some(Medium::Solid { .. }));
-        let is_air = |cell: usize| matches!(self.media[cell], Some(Medium::Air { .. }));
         let mut is_reached = vec![false; self.media.len()];
-        let mut waiting: Vec<usize> = (0..self.media.len()).filter(|c| is_air(*c)).collect();
-        let mut reached = 0;
-        while let Some(cell) = waiting.pop() {
-            for next in self.neighbours(cell) {
-                if is_solid(next) && !is_reached[next] {
-                    is_reached[next] = true;
-                    reached += 1;
-                    waiting.push(next);
+        let mut is_joined = Err(Unsolved::Loose);
+        for start in (0..self.media.len()).filter(|cell| is_solid(*cell)) {
+            if is_reached[start] {
+                continue;
+            }
+            is_reached[start] = true;
+            let mut waiting = vec![start];
+            let (mut coldest_c, mut warmest_c) = (f64::INFINITY, f64::NEG_INFINITY);
+            while let Some(cell) = waiting.pop() {
+                for next in self.neighbours(cell) {
+                    if let Some(Medium::Air { temperature_c, .. }) = self.media[next] {
+                        coldest_c = coldest_c.min(temperature_c);
+                        warmest_c = warmest_c.max(temperature_c);
+                    } else if is_solid(next) && !is_reached[next] {
+                        is_reached[next] = true;
+                        waiting.push(next);
+                    }
                 }
             }
+            if coldest_c > warmest_c {
+                return Err(Unsolved::Loose);
+            }
+            if coldest_c < warmest_c {
+                is_joined = Ok(());
+            } else if is_joined.is_err() {
+                is_joined = Err(Unsolved::Apart);
+            }
         }
-        reached > 0 && reached == (0..self.media.len()).filter(|c| is_solid(*c)).count()
+        is_joined
     }
 }
 
@@ -266,7 +300,7 @@ impl System {
         }
     }
 
-    /// Conjugate gradients. `None` when it doesn't settle, as when a solid touches no air.
+    /// Conjugate gradients. `None` when it doesn't settle.
     fn solve(&self) -> Option<Vec<f64>> {
         let dot = |a: &[f64], b: &[f64]| -> f64 { a.iter().zip(b).map(|(a, b)| a * b).sum() };
         let total = self.diagonal.len();
@@ -305,7 +339,7 @@ impl System {
 }
 
 impl Solution {
-    fn new(blocks: &[Block], fineness: [Fineness; 3]) -> Option<Self> {
+    fn new(blocks: &[Block], fineness: [Fineness; 3]) -> Result<Self, Unsolved> {
         let edges_m = [0, 1, 2].map(|axis| edges(blocks, axis, fineness[axis]));
         let counts = edges_m
             .each_ref()
@@ -327,16 +361,15 @@ impl Solution {
             });
             cells.media[cell] = block.map(|block| block.medium);
         }
-        if !cells.all_solids_touch_air() {
-            return None;
-        }
-        let mut temperatures_c = System::new(&edges_m, &cells).solve()?;
+        cells.check()?;
+        let system = System::new(&edges_m, &cells);
+        let mut temperatures_c = system.solve().ok_or(Unsolved::TooLarge)?;
         for (value, medium) in temperatures_c.iter_mut().zip(&cells.media) {
             if let Some(Medium::Air { temperature_c, .. }) = medium {
                 *value = *temperature_c;
             }
         }
-        Some(Self {
+        Ok(Self {
             edges_m,
             cells,
             temperatures_c,
@@ -423,27 +456,40 @@ pub struct Surface {
 pub enum Unsolved {
     /// Some solid part touches no air, or there is no solid.
     Loose,
+    /// No solid part joins warm air with cold, as when there is a gap through a whole wall.
+    Apart,
     /// More cells than there is time for were needed to get an exact answer.
     TooLarge,
 }
 
 /// SS-EN ISO 10211 accepts a cutting when twice as many cells change the flow by less than this.
 const LARGEST_CHANGE: f64 = 0.01;
+/// The same for the thermal bridge, which is a small part of the flow through a large wall.
+const LARGEST_BRIDGE_CHANGE: f64 = 0.02;
+/// In three dimensions another cutting takes more than ten times as long. The cells beside thin
+/// fasteners decide the error, and it halves with their size. So a change of this much tells what
+/// is left with a few percent of the thermal bridge.
+const LARGEST_EXTRAPOLATED_CHANGE: f64 = 0.1;
+/// Thermal bridges smaller than this share of the flow need not be known any better.
+const SMALLEST_BRIDGE: f64 = 0.005;
 const MOST_CELLS: usize = 1_500_000;
 
-/// Solves a detail with cells that get finer until the heat flow from the warmest air has settled.
-pub fn solve(blocks: &[Block]) -> Result<Solution, Unsolved> {
-    let is_flat = {
-        let edges = edges(
-            blocks,
-            2,
-            Fineness {
-                smallest_m: f64::MAX,
-                growth: LARGEST_GROWTH,
-            },
-        );
-        edges.len() <= 3
+pub struct Settled {
+    pub solution: Solution,
+    /// The heat that enters the detail from the warmest air, W.
+    pub heat_w: f64,
+}
+
+/// Solves a detail with cells that get finer until the heat flow from the warmest air has settled,
+/// and what is left of it when `parts_w` has been deducted.
+pub fn solve(blocks: &[Block], parts_w: impl Fn(&Solution) -> f64) -> Result<Settled, Unsolved> {
+    // One cell is enough along an axis where nothing changes.
+    let whole = Fineness {
+        smallest_m: f64::MAX,
+        growth: LARGEST_GROWTH,
+        share_of_thin: 1.0,
     };
+    let is_flat = edges(blocks, 2, whole).len() <= 3;
     let warmest_c = blocks
         .iter()
         .filter_map(|block| match block.medium {
@@ -451,17 +497,13 @@ pub fn solve(blocks: &[Block]) -> Result<Solution, Unsolved> {
             Medium::Solid { .. } => None,
         })
         .fold(f64::NEG_INFINITY, f64::max);
-    let mut before: Option<f64> = None;
+    let mut before_w: Option<f64> = None;
     let mut fine = Fineness {
         smallest_m: if is_flat { 0.004 } else { 0.016 },
         growth: LARGEST_GROWTH,
+        share_of_thin: 1.0,
     };
     loop {
-        // One cell is enough along an axis where nothing changes.
-        let whole = Fineness {
-            smallest_m: f64::MAX,
-            growth: LARGEST_GROWTH,
-        };
         let fineness = [fine, fine, if is_flat { whole } else { fine }];
         let count: usize = (0..3)
             .map(|axis| edges(blocks, axis, fineness[axis]).len().saturating_sub(1))
@@ -469,16 +511,30 @@ pub fn solve(blocks: &[Block]) -> Result<Solution, Unsolved> {
         if count > MOST_CELLS {
             return Err(Unsolved::TooLarge);
         }
-        let solution = Solution::new(blocks, fineness).ok_or(Unsolved::Loose)?;
+        let solution = Solution::new(blocks, fineness)?;
         let heat_w = solution.heat_from_w(warmest_c);
-        if before.is_some_and(|before| (heat_w - before).abs() <= LARGEST_CHANGE * heat_w.abs()) {
-            return Ok(solution);
+        if let Some(before_w) = before_w {
+            let change_w = heat_w - before_w;
+            let bridge_w = (heat_w - parts_w(&solution)).abs();
+            let bridge_w = bridge_w.max(SMALLEST_BRIDGE * heat_w.abs());
+            if change_w.abs() <= LARGEST_CHANGE * heat_w.abs() {
+                if change_w.abs() <= LARGEST_BRIDGE_CHANGE * bridge_w {
+                    return Ok(Settled { solution, heat_w });
+                }
+                if !is_flat && change_w.abs() <= LARGEST_EXTRAPOLATED_CHANGE * bridge_w {
+                    return Ok(Settled {
+                        solution,
+                        heat_w: heat_w + change_w,
+                    });
+                }
+            }
         }
-        before = Some(heat_w);
+        before_w = Some(heat_w);
         // Twice as many cells along each axis.
         fine = Fineness {
             smallest_m: fine.smallest_m / 2.0,
             growth: fine.growth.sqrt(),
+            share_of_thin: fine.share_of_thin / 2.0,
         };
     }
 }
@@ -555,7 +611,8 @@ mod tests {
             air([0.35, 0.0, 0.0], [0.45, 1.0, 1.0], 20.0, 0.13),
         ];
         let u = 1.0 / (0.04 + 0.2 / 0.036 + 0.15 / 1.7 + 0.13);
-        let solution = solve(&blocks).unwrap();
+        let Settled { solution, heat_w } = solve(&blocks, |_| 20.0 * u).unwrap();
+        assert!((heat_w / 20.0 - u).abs() < 1e-9);
         assert!((solution.heat_from_w(20.0) / 20.0 - u).abs() < 1e-9);
         // As much leaves on the cold side.
         assert!((solution.heat_from_w(0.0) + 20.0 * u).abs() < 1e-6);
@@ -593,14 +650,17 @@ mod tests {
                 Fineness {
                     smallest_m: 0.01,
                     growth: 1.0,
+                    share_of_thin: 1.0,
                 },
                 Fineness {
                     smallest_m: 0.01,
                     growth: 1.0,
+                    share_of_thin: 1.0,
                 },
                 Fineness {
                     smallest_m: f64::MAX,
                     growth: 1.5,
+                    share_of_thin: 1.0,
                 },
             ],
         )
@@ -642,13 +702,13 @@ mod tests {
             air([0.0, -0.01, 0.0], [0.5, 0.0, 1.0], 0.0, 0.06),
             air([0.0, 0.0475, 0.0], [0.5, 0.0575, 1.0], 20.0, 0.11),
         ];
-        let solution = solve(&blocks).unwrap();
-        let heat_w = solution.heat_from_w(20.0);
+        let heat_w = solve(&blocks, |_| 0.0).unwrap().heat_w;
         assert!((heat_w - 9.5).abs() < 0.1, "{heat_w}");
         // The points lie where materials meet, so they need cells close to them.
         let close = Fineness {
             smallest_m: 0.0002,
             growth: 1.3,
+            share_of_thin: 1.0,
         };
         let whole = Fineness {
             smallest_m: f64::MAX,
@@ -683,8 +743,7 @@ mod tests {
             air([0.0, 0.0, 0.2], [1.0, 1.0, 0.7], 1.0, 0.1),
             solid([0.45, 0.475, 0.0], [0.55, 0.525, 0.6], 50.0),
         ];
-        let solution = solve(&blocks).unwrap();
-        let heat_w = solution.heat_from_w(1.0);
+        let Settled { solution, heat_w } = solve(&blocks, |_| 0.0).unwrap();
         assert!((heat_w / 0.540 - 1.0).abs() < 0.01, "{heat_w}");
         let outside = solution.surfaces().filter(|s| s.air_c == 0.0);
         let warmest_c = outside.map(|s| s.surface_c).fold(0.0, f64::max);
@@ -698,11 +757,41 @@ mod tests {
             solid([0.0, 0.0, 0.0], [0.2, 1.0, 1.0], 0.036),
             air([0.2, 0.0, 0.0], [0.3, 1.0, 1.0], 20.0, 0.13),
         ];
-        let loose = solid([5.0, 0.0, 0.0], [6.0, 1.0, 1.0], 1.0);
+        let solve = |blocks: &[Block]| solve(blocks, |_| 0.0).map(|_| ()).unwrap_err();
         let mut blocks = wall.to_vec();
-        blocks.push(loose);
-        assert!(matches!(solve(&blocks), Err(Unsolved::Loose)));
-        assert!(solve(&wall).is_ok());
-        assert!(matches!(solve(&[]), Err(Unsolved::Loose)));
+        blocks.push(solid([5.0, 0.0, 0.0], [6.0, 1.0, 1.0], 1.0));
+        assert_eq!(solve(&blocks), Unsolved::Loose);
+        assert_eq!(solve(&[]), Unsolved::Loose);
+        // Half a millimetre that nobody has filled, between the wall and what is inside it.
+        let gap = [
+            wall[0],
+            wall[1],
+            solid([0.2005, 0.0, 0.0], [0.35, 1.0, 1.0], 1.7),
+            air([0.35, 0.0, 0.0], [0.45, 1.0, 1.0], 20.0, 0.13),
+        ];
+        assert_eq!(solve(&gap), Unsolved::Apart);
+    }
+
+    /// Steel through 200 mm of insulation and 50 mm into concrete. The answers were worked out with
+    /// another program, with cells down to a quarter of a millimetre.
+    #[test]
+    fn thin_fasteners_are_solved_as_exactly_as_thick_ones() {
+        for (thick_m, conductivity_w_mk, wide_m, expected) in
+            [(0.010, 50.0, 0.6, 0.00645), (0.005, 17.0, 1.0, 0.00134)]
+        {
+            let (from, to) = ((wide_m - thick_m) / 2.0, f64::midpoint(wide_m, thick_m));
+            let blocks = [
+                air([0.0, 0.0, -0.1], [wide_m, wide_m, 0.0], 0.0, 0.04),
+                solid([0.0, 0.0, 0.0], [wide_m, wide_m, 0.2], 0.036),
+                solid([0.0, 0.0, 0.2], [wide_m, wide_m, 0.35], 1.7),
+                air([0.0, 0.0, 0.35], [wide_m, wide_m, 0.45], 20.0, 0.13),
+                solid([from, from, 0.0], [to, to, 0.25], conductivity_w_mk),
+            ];
+            let u = 1.0 / (0.04 + 0.2 / 0.036 + 0.15 / 1.7 + 0.13);
+            let wall_w = 20.0 * u * wide_m * wide_m;
+            let heat_w = solve(&blocks, |_| wall_w).unwrap().heat_w;
+            let found = (heat_w - wall_w) / 20.0;
+            assert!((found / expected - 1.0).abs() < 0.02, "{found} {expected}");
+        }
     }
 }

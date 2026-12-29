@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use dygn_core::HOURS_PER_YEAR;
 use dygn_core::compliance::{
-    AIRING_ABOVE_C, Compliance, Level, Requirement, TypicalUse, typical_use_in, weighting_factor,
+    AIRING_ABOVE_C, Compliance, Level, MOISTURE_G_H_M2, Requirement, TypicalUse, typical_use_in,
+    weighting_factor,
 };
 use dygn_core::model::{Project, Zone};
 use dygn_core::results::{Balance, MONTH_DAYS, Results};
@@ -721,7 +722,7 @@ impl ResultView {
                 v_flex()
                     .child(heading(
                         tr("rule.typical_use"),
-                        Some(typical_use_hint()),
+                        Some(typical_use_hint(project)),
                         cx,
                     ))
                     .child(div().h_2())
@@ -731,10 +732,16 @@ impl ResultView {
     }
 }
 
-pub fn typical_use_hint() -> SharedString {
-    t!("rule.typical_use_hint", airing = number(AIRING_ABOVE_C, 0))
-        .into_owned()
-        .into()
+pub fn typical_use_hint(project: &Project) -> SharedString {
+    let hint = t!(
+        "rule.typical_use_hint",
+        airing = number(AIRING_ABOVE_C, 0),
+        moisture = number(MOISTURE_G_H_M2, 0)
+    );
+    if project.zones.iter().all(|zone| zone.humidifier.is_none()) {
+        return hint.into_owned().into();
+    }
+    format!("{hint} {}", tr("rule.humidifier_hint")).into()
 }
 
 pub const TYPICAL_USE: [&str; 6] = [

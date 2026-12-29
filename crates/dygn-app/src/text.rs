@@ -8,7 +8,7 @@ use dygn_core::compliance::{Compliance, ComplianceError, CoolingEstimate, Level}
 use dygn_core::doubts::{Doubt, Side};
 use dygn_core::file::FileError;
 use dygn_core::model::{
-    Category, EnergyCarrier, FreeCoolingSource, HeatSource, HumidifierHeat, Project,
+    Category, EnergyCarrier, FreeCoolingSource, HeatSource, HumidifierHeat, Id, Project,
 };
 use dygn_core::simulate::SimulationError;
 use dygn_core::validate::{Finding, Place, Problem};
@@ -232,6 +232,7 @@ pub fn finding(finding: &Finding) -> SharedString {
         Problem::NoLayers => t!("problem.no_layers"),
         Problem::DuplicateId => t!("problem.duplicate_id"),
         Problem::ReversedBoost => t!("problem.reversed_boost"),
+        Problem::WindowNotOutdoors => t!("problem.window_not_outdoors"),
         Problem::ToItself => t!("problem.to_itself"),
         Problem::HeatsAboveAiring => t!("problem.heats_above_airing"),
         Problem::HeatsAboveCooling => t!("problem.heats_above_cooling"),
@@ -270,6 +271,16 @@ pub fn place(project: &Project, place: Place) -> SharedString {
                 .find(|z| z.id == id)
                 .map(|z| z.name.as_str()),
         ),
+    }
+}
+
+fn window_name(project: &Project, zone: Id, window: usize) -> SharedString {
+    let mut zones = project.zones.iter();
+    let zone = zones.find(|z| z.id == zone);
+    let name = zone.and_then(|zone| Some(zone.windows.get(window)?.name.trim()));
+    match name {
+        None | Some("") => tr("problem.unnamed"),
+        Some(name) => name.to_owned().into(),
     }
 }
 
@@ -327,6 +338,14 @@ pub fn doubt(project: &Project, doubt: &Doubt) -> (Place, SharedString) {
         Doubt::HeatedFloorNeverAlone { zone } => {
             (Place::Zone(*zone), t!("doubt.heated_floor_never_alone"))
         }
+        Doubt::WindowFacesElsewhere { zone, window } => (
+            Place::Zone(*zone),
+            t!(
+                "doubt.window_faces_elsewhere",
+                window = window_name(project, *zone, *window)
+            ),
+        ),
+        Doubt::BoostWhileHeating { zone } => (Place::Zone(*zone), t!("doubt.boost_while_heating")),
         Doubt::DryCooling(at) => (*at, t!("doubt.dry_cooling")),
         Doubt::NoMoisture => (first_zone, t!("doubt.no_moisture")),
         Doubt::WeatherFromElsewhere { nearest } => (

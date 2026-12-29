@@ -13,7 +13,7 @@ use gpui_kit::{
 use rust_i18n::t;
 
 use crate::fields::label;
-use crate::format::number;
+use crate::format::{exact, number};
 use crate::session::Session;
 use crate::text::tr;
 use crate::theme::palette;
@@ -201,13 +201,27 @@ pub fn figures(detail: &Detail, outcome: &Outcome) -> Vec<(SharedString, String)
         let what = format!(
             "{}: {} × {}",
             deduction.name,
-            number(deduction.value, 3),
-            number(deduction.size, 2)
+            exact(deduction.value),
+            exact(deduction.size)
         );
-        let value = format!("−{} {unit}", number(deduction.value * deduction.size, 3));
+        let value = format!("{} {unit}", number(-deduction.value * deduction.size, 3));
         (what.into(), value)
     }));
     figures
+}
+
+/// What the user should know about the figures of a detail.
+pub fn note(detail: &Detail, outcome: &Outcome) -> Option<SharedString> {
+    if !outcome.is_closed {
+        return Some(tr("detail.not_closed"));
+    }
+    // Whoever has deducted something has thought of it.
+    (outcome.left_out_m > 0.0 && detail.deductions.is_empty()).then(|| {
+        let length_mm = number(outcome.left_out_m * 1000.0, 0);
+        t!("detail.left_out", length = length_mm)
+            .into_owned()
+            .into()
+    })
 }
 
 /// Why nothing can be worked out from a detail.
@@ -215,6 +229,7 @@ pub fn unsolved(why: Unsolved) -> SharedString {
     tr(match why {
         Unsolved::Loose => "detail.loose",
         Unsolved::TooLarge => "detail.too_large",
+        Unsolved::Apart => "detail.apart",
     })
 }
 
@@ -363,13 +378,13 @@ impl Render for DetailView {
                     .child(what)
                     .child(SharedString::from(value))
             });
-        let missing = (!outcome.is_closed).then(|| {
-            div()
-                .p_3()
-                .rounded(px(4.0))
-                .bg(p.accent_soft)
-                .child(tr("detail.not_closed"))
-        });
+        let note = note(detail, outcome)
+            .map(|text| div().p_3().rounded(px(4.0)).bg(p.accent_soft).child(text));
+        // The figures belong to the drawing as it was before the latest change.
+        let solving = self
+            .solving
+            .is_some()
+            .then(|| label(tr("status.calculating"), cx));
         let drawing = Drawing::new(detail, &outcome.picture);
         div().child(
             h_flex()
@@ -381,7 +396,8 @@ impl Render for DetailView {
                     v_flex()
                         .w(px(380.0))
                         .gap_2()
-                        .children(missing)
+                        .children(note)
+                        .children(solving)
                         .child(v_flex().children(rows)),
                 ),
         )

@@ -59,6 +59,13 @@ mod tests {
         let series = Series::from([(0, 0.0), (4, 8.0), (20, 1.0)]);
         assert_eq!(interpolated(&series, 1), Some(2.0));
         assert_eq!(interpolated(&series, 10), None);
+        // Six hours are missing at most, however near the middle the hour is.
+        let seven = Series::from([(0, 0.0), (8, 8.0)]);
+        assert_eq!(interpolated(&seven, 4), None);
+        assert_eq!(
+            interpolated(&Series::from([(0, 0.0), (7, 7.0)]), 4),
+            Some(4.0)
+        );
         assert_eq!(latest(&series, 6), Some(8.0));
         assert_eq!(latest(&series, 11), None);
     }

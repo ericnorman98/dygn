@@ -227,6 +227,7 @@ pub fn air_handling_units() -> Vec<AirHandlingUnit> {
             id,
             name: name.to_owned(),
             recirculated_share: 0.0,
+            holds_outdoor_air: false,
             heat_recovery: recovery.map(|(share, _)| share),
             moisture_recovery: 0.0,
             coldest_exhaust_c: recovery.map_or(PLATE_C, |(_, coldest_c)| coldest_c),
@@ -304,6 +305,7 @@ pub fn detail() -> Detail {
     }
 }
 
+/// A made-up two-storey house of 160 m², 10 x 8 m, with a ground source heat pump.
 pub fn example_house() -> Project {
     let part = |name: &str, construction, area_m2, exposure, height_m| Part {
         name: name.to_owned(),

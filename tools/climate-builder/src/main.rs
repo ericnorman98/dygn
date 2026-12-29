@@ -101,7 +101,7 @@ fn fetch(client: &Client, sun: &SunStations, place: &Place, temperature: Series)
     let radiation = |kind: Radiation| -> Result<Series> {
         let mut all = Series::new();
         for year in first_year(place) - 1..=LAST_YEAR {
-            all.extend(client.radiation(position, kind, year)?);
+            all.extend(client.radiation(position, kind, year, 0)?);
         }
         Ok(all)
     };
@@ -137,9 +137,9 @@ fn write_place(
 
     let mut humidity_stations = BTreeSet::new();
     add_humidity(&mut year.hours, year.chosen_years, |year, month| {
-        let (pressure_pa, station) = vapour.month_pa(on_the_map(place), year, month)?;
-        humidity_stations.insert(station.to_string());
-        Ok(pressure_pa)
+        let found = vapour.month_pa(on_the_map(place), year, month)?;
+        humidity_stations.insert(found.station.to_string());
+        Ok(found.values)
     })?;
     let humidity_stations: Vec<String> = humidity_stations.into_iter().collect();
 

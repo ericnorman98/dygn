@@ -1,6 +1,9 @@
 //! Water vapour in air, at normal air pressure.
 
 const AIR_PRESSURE_PA: f64 = 101_325.0;
+/// Vapour never takes up more of the air than this, as it does when saturated at 82 °C. Hotter
+/// rooms are mistakes in the project, and must not give impossible amounts of water.
+const MOST_VAPOUR_PA: f64 = AIR_PRESSURE_PA / 2.0;
 /// Molar mass of water over that of dry air.
 const MASS_RATIO: f64 = 0.622;
 /// Heat to evaporate water at room temperature (SS-EN ISO 52016-1).
@@ -14,6 +17,7 @@ pub fn saturation_pa(temperature_c: f64) -> f64 {
 
 /// Mass of vapour per mass of dry air.
 pub fn vapour_kg_kg(vapour_pa: f64) -> f64 {
+    let vapour_pa = vapour_pa.min(MOST_VAPOUR_PA);
     MASS_RATIO * vapour_pa / (AIR_PRESSURE_PA - vapour_pa)
 }
 
@@ -54,5 +58,16 @@ mod tests {
             assert!((relative_humidity(temperature_c, vapour) - share).abs() < 1e-12);
         }
         assert_eq!(relative_humidity(20.0, 0.0), 0.0);
+    }
+
+    #[test]
+    fn air_that_boils_holds_no_more_than_air_just_below() {
+        let mut before = 0.0;
+        for temperature_c in [60.0, 81.0, 99.0, 101.0, 150.0] {
+            let most = saturated_kg_kg(temperature_c);
+            assert!(most >= before && most < 0.7, "{temperature_c}: {most}");
+            assert!((0.0..=1.0 + 1e-12).contains(&relative_humidity(temperature_c, most)));
+            before = most;
+        }
     }
 }
