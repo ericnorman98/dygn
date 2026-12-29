@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Packs the built programs with the readme and the licences of the libraries inside them.
+# Packs the built programs with the readme, the licence and the licences of the libraries inside them.
 # Usage: package.sh <programs> <packages>
 set -euo pipefail
 
@@ -13,6 +13,7 @@ trap 'rm -r "$work"' EXIT
 folder="$work/dygn"
 mkdir "$folder"
 cp README.md "$folder/LÄSMIG.md"
+cp LICENSE "$folder/LICENS.txt"
 cargo about generate --locked --fail --manifest-path crates/dygn-app/Cargo.toml \
     --config tools/release/about.toml --output-file "$folder/LICENSER.html" tools/release/about.hbs
 

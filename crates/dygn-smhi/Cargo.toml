@@ -4,6 +4,7 @@ description = "Weather from SMHI's open data: station observations and the STRÅ
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [dependencies]
