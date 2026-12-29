@@ -1,26 +1,24 @@
 ## Nytt
 
-- **Zoner:** värme genom väggar och bjälklag mellan zoner, luft som leds från en zon till en annan och
-  mått från ritningarna som summeras till ytor.
-- **Ventilation och fukt:** återluft, luftflöde som ökar när rummet blir varmt, luftfuktighet, kondens i
-  kylan och befuktning.
-- **Installationer:** flera värmepumper, borrhål, golvvärme, frikyla, solceller åt flera håll och
-  batteri. Kylmaskinens köldfaktor kan följa vädret.
-- **Köldbryggor:** rita en detalj och få dess Ψ- eller χ-värde enligt SS-EN ISO 10211.
-- **Komfort och kostnad:** andel missnöjda (PPD), solvärmelast enligt Miljöbyggnad 4.0 och årets
-  energikostnad.
-- **Verkliga år:** hämta SMHI:s väder för ett år från 2020 och jämför med uppmätt energi.
-- **Rapporten** visar alla indata som resultatet bygger på, precis som du skrev dem.
+Gränssnittet är omarbetat, så att det går fortare att mata in en byggnad och lättare att hitta.
 
-**Resultat skiljer sig från 0.2.0.** Öppna och kontrollera äldre projekt innan du använder dem.
+- **Meny och flikar:** sidorna är ordnade under Byggnad, Bibliotek och Resultat. Varje zon har sex flikar,
+  som syns även när du rullar.
+- **Sök:** tryck Ctrl+K och skriv till exempel albedo, köldbrygga, skuggning eller golvvärme.
+- **Nytt projekt:** börja med en villa, ett flerbostadshus eller ett kontor. Installationer och
+  driftfall följer med, och måtten fyller du i själv.
+- **Inmatning:** kopiera rader, skriv riktningen som SO och en yta som 2*1,4. Fönster följer sin vägg när
+  du vrider den. Enter och piltangenterna flyttar mellan raderna.
+- **Fel** visas vid fältet, med en länk dit. Resultat från före felet tonas ned, och rapporten kan inte
+  skapas förrän felet är rättat.
+- **Att kontrollera** påpekar även köldbryggor utan värde, priser på noll och lokaler som har laster för
+  en bostad.
+- **Värmeförluster** är en ny resultatsida som visar hur stor del varje yta, fönster och köldbrygga står
+  för. Nyckeltalen jämförs med projektet som det var när du öppnade eller sparade det.
+- **Rapporten** börjar med en sammanfattning av krav och nyckeltal.
 
-- Solstrålningen i typåren är rättad mot SMHI:s solstationer. Värmebehovet ändras oftast med omkring 4 %
-  och som mest med knappt 10 %.
-- E-tal och Pel ändras något för byggnader där en del är industri, lantbruk eller andakt.
-- BFS 2026:9 nämner inte befuktning. Dygn räknar den som en del av ventilationen, så el till
-  ångbefuktare ingår i E-talet men inte i Pel.
-
-Ett projekt som har sparats i den här versionen kan inte öppnas i 0.2.0.
+**Resultaten är desamma som i 0.3.0.** Projekt från äldre versioner går att öppna. En köldbrygga med
+längden 0 räknas nu som inte ifylld, så ange längden eller ta bort raden.
 
 ## Starta
 
