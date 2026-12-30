@@ -1,24 +1,21 @@
 ## Nytt
 
-Gränssnittet är omarbetat, så att det går fortare att mata in en byggnad och lättare att hitta.
+Fönster kan nu skuggas av mer än en horisont.
 
-- **Meny och flikar:** sidorna är ordnade under Byggnad, Bibliotek och Resultat. Varje zon har sex flikar,
-  som syns även när du rullar.
-- **Sök:** tryck Ctrl+K och skriv till exempel albedo, köldbrygga, skuggning eller golvvärme.
-- **Nytt projekt:** börja med en villa, ett flerbostadshus eller ett kontor. Installationer och
-  driftfall följer med, och måtten fyller du i själv.
-- **Inmatning:** kopiera rader, skriv riktningen som SO och en yta som 2*1,4. Fönster följer sin vägg när
-  du vrider den. Enter och piltangenterna flyttar mellan raderna.
-- **Fel** visas vid fältet, med en länk dit. Resultat från före felet tonas ned, och rapporten kan inte
-  skapas förrän felet är rättat.
-- **Att kontrollera** påpekar även köldbryggor utan värde, priser på noll och lokaler som har laster för
-  en bostad.
-- **Värmeförluster** är en ny resultatsida som visar hur stor del varje yta, fönster och köldbrygga står
-  för. Nyckeltalen jämförs med projektet som det var när du öppnade eller sparade det.
-- **Rapporten** börjar med en sammanfattning av krav och nyckeltal.
+- **Skuggning** är en ny lista i biblioteket. Där beskriver du taksprång, balkonger, nischer och
+  sidoskärmar med mått, och grannhus, träd och berg med riktning och höjdvinkel. Flera fönster kan
+  använda samma skuggning, och du väljer den i zonens tabell över fönster.
+- **Beräkningen** tar för varje timme reda på hur stor del av fönstret som solen når, och räknar med att
+  det som skuggar också skymmer en del av himlen och marken.
+- **Rapporten** visar måtten på det som skuggar, och vilka fönster det gäller.
+- **Testresultat:** fyra fall med skuggning ur ASHRAE 140 är tillagda. Hur mycket skuggningen ändrar
+  värme- och kylbehovet ligger inom referensprogrammens spridning i alla fyra. Själva kylbehovet ligger
+  utanför intervallet i tre av dem, som mest med 7 %. `LÄSMIG.md` har alla värden.
 
-**Resultaten är desamma som i 0.3.0.** Projekt från äldre versioner går att öppna. En köldbrygga med
-längden 0 räknas nu som inte ifylld, så ange längden eller ta bort raden.
+Skuggningen gäller fönster. Väggar, solceller och solfångare räknas som oskuggade.
+
+**Utan skuggning är resultaten desamma som i 0.4.0.** Projekt från äldre versioner går att öppna, men ett
+projekt som har sparats i 0.5.0 går inte att öppna i en äldre version.
 
 ## Starta
 

@@ -1,7 +1,7 @@
 //! The pages that list what a project has of one kind, and add, copy and remove.
 
 use dygn_core::library;
-use dygn_core::model::{Construction, Exposure, Id, OperatingCase, Project, Zone};
+use dygn_core::model::{Construction, Exposure, Id, OperatingCase, Project, Shade, Zone};
 use dygn_core::resolve::with_areas;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Disableable as _, IconName, Sizable as _, h_flex, v_flex};
@@ -64,6 +64,12 @@ pub fn users(list: List, project: &Project, id: Id) -> Vec<(SharedString, Target
                     add(uses, row(ZonePart::Windows, "windows", i), Some(&x.name));
                 }
             }
+            List::Shades => {
+                for (i, x) in zone.windows.iter().enumerate() {
+                    let uses = x.shade == Some(id);
+                    add(uses, row(ZonePart::Windows, "windows", i), Some(&x.name));
+                }
+            }
             List::Details => {
                 for (i, x) in zone.thermal_bridges.iter().enumerate() {
                     let uses = x.detail == Some(id);
@@ -122,6 +128,7 @@ fn copy(list: List, project: &mut Project, id: Id, new_id: Id) {
     match list {
         List::Constructions => copy_item!(project.constructions, id, new_id),
         List::WindowTypes => copy_item!(project.window_types, id, new_id),
+        List::Shades => copy_item!(project.shades, id, new_id),
         List::Details => copy_item!(project.details, id, new_id),
         List::OperatingCases => copy_item!(project.operating_cases, id, new_id),
         List::AirHandlingUnits => copy_item!(project.air_handling_units, id, new_id),
@@ -157,6 +164,9 @@ fn add(list: List, project: &mut Project, id: Id) {
                 id,
                 "new.window_type"
             );
+        }
+        List::Shades => {
+            add_item!(project.shades, [Shade::default()], id, "new.shade");
         }
         List::Details => {
             add_item!(project.details, [library::detail()], id, "new.detail");
@@ -202,6 +212,7 @@ fn remove(list: List, project: &mut Project, id: Id) {
     match list {
         List::Constructions => project.constructions.retain(|x| x.id != id),
         List::WindowTypes => project.window_types.retain(|x| x.id != id),
+        List::Shades => project.shades.retain(|x| x.id != id),
         List::Details => project.details.retain(|x| x.id != id),
         List::OperatingCases => project.operating_cases.retain(|x| x.id != id),
         List::AirHandlingUnits => project.air_handling_units.retain(|x| x.id != id),
@@ -214,6 +225,29 @@ fn case_summary(case: &OperatingCase) -> String {
     case.cool_to_c.map_or(heated.clone(), |cool_to_c| {
         format!("{heated} – {} °C", number(cool_to_c, 0))
     })
+}
+
+fn shade_summary(shade: &Shade) -> String {
+    let overhang = shade.overhang.map(|overhang| {
+        if overhang.depth_m == 0.0 {
+            return tr("list.overhang_unmeasured").into();
+        }
+        let depth = number(overhang.depth_m, 2);
+        t!("list.overhang", depth = depth).into_owned()
+    });
+    let has_screens = shade.left.is_some() || shade.right.is_some();
+    let screens = has_screens.then(|| tr("list.screens").into());
+    let count = shade.obstacles.len();
+    let obstacles = (count > 0).then(|| t!("list.obstacles", count = count).into_owned());
+    let all: Vec<String> = [overhang, screens, obstacles]
+        .into_iter()
+        .flatten()
+        .collect();
+    if all.is_empty() {
+        tr("list.shades_nothing").into()
+    } else {
+        all.join(", ")
+    }
 }
 
 /// The figure that tells the items of a list apart.
@@ -233,6 +267,7 @@ fn summary(list: List, project: &Project, id: Id) -> String {
                 None => glass,
             }
         }),
+        List::Shades => project.shade(id).map(shade_summary),
         List::Details => detail::value(project, id).map(|value| match project.detail(id) {
             Some(detail) if detail.is_point => format!("χ {} W/K", number(value, 3)),
             _ => format!("Ψ {} W/mK", number(value, 3)),
@@ -407,7 +442,7 @@ impl Render for ListView {
 
 #[cfg(test)]
 mod tests {
-    use dygn_core::model::AirFrom;
+    use dygn_core::model::{AirFrom, Obstacle, Overhang, SideScreen};
     use dygn_core::validate::{Finding, Place, Problem, validate};
 
     use super::*;
@@ -440,6 +475,36 @@ mod tests {
             remove(list, &mut project, id + 1);
             assert_eq!(project, before, "{list:?}");
         }
+    }
+
+    #[test]
+    fn the_list_tells_what_shades() {
+        let mut shade = Shade::default();
+        assert_eq!(shade_summary(&shade), "Skuggar inget än");
+        shade.overhang = Some(Overhang::default());
+        assert_eq!(shade_summary(&shade), "utsprång");
+        shade.overhang = Some(Overhang {
+            depth_m: 1.2,
+            ..Overhang::default()
+        });
+        shade.right = Some(SideScreen::default());
+        shade.obstacles = vec![Obstacle::default(); 2];
+        assert_eq!(
+            shade_summary(&shade),
+            "utsprång 1,20 m, skärm vid sidan, hinder: 2"
+        );
+    }
+
+    #[test]
+    fn a_shade_is_kept_while_a_window_uses_it() {
+        let mut project = library::example_house();
+        add(List::Shades, &mut project, 1);
+        assert!(!is_used(List::Shades, &project, 1));
+        project.zones[0].windows[2].shade = Some(1);
+        let target = Target::row(Page::ZonePart(ZonePart::Windows, 1), "windows", 2);
+        let users = users(List::Shades, &project, 1);
+        assert_eq!(users.len(), 1);
+        assert_eq!(users[0].1, target);
     }
 
     #[test]

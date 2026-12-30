@@ -20,6 +20,7 @@ use crate::model::{
 };
 use crate::moist_air::{EVAPORATION_J_KG, at_relative_humidity_kg_kg, saturated_kg_kg};
 use crate::moisture::{self, Led, Room, Stream, UnitAir, unit_air};
+use crate::shade::Outlook;
 use crate::solar::{Irradiance, Orientation, SunPosition};
 use crate::validate::{self, Finding};
 use crate::{HOURS_PER_YEAR, SECONDS_PER_HOUR};
@@ -203,6 +204,7 @@ struct Between {
 
 struct Glazing<'a> {
     window: &'a Window,
+    outlook: Outlook<'a>,
     kind: &'a WindowType,
 }
 
@@ -807,8 +809,10 @@ impl<'a> ZoneState<'a> {
             .windows
             .iter()
             .filter_map(|window| {
+                let shade = window.shade.and_then(|id| project.shade(id));
                 Some(Glazing {
                     window,
+                    outlook: Outlook::new(window.orientation, window.horizon_deg, shade),
                     kind: project.window_type(window.window_type)?,
                 })
             })
@@ -868,13 +872,9 @@ impl<'a> ZoneState<'a> {
     fn prepare(&mut self, case: &OperatingCase, hour: &Hour) -> Prepared {
         let zone = self.zone;
         let outdoor_c = hour.weather.temperature_c;
-        let irradiance = |orientation: Orientation, horizon_deg: f64| {
-            hour.sun.irradiance(
-                hour.weather,
-                orientation,
-                hour.ground_reflectance,
-                horizon_deg,
-            )
+        let irradiance = |orientation: Orientation, outlook: &Outlook| {
+            hour.sun
+                .irradiance(hour.weather, orientation, hour.ground_reflectance, outlook)
         };
 
         let mut solar_w = 0.0;
@@ -883,8 +883,13 @@ impl<'a> ZoneState<'a> {
         // Conductances straight to the outdoor air, and the heat they lose to the cold sky.
         let mut windows_w_k = 0.0;
         let mut window_sky_w = 0.0;
-        for Glazing { window, kind } in &self.glazing {
-            let sun = irradiance(window.orientation, window.horizon_deg);
+        for Glazing {
+            window,
+            outlook,
+            kind,
+        } in &self.glazing
+        {
+            let sun = irradiance(window.orientation, outlook);
             let through = sun.beam_w_m2 * angle_factor(sun.cos_incidence)
                 + sun.diffuse_w_m2 * DIFFUSE_ANGLE_FACTOR;
             solar_w += through
@@ -925,7 +930,7 @@ impl<'a> ZoneState<'a> {
                     orientation,
                     absorptance,
                 } => {
-                    let sun = irradiance(*orientation, 0.0).total_w_m2() * absorptance;
+                    let sun = irradiance(*orientation, &Outlook::OPEN).total_w_m2() * absorptance;
                     let sky = SKY_RADIATION_W_M2 * sky_share(orientation.tilt_deg);
                     outdoor_c + (sun - sky) * OUTER_SURFACE_M2K_W
                 }

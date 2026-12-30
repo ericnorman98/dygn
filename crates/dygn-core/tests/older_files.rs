@@ -14,6 +14,9 @@ use dygn_core::results::calculate;
 /// Written by Dygn 0.2.0, with every kind of installation it had.
 const FORMAT_2: &str = include_str!("projects/format-2.dygn");
 
+/// Written by Dygn 0.4.0: measured windows, a horizon, a blind and a drawn thermal bridge in two zones.
+const FORMAT_3: &str = include_str!("projects/format-3.dygn");
+
 /// Weather of its own, as the climate library changes when it is improved. A cold winter and a warm
 /// summer, where every other day is clear.
 fn weather() -> Climate {
@@ -73,6 +76,15 @@ fn a_project_from_0_2_0_gives_the_same_figures() {
 #[test]
 fn a_project_from_0_2_0_survives_being_saved_again() {
     let project = from_text(FORMAT_2).unwrap();
+    assert_eq!(from_text(&to_text(&project).unwrap()).unwrap(), project);
+}
+
+#[test]
+fn a_project_from_0_4_0_gives_the_same_figures() {
+    let project = from_text(FORMAT_3).unwrap();
+    let heating = calculate(&project, &weather()).unwrap().year.space_heating;
+    // What version 0.4.0 itself gives with this weather.
+    assert!(close(heating, 8622.898548356807), "{heating}");
     assert_eq!(from_text(&to_text(&project).unwrap()).unwrap(), project);
 }
 

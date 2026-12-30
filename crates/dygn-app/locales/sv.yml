@@ -40,6 +40,7 @@ nav:
   project: Projekt och plats
   constructions: Byggdelar
   window_types: Fönstertyper
+  shades: Skuggning
   details: Köldbryggsdetaljer
   operating_cases: Driftfall
   air_handling: Luftbehandling
@@ -72,6 +73,7 @@ page_words:
   plant: värmesystem kylsystem undercentral
   constructions: vägg tak golv bjälklag platta konstruktion u-värde isolering material lambda λ skikt luftläckning lufttäthet täthet läckage q50 värmekapacitet
   window_types: glas dörr u-värde g-värde solskydd solavskärmning markis persienn skuggning
+  shades: skugga taksprång takutsprång takfot överhäng utsprång skärmtak balkong loftgång nisch sidoskärm grannhus träd berg hinder avskärmning
   details: beräkna köldbrygga psi ψ linjär punkt detalj balkong anslutning
   operating_cases: börvärde innetemperatur personvärme belysning hushållsel brukare
   air_handling: ftx sfp fläkt fläktar återvinning värmeväxlare verkningsgrad tilluftstemperatur återluft
@@ -127,7 +129,7 @@ topic_words:
   comfort: missnöjda inneklimat clo met termisk
   airing: vädring öppna fönster övertemperatur
   orientation: orientering fönster väderstreck azimut söder norr lutning
-  horizon: skuggning fönster avskärmning grannhus träd horisontvinkel
+  horizon: skuggning fönster avskärmning horisontvinkel
   ground: platta på mark grund källare perimeter omkrets
   measures: mängder mängdning area yta uppmätning
   airflow: ventilation luftflöde ftx frånluft l/s
@@ -144,6 +146,11 @@ section:
   layers: Skikt
   window_type: Fönstertyp
   shading: Solskydd
+  shade: Skuggning
+  overhang: Utsprång ovanför
+  side_screens: Skärmar vid sidorna
+  shade_opening: Öppningens mått
+  obstacles: Hinder i omgivningen
   detail: Köldbrygga
   detail_outcome: Ritning och resultat
   blocks: Block
@@ -184,6 +191,11 @@ hint:
   operating_case: Fönstren öppnas när det är varmare än vädringsgränsen inne och svalare ute än inne. Högst 4 luftomsättningar per timme.
   layers: Ange skikten utifrån och in. Ersätt vid behov bibliotekets materialdata med värden från produktbladet.
   shading: Solskyddet fälls ned när båda gränsvärdena överskrids.
+  shade: Flera fönster kan använda samma skuggning. Välj den i zonens tabell över fönster. Dygn räknar ut för varje timme hur stor del av fönstret som solen når, och räknar med att en del av himlen och marken skyms. Ljus som reflekteras från det som skuggar räknas inte med.
+  overhang: Till exempel ett taksprång, en balkong eller överkanten av en nisch. Djupet mäts från glaset.
+  side_screens: Till exempel en skärmvägg, en vinkel på huset eller sidan av en nisch. Vänster och höger gäller sett utifrån. Skärmen antas vara så hög att solen aldrig når in över den.
+  shade_opening: Ange måtten för ett fönster, även om raden i zonen gäller flera likadana.
+  obstacles: Hus, träd och berg som skymmer i en viss riktning, sett från fönstret. Riktningarna räknas medurs, så från O till V går över söder. Höjden är vinkeln från horisontalplanet till överkanten. Något som når lika högt över fönstret som det är långt bort har höjden 45°. Hinder skymmer inte marken.
   window_type: U-värdet gäller hela fönstret med karm. g-värdet gäller bara glaset.
   detail: Här beräknas en köldbrygga ur hur detaljen är byggd (SS-EN ISO 10211). Välj sedan detaljen i zonens tabell över köldbryggor. Välj också hur zonens ytor är mätta, eftersom köldbryggan är det som ytorna inte får med.
   detail_outcome: Färgerna visar temperaturen vid 0 °C ute och 20 °C inne. Temperaturfaktorn är 1 när den kallaste ytan inne är lika varm som rummet och 0 när den är lika kall som ute. Byggdelarna som ritningen skär av dras ifrån med det U-värde de har i ritningen.
@@ -201,7 +213,7 @@ hint:
   humidity: Här väljer du om Dygn ska räkna med kondens i rumskylan och med befuktning. Ange rumskylans yttemperatur för att räkna med kondens. Det ökar kylbehovet men inte rummets kyleffekt. En kylbaffel hålls oftast så varm att inget kondenserar. Befuktaren håller luftfuktigheten över den lägsta nivån. Fukten i väggar och möbler räknas inte med, så fuktigheten varierar något mer än i verkligheten.
   parts: Skriv riktningen som väderstreck (N, SO) eller i grader medurs från norr. Dra av fönster och dörrar från ytan, eller välj under Fönster och dörrar vilken yta de sitter i. Lutningen mäts från horisontalplanet, 90° för en vägg. Mot mark anges plattans omkrets och mot ouppvärmda utrymmen en reduktionsfaktor. En yta mot en annan zon läggs bara in i den ena zonen, med skikten räknade in mot den.
   air_from: Ange luft som leds hit, till exempel från sovrum till hall. Flödet är konstant dygnet runt. Står en dörr öppen byter zonerna luft med varandra. Lägg då in samma flöde i båda. Det som fattas i en zon tas från zoner med överskott och sedan utifrån.
-  windows: Välj vilken yta fönstret sitter i, så dras det av från den och får samma riktning. Hus och träd som skuggar anges under Horisont, som vinkeln från horisontalplanet till deras överkant. Mät höjden från marken till fönstrets mitt.
+  windows: Välj vilken yta fönstret sitter i, så dras det av från den och får samma riktning. Det som skymmer åt alla håll anges under Horisont, som vinkeln från horisontalplanet till överkanten. Taksprång, balkonger och hinder i en viss riktning läggs in under Skuggning i biblioteket och väljs sedan här. Mät höjden från marken till fönstrets mitt.
   measures: Mått från ritningarna summeras och ersätter ytan som är inskriven. Skriv flera rader för samma yta om det behövs. Antalet 0,5 ger en triangel och ett negativt antal drar ifrån. Välj under Fönster och dörrar vilken yta ett fönster sitter i, så dras det också ifrån.
   schedule: Raderna ersätter ordinarie drift. Vid överlapp gäller sista raden. Skriv dag/månad. Typåret börjar en måndag.
   heat_pumps: Värmepumparna startar uppifrån och ned, och varje pump tar det som de före den inte klarar. Tappvarmvatten går före värme. Ta märkpunkten från databladet. När du byter värmekälla fylls typiska värden i. Lägsta källtemperatur är köldbärarens temperatur in för berg och mark, och lägsta avluftstemperatur för frånluft.
@@ -395,9 +407,27 @@ field:
   hot_water_deduction: Avdrag på varmvatten
   deduction_reason: Motivering till avdragen
   has_floor_heating: Värmerör eller kablar i byggdelen
+  shade: Skuggas av
+  has_overhang: Något sticker ut ovanför fönstret
+  overhang_depth: Utsprångets djup
+  overhang_distance: Avstånd ovanför öppningen
+  overhang_past: Förbi öppningen på var sida
+  has_left: Skärm till vänster
+  left_depth: Vänstra skärmens djup
+  left_distance: Från öppningen till vänstra skärmen
+  has_right: Skärm till höger
+  right_depth: Högra skärmens djup
+  right_distance: Från öppningen till högra skärmen
+  opening_width: Öppningens bredd
+  opening_height: Öppningens höjd
+  from_direction: Från riktning
+  to_direction: Till riktning
+  obstacle_height: Höjd som vinkel
 add:
   constructions: Lägg till byggdel
   window_types: Lägg till fönstertyp
+  shades: Lägg till skuggning
+  obstacles: Lägg till hinder
   details: Lägg till köldbryggsdetalj
   operating_cases: Lägg till driftfall
   air_handling: Lägg till aggregat
@@ -441,6 +471,8 @@ new:
   deduction: Nytt avdrag
   construction: Ny byggdel
   window_type: Ny fönstertyp
+  shade: Ny skuggning
+  obstacle: Nytt hinder
   operating_case: Nytt driftfall
   air_handling_unit: Nytt aggregat
   zone: Ny zon
@@ -450,6 +482,12 @@ list:
   used_in: "Används i %{users}"
   hint_constructions: Väggar, tak och golv med sina skikt. De används i zonernas ytor.
   hint_window_types: U-värde, g-värde och solskydd. Riktning och skuggning anges för varje fönster i zonen.
+  hint_shades: Taksprång, balkonger, sidoskärmar och hinder i omgivningen. Välj sedan skuggningen för varje fönster i zonen.
+  overhang: "utsprång %{depth} m"
+  overhang_unmeasured: utsprång
+  screens: skärm vid sidan
+  obstacles: "hinder: %{count}"
+  shades_nothing: Skuggar inget än
   hint_details: Här beräknas Ψ-värden ur en ritning. Köldbryggorna med längd och Ψ-värde skrivs in i zonen.
   hint_operating_cases: Temperaturer, luftflöden och internlaster. Varje zon har ett driftfall och kan byta under vissa tider.
   hint_air_handling: Fläktar, värmeåtervinning och batterier. Luftflödena anges i zonen.
@@ -460,6 +498,7 @@ list:
   used_in_more: "%{first} och %{count} till"
 choice:
   no_unit: Inget aggregat
+  no_shade: Inget
   already_deducted: Redan avdraget
   line: Linje
   point: Punkt
@@ -604,7 +643,7 @@ chart:
   dissatisfied: "Andel missnöjda med inneklimatet, %"
   dissatisfied_hint: Minst 5 % är missnöjda även i det bästa klimatet. Medelvärden gäller de timmar då någon är där. Tid utan människor visas som 0 %.
   experience: Komfort och solvärmelast
-  experience_hint: Solvärmelasten är solens värme per m² golv. Den förenklade metoden följer Miljöbyggnad 4.0 och gäller när zonen är ett enda rum med lodräta fönster. Solskydden räknas som nedfällda. Den högsta solvärmen är timmedelvärdet i beräkningen mellan vår- och höstdagjämningen, med driftfallets styrning av solskydden.
+  experience_hint: Solvärmelasten är solens värme per m² golv. Den förenklade metoden följer Miljöbyggnad 4.0 och gäller när zonen är ett enda rum med lodräta fönster. Solskydden räknas som nedfällda, men horisont och skuggning räknas inte med. Den högsta solvärmen är timmedelvärdet i beräkningen mellan vår- och höstdagjämningen, med driftfallets styrning av solskydden.
   costs_hint: Årets kostnad för den energi som köps, med hushålls- och verksamhetsel.
   power_duration: Varaktighetskurva för effekt, kW
   warmth_duration: Varaktighetskurva för operativ temperatur, °C
@@ -755,6 +794,7 @@ problem:
   no_layers: Lägg till minst ett skikt i byggdelen.
   duplicate_id: Två poster i projektfilen har samma id.
   to_itself: En zon kan inte dela en yta eller luft med sig själv. Välj en annan zon.
+  obstacle_without_width: Hindret börjar och slutar i samma riktning. Ange 0 till 360° om det finns runt om.
   reversed_boost: Luftflödet ska öka med temperaturen. Ange en lägre temperatur för när ökningen börjar än för största flöde.
   window_not_outdoors: Ett fönster kan bara sitta i en yta mot uteluften. Välj en annan yta under Sitter i.
   heats_above_airing: Gränsen för vädring får inte vara lägre än börvärdet för värme.
@@ -782,6 +822,8 @@ doubt:
   hot_floor: Golvvärmen kan ge mer än 100 W/m². Golvet blir då varmare än 29 °C, som är gränsen där man vistas. Stämmer effekten?
   heated_floor_never_alone: Zonen har golvvärme och dessutom annan rumsvärme utan effektgräns. Den döljer hur långsamt golvvärmen svarar. Sätt effektgränsen för rumsvärme till 0 om golvvärmen är ensam.
   window_faces_elsewhere: "%{window} är inte vänt åt samma håll som ytan det sitter i. Stämmer riktningen och lutningen?"
+  empty_shade: Skuggningen används av ett fönster men skuggar inget än. Saknas ett utsprång, en skärm eller ett hinder?
+  shade_for_larger_window: "%{window} är mindre än öppningen som skuggningen är gjord för. Stämmer måtten?"
   boost_while_heating: Luftflödet börjar öka vid en lägre temperatur än den som zonen värms till. Då värms mer uteluft än som behövs. Stämmer temperaturerna?
   dry_cooling: Kondensen i kylan räknas inte med. Ange kylytans temperatur om luften kan bli så fuktig att den kondenserar.
   no_moisture: Inget driftfall har något fukttillskott. Ger personerna ingen fukt ifrån sig?
@@ -907,6 +949,14 @@ report:
   shading_limits: "Släpper in %{share} % över %{irradiance} W/m² och %{indoor} °C"
   faces: "%{azimuth}, lutning %{tilt}°"
   horizon: "%{surface}, horisontvinkel %{angle}°"
+  shaded_by: "%{surface}, skuggas av %{shade}"
+  shades: Skuggning av fönster
+  opening: "Öppning bredd × höjd, m"
+  overhang: Utsprång djup/ovanför/förbi sidan, m
+  left_screen: Vänster skärm djup/avstånd, m
+  right_screen: Höger skärm djup/avstånd, m
+  obstacle: Hinder
+  obstacle_height: Höjd, °
   on_ground: "Mark, omkrets %{perimeter} m"
   unheated: "Ouppvärmt utrymme, %{reduction} %"
   source_limit: "%{source}, lägst %{limit} °C"

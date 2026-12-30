@@ -10,8 +10,9 @@ use dygn_core::model::{
     Activity, AirFrom, AirHandlingUnit, Battery, Boiler, Boost, Boreholes, Category, ChillerRating,
     ClimateChoice, Construction, CoolingSource, Deduction, Detail, EnergyCarrier, Exposure, Fill,
     FreeCooling, FreeCoolingSource, HeatPump, HeatSource, Humidifier, HumidifierHeat, Id, Layer,
-    Material, Measure, Measured, OperatingCase, Part, Plant, Price, Prices, Project, ScheduleRule,
-    Shading, SolarCells, SolarCollector, ThermalBridge, Window, WindowType, Zone,
+    Material, Measure, Measured, Obstacle, OperatingCase, Overhang, Part, Plant, Price, Prices,
+    Project, ScheduleRule, Shade, Shading, SideScreen, SolarCells, SolarCollector, ThermalBridge,
+    Window, WindowType, Zone,
 };
 use dygn_core::resolve::with_areas;
 use dygn_core::simulate::inner_surface_m2k_w;
@@ -44,6 +45,9 @@ fn construction(p: &mut Project, id: Id) -> Option<&mut Construction> {
 }
 fn window_type(p: &mut Project, id: Id) -> Option<&mut WindowType> {
     p.window_types.iter_mut().find(|x| x.id == id)
+}
+fn shade(p: &mut Project, id: Id) -> Option<&mut Shade> {
+    p.shades.iter_mut().find(|x| x.id == id)
 }
 fn detail(p: &mut Project, id: Id) -> Option<&mut Detail> {
     p.details.iter_mut().find(|x| x.id == id)
@@ -104,6 +108,7 @@ pub fn build(page: Page, b: &mut Builder) {
         Page::Plant => plant(b),
         Page::Item(List::Constructions, id) => construction_page(b, id),
         Page::Item(List::WindowTypes, id) => window_type_page(b, id),
+        Page::Item(List::Shades, id) => shade_page(b, id),
         Page::Item(List::Details, id) => detail_page(b, id),
         Page::Item(List::OperatingCases, id) => case_page(b, id),
         Page::Item(List::AirHandlingUnits, id) => unit_page(b, id),
@@ -636,6 +641,110 @@ fn window_type_page(b: &mut Builder, id: Id) {
         ]);
     }
     b.fields_with_hint("shading", cells);
+}
+
+fn shade_page(b: &mut Builder, id: Id) {
+    let Some(current) = b.session.read(b.cx).project().shade(id).cloned() else {
+        return;
+    };
+    let cells = vec![b.text("name", move |p| Some(&mut shade(p, id)?.name))];
+    b.fields_with_hint("shade", cells);
+
+    let mut cells = vec![b.optional("has_overhang", Overhang::default(), move |p| {
+        Some(&mut shade(p, id)?.overhang)
+    })];
+    if current.overhang.is_some() {
+        let overhang = finder(move |p| shade(p, id)?.overhang.as_mut());
+        cells.extend([
+            b.size("overhang_depth", "m", 1.0, move |p| {
+                Some(&mut overhang(p)?.depth_m)
+            }),
+            b.number("overhang_distance", "m", 1.0, move |p| {
+                Some(&mut overhang(p)?.distance_m)
+            }),
+            b.number("overhang_past", "m", 1.0, move |p| {
+                Some(&mut overhang(p)?.past_sides_m)
+            }),
+        ]);
+    }
+    b.fields_with_hint("overhang", cells);
+
+    let mut cells = vec![b.optional("has_left", SideScreen::default(), move |p| {
+        Some(&mut shade(p, id)?.left)
+    })];
+    if current.left.is_some() {
+        let left = finder(move |p| shade(p, id)?.left.as_mut());
+        cells.extend([
+            b.size("left_depth", "m", 1.0, move |p| Some(&mut left(p)?.depth_m)),
+            b.number("left_distance", "m", 1.0, move |p| {
+                Some(&mut left(p)?.distance_m)
+            }),
+        ]);
+    }
+    cells.push(b.optional("has_right", SideScreen::default(), move |p| {
+        Some(&mut shade(p, id)?.right)
+    }));
+    if current.right.is_some() {
+        let right = finder(move |p| shade(p, id)?.right.as_mut());
+        cells.extend([
+            b.size("right_depth", "m", 1.0, move |p| {
+                Some(&mut right(p)?.depth_m)
+            }),
+            b.number("right_distance", "m", 1.0, move |p| {
+                Some(&mut right(p)?.distance_m)
+            }),
+        ]);
+    }
+    b.fields_with_hint("side_screens", cells);
+
+    if current.sticks_out() {
+        let cells = vec![
+            b.size("opening_width", "m", 1.0, move |p| {
+                Some(&mut shade(p, id)?.opening_width_m)
+            }),
+            b.size("opening_height", "m", 1.0, move |p| {
+                Some(&mut shade(p, id)?.opening_height_m)
+            }),
+        ];
+        b.fields_with_hint("shade_opening", cells);
+    }
+    obstacles(b, id, current.obstacles.len());
+}
+
+fn obstacles(b: &mut Builder, id: Id, count: usize) {
+    let columns = [
+        ("name", 3.0),
+        ("from_direction", 1.5),
+        ("to_direction", 1.5),
+        ("obstacle_height", 1.5),
+    ];
+    let add = edit(move |p| {
+        if let Some(shade) = shade(p, id) {
+            // From east to west by way of south. The height has to be filled in.
+            shade.obstacles.push(Obstacle {
+                name: tr("new.obstacle").into(),
+                from_deg: 90.0,
+                to_deg: 270.0,
+                height_deg: 0.0,
+            });
+        }
+    });
+    b.table("obstacles", &columns, count, add, |b, i| {
+        let obstacle = finder(move |p| shade(p, id)?.obstacles.get_mut(i));
+        Row {
+            cells: vec![
+                b.text("name", move |p| Some(&mut obstacle(p)?.name)),
+                b.direction("from_direction", move |p| Some(&mut obstacle(p)?.from_deg)),
+                b.direction("to_direction", move |p| Some(&mut obstacle(p)?.to_deg)),
+                b.size("obstacle_height", "°", 1.0, move |p| {
+                    Some(&mut obstacle(p)?.height_deg)
+                }),
+            ],
+            up: None,
+            copy: copier(move |p| Some(&mut shade(p, id)?.obstacles), i),
+            remove: remover(move |p| Some(&mut shade(p, id)?.obstacles), i),
+        }
+    });
 }
 
 fn case_page(b: &mut Builder, id: Id) {
@@ -1221,16 +1330,28 @@ fn face_like_wall(zone: &mut Zone, window: usize) {
 }
 
 fn windows(b: &mut Builder, id: Id, current: &Zone) {
-    let columns = [
-        ("name", 1.8),
-        ("sits_in", 2.0),
-        ("window_type", 2.2),
-        ("area", 1.0),
+    // A window can refer to a shade that the file lacks, and that has to be put right too.
+    let has_shades = !b.session.read(b.cx).project().shades.is_empty()
+        || current.windows.iter().any(|window| window.shade.is_some());
+    // The names give way to the choice of a shade, so that the buttons of the rows stay in sight.
+    let (name, sits_in, window_type) = if has_shades {
+        (1.6, 1.6, 2.2)
+    } else {
+        (1.8, 2.0, 2.2)
+    };
+    let mut columns = vec![
+        ("name", name),
+        ("sits_in", sits_in),
+        ("window_type", window_type),
+        ("area", 0.95),
         ("azimuth", 1.2),
         ("tilt", 0.95),
-        ("height", 1.05),
-        ("horizon", 1.05),
+        ("height", 1.0),
+        ("horizon", 1.0),
     ];
+    if has_shades {
+        columns.push(("shade", 1.5));
+    }
     let first = references(b, List::WindowTypes)
         .first()
         .map_or(0, |(_, id)| *id);
@@ -1243,6 +1364,7 @@ fn windows(b: &mut Builder, id: Id, current: &Zone) {
                 orientation: SOUTH_WALL,
                 height_m: 1.5,
                 horizon_deg: 10.0,
+                shade: None,
                 sits_in: None,
             });
             zone.windows.push(Window {
@@ -1284,25 +1406,32 @@ fn windows(b: &mut Builder, id: Id, current: &Zone) {
                 current.windows[i].sits_in,
             ))
         };
+        let mut cells = vec![
+            b.text("name", move |p| Some(&mut window(p)?.name)),
+            b.choice("sits_in", walls, move |p| Some(&mut window(p)?.sits_in)),
+            b.choice("window_type", types, move |p| {
+                Some(&mut window(p)?.window_type)
+            }),
+            area(b, id, current, Measured::Window(i)),
+            b.direction("azimuth", move |p| {
+                Some(&mut window(p)?.orientation.azimuth_deg)
+            }),
+            b.number("tilt", "°", 1.0, move |p| {
+                Some(&mut window(p)?.orientation.tilt_deg)
+            }),
+            b.number("height", "m", 1.0, move |p| Some(&mut window(p)?.height_m)),
+            b.number("horizon", "°", 1.0, move |p| {
+                Some(&mut window(p)?.horizon_deg)
+            }),
+        ];
+        if has_shades {
+            let mut shades = vec![(tr("choice.no_shade"), None)];
+            let items = references(b, List::Shades).into_iter();
+            shades.extend(items.map(|(name, id)| (name, Some(id))));
+            cells.push(b.choice("shade", plain(shades), move |p| Some(&mut window(p)?.shade)));
+        }
         Row {
-            cells: vec![
-                b.text("name", move |p| Some(&mut window(p)?.name)),
-                b.choice("sits_in", walls, move |p| Some(&mut window(p)?.sits_in)),
-                b.choice("window_type", types, move |p| {
-                    Some(&mut window(p)?.window_type)
-                }),
-                area(b, id, current, Measured::Window(i)),
-                b.direction("azimuth", move |p| {
-                    Some(&mut window(p)?.orientation.azimuth_deg)
-                }),
-                b.number("tilt", "°", 1.0, move |p| {
-                    Some(&mut window(p)?.orientation.tilt_deg)
-                }),
-                b.number("height", "m", 1.0, move |p| Some(&mut window(p)?.height_m)),
-                b.number("horizon", "°", 1.0, move |p| {
-                    Some(&mut window(p)?.horizon_deg)
-                }),
-            ],
+            cells,
             up: None,
             copy: Some(edit(move |p| {
                 if let Some(zone) = zone(p, id)

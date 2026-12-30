@@ -21,6 +21,7 @@ pub mod moist_air;
 mod moisture;
 pub mod resolve;
 pub mod results;
+pub mod shade;
 pub mod simulate;
 pub mod solar;
 pub mod systems;

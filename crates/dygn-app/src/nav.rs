@@ -13,6 +13,7 @@ use crate::text::tr;
 pub enum List {
     Constructions,
     WindowTypes,
+    Shades,
     Details,
     OperatingCases,
     AirHandlingUnits,
@@ -110,6 +111,10 @@ impl Target {
                 let field = format!("windows-{window}-azimuth");
                 Self::field(part(ZonePart::Windows), field)
             }
+            Doubt::ShadeForLargerWindow { window, .. } => {
+                let field = format!("windows-{window}-shade");
+                Self::field(part(ZonePart::Windows), field)
+            }
             Doubt::EmptyBridge { bridge, .. } => {
                 let field = format!("thermal_bridges-{bridge}-length");
                 Self::field(part(ZonePart::ThermalBridges), field)
@@ -194,18 +199,20 @@ impl ZonePart {
 }
 
 impl List {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Zones,
         Self::Constructions,
         Self::WindowTypes,
+        Self::Shades,
         Self::Details,
         Self::OperatingCases,
         Self::AirHandlingUnits,
     ];
     /// What the zones refer to. The same things can be used in several places.
-    const LIBRARY: [Self; 5] = [
+    const LIBRARY: [Self; 6] = [
         Self::Constructions,
         Self::WindowTypes,
+        Self::Shades,
         Self::Details,
         Self::OperatingCases,
         Self::AirHandlingUnits,
@@ -215,6 +222,7 @@ impl List {
         match self {
             Self::Constructions => "constructions",
             Self::WindowTypes => "window_types",
+            Self::Shades => "shades",
             Self::Details => "details",
             Self::OperatingCases => "operating_cases",
             Self::AirHandlingUnits => "air_handling",
@@ -233,6 +241,7 @@ impl List {
         match self {
             Self::Constructions => pairs(project.constructions.iter().map(|x| (x.id, &x.name))),
             Self::WindowTypes => pairs(project.window_types.iter().map(|x| (x.id, &x.name))),
+            Self::Shades => pairs(project.shades.iter().map(|x| (x.id, &x.name))),
             Self::Details => pairs(project.details.iter().map(|x| (x.id, &x.name))),
             Self::OperatingCases => pairs(project.operating_cases.iter().map(|x| (x.id, &x.name))),
             Self::AirHandlingUnits => {
@@ -299,6 +308,7 @@ impl Page {
             Place::Plant => Self::Plant,
             Place::Construction(id) => Self::Item(List::Constructions, id),
             Place::WindowType(id) => Self::Item(List::WindowTypes, id),
+            Place::Shade(id) => Self::Item(List::Shades, id),
             Place::Detail(id) => Self::Item(List::Details, id),
             Place::OperatingCase(id) => Self::Item(List::OperatingCases, id),
             Place::AirHandlingUnit(id) => Self::Item(List::AirHandlingUnits, id),
@@ -504,6 +514,7 @@ pub fn tree(project: &Project, open: &[List]) -> (Vec<TreeItem>, Vec<(SharedStri
 #[cfg(test)]
 mod tests {
     use dygn_core::library::example_house;
+    use dygn_core::model::{Obstacle, Overhang, Shade};
     use dygn_core::validate::validate;
 
     use super::*;
@@ -550,6 +561,47 @@ mod tests {
     }
 
     #[test]
+    fn a_fault_or_doubt_about_a_shade_leads_to_it() {
+        let mut project = example_house();
+        project.shades.push(Shade {
+            id: 3,
+            opening_width_m: 1.0,
+            opening_height_m: 1.0,
+            overhang: Some(Overhang::default()),
+            obstacles: vec![
+                Obstacle {
+                    height_deg: 10.0,
+                    ..Obstacle::default()
+                },
+                Obstacle {
+                    to_deg: 90.0,
+                    ..Obstacle::default()
+                },
+            ],
+            ..Shade::default()
+        });
+        let page = Page::Item(List::Shades, 3);
+        let found: Vec<_> = validate(&project).iter().map(Target::of).collect();
+        assert_eq!(
+            found,
+            [
+                Target::field(page, "overhang_depth"),
+                Target::row(page, "obstacles", 0),
+                Target::field(page, "obstacles-1-obstacle_height"),
+            ]
+        );
+        let lead = |doubt: Doubt| {
+            let (place, _) = crate::text::doubt(&project, &doubt);
+            Target::of_doubt(&doubt, place)
+        };
+        assert_eq!(lead(Doubt::EmptyShade { shade: 3 }), page.into());
+        assert_eq!(
+            lead(Doubt::ShadeForLargerWindow { zone: 1, window: 2 }),
+            Target::field(Page::ZonePart(ZonePart::Windows, 1), "windows-2-shade")
+        );
+    }
+
+    #[test]
     fn what_engineers_call_things_leads_to_them() {
         let project = example_house();
         let finds = finds(&project, Page::Balance);
@@ -561,8 +613,12 @@ mod tests {
             ("Markreflektion", field(Page::Project, "ground_reflectance")),
             ("köldbrygga", Some(part(ZonePart::ThermalBridges).into())),
             ("köldbryggor", Some(part(ZonePart::ThermalBridges).into())),
+            ("skuggning", Some(Page::List(List::Shades).into())),
+            ("taksprång", Some(Page::List(List::Shades).into())),
+            ("grannhus", Some(Page::List(List::Shades).into())),
+            ("träd", Some(Page::List(List::Shades).into())),
             (
-                "skuggning",
+                "horisont",
                 field(part(ZonePart::Windows), "windows-0-horizon"),
             ),
             (

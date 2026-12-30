@@ -321,6 +321,7 @@ pub fn example_house() -> Project {
         orientation: wall(azimuth_deg),
         height_m: 2.5,
         horizon_deg: 10.0,
+        shade: None,
         sits_in: None,
     };
     let bridge = |name: &str, psi_w_mk, length_m| ThermalBridge {
@@ -403,6 +404,7 @@ pub fn example_house() -> Project {
         },
         constructions: constructions(),
         window_types: window_types(),
+        shades: Vec::new(),
         operating_cases: operating_cases(),
         air_handling_units: air_handling_units(),
         details: Vec::new(),

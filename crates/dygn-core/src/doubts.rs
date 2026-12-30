@@ -4,7 +4,7 @@
 use crate::climate::LibraryPlace;
 use crate::library;
 use crate::model::{
-    Category, ClimateChoice, Construction, Exposure, Id, OperatingCase, Part, Project, Zone,
+    Category, ClimateChoice, Construction, Exposure, Id, OperatingCase, Part, Project, Shade, Zone,
 };
 use crate::resolve::with_all_areas;
 use crate::results::Results;
@@ -58,6 +58,15 @@ pub enum Doubt {
         zone: Id,
         window: usize,
     },
+    /// A window uses a shade that has nothing in it.
+    EmptyShade {
+        shade: Id,
+    },
+    /// The opening that the shade is made for is larger than the window.
+    ShadeForLargerWindow {
+        zone: Id,
+        window: usize,
+    },
     /// The fans speed up while the zone still needs heat, so the air has to be heated.
     BoostWhileHeating {
         zone: Id,
@@ -97,6 +106,8 @@ const WALL_FROM_DEG: f64 = 60.0;
 const WALL_TO_DEG: f64 = 120.0;
 /// Extraction a little above the supply is good practice. Twice as much is a typing mistake.
 const MOST_UNEVEN: f64 = 1.5;
+/// How much larger an opening can be than the window in it, when both are rounded.
+const MOST_ROUNDED: f64 = 1.05;
 const TOO_HOT_C: f64 = 45.0;
 /// The brine leaves the pumps 3 K colder than it enters them, and ice grows around the pipes.
 const COLDEST_BRINE_C: f64 = -4.0;
@@ -202,6 +213,35 @@ fn between_deg(a: Orientation, b: Orientation) -> f64 {
     let cosine =
         a_tilt.cos() * b_tilt.cos() + a_tilt.sin() * b_tilt.sin() * (a_turn - b_turn).cos();
     cosine.clamp(-1.0, 1.0).acos().to_degrees()
+}
+
+fn empty_shades(project: &Project) -> impl Iterator<Item = Doubt> {
+    let is_used = |shade: &&Shade| {
+        let mut windows = project.zones.iter().flat_map(|zone| &zone.windows);
+        windows.any(|window| window.shade == Some(shade.id))
+    };
+    let empty = project.shades.iter().filter(|shade| shade.is_empty());
+    let empty = empty.filter(is_used);
+    empty.map(|shade| Doubt::EmptyShade { shade: shade.id })
+}
+
+/// An area can be of several windows, but hardly of a part of one. Expects the areas worked out.
+fn shades_too_large(project: &Project) -> Vec<Doubt> {
+    let mut doubts = Vec::new();
+    for zone in &project.zones {
+        for (index, window) in zone.windows.iter().enumerate() {
+            let shade = window.shade.and_then(|id| project.shade(id));
+            let shade = shade.filter(|shade| shade.sticks_out());
+            let opening_m2 = shade.map_or(0.0, |s| s.opening_width_m * s.opening_height_m);
+            if opening_m2 > window.area_m2 * MOST_ROUNDED {
+                doubts.push(Doubt::ShadeForLargerWindow {
+                    zone: zone.id,
+                    window: index,
+                });
+            }
+        }
+    }
+    doubts
 }
 
 fn windows_and_fans(project: &Project) -> Vec<Doubt> {
@@ -343,6 +383,8 @@ pub fn doubts(entered: &Project, results: &Results) -> Vec<Doubt> {
         });
     }
     doubts.extend(partitions_entered_twice(project));
+    doubts.extend(shades_too_large(project));
+    doubts.extend(empty_shades(project));
     doubts.extend(windows_and_fans(entered));
     doubts.extend(not_filled_in(entered));
     for (zone, hours) in project.zones.iter().zip(&results.simulation.zones) {
@@ -510,6 +552,62 @@ mod tests {
         assert!(!turned(350.0, 90.0).contains(&doubt));
         assert!(turned(100.0, 90.0).contains(&doubt));
         assert!(turned(10.0, 30.0).contains(&doubt));
+    }
+
+    #[test]
+    fn a_shade_for_a_larger_window_is_pointed_out() {
+        let shaded = |width_m: f64, sticks_out: bool| {
+            doubts_after(|p| {
+                let overhang = crate::model::Overhang {
+                    depth_m: 0.5,
+                    distance_m: 0.2,
+                    past_sides_m: 1.0,
+                };
+                p.shades.push(Shade {
+                    id: 1,
+                    opening_width_m: width_m,
+                    opening_height_m: 1.0,
+                    overhang: sticks_out.then_some(overhang),
+                    obstacles: vec![crate::model::Obstacle {
+                        to_deg: 90.0,
+                        height_deg: 5.0,
+                        ..Default::default()
+                    }],
+                    ..Shade::default()
+                });
+                p.zones[0].windows[1].area_m2 = 2.0;
+                p.zones[0].windows[1].shade = Some(1);
+            })
+        };
+        let doubt = Doubt::ShadeForLargerWindow { zone: 1, window: 1 };
+        // One of two windows, the whole window, and more than there is.
+        assert_eq!(shaded(1.0, true), []);
+        assert_eq!(shaded(2.08, true), []);
+        assert_eq!(shaded(2.2, true), [doubt]);
+        // Then the size of the opening isn't used.
+        assert_eq!(shaded(2.2, false), []);
+    }
+
+    #[test]
+    fn a_shade_in_use_that_shades_nothing_is_pointed_out() {
+        let with = |used: Option<Id>, obstacles: Vec<crate::model::Obstacle>| {
+            doubts_after(|p| {
+                p.shades.push(Shade {
+                    id: 1,
+                    obstacles,
+                    ..Shade::default()
+                });
+                p.zones[0].windows[0].shade = used;
+            })
+        };
+        assert_eq!(with(None, Vec::new()), []);
+        assert_eq!(with(Some(1), Vec::new()), [Doubt::EmptyShade { shade: 1 }]);
+        let hill = crate::model::Obstacle {
+            to_deg: 90.0,
+            height_deg: 10.0,
+            ..Default::default()
+        };
+        assert_eq!(with(Some(1), vec![hill]), []);
     }
 
     #[test]

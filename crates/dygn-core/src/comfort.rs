@@ -136,7 +136,8 @@ pub struct SolarLoad {
     pub calculated_w_m2: f64,
 }
 
-/// Share of the sun on a whole window that ends up as heat indoors, with the shading in use.
+/// Share of the sun on a whole window that ends up as heat indoors, with the blinds down. The simple
+/// method has the sun shine on all of it, whatever stands in front.
 fn shaded_share(kind: &WindowType) -> f64 {
     let shading = kind.shading.map_or(1.0, |s| s.transmitted_share);
     kind.solar_factor * kind.glazed_share * shading

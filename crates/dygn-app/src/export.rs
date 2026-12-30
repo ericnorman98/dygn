@@ -7,12 +7,13 @@ use dygn_core::compliance::{Envelope, Level, Requirement, partition_u_w_m2k, wei
 use dygn_core::details::{Outcome, outcome};
 use dygn_core::model::{
     ClimateChoice, Construction, CoolingSource, Detail, Exposure, Fill, HeatSource, Id, Measured,
-    OperatingCase, Part, Price, Project, Shading, Window, WindowType, Zone,
+    OperatingCase, Part, Price, Project, Shade, Shading, SideScreen, Window, WindowType, Zone,
 };
 use dygn_core::resolve::with_areas;
 use dygn_core::results::{Balance, MONTH_DAYS};
 use dygn_core::simulate::ZoneHour;
 use dygn_core::solar::Orientation;
+use dygn_core::validate::Place;
 use rust_i18n::t;
 
 use crate::charts::axis;
@@ -645,7 +646,7 @@ fn inputs(project: &Project) -> String {
     html += &air_handling_units(project);
     html += &sub_heading("report.systems");
     html += &systems(project);
-    html + &window_types(project)
+    html + &window_types(project) + &shades(project)
 }
 
 fn case_name(project: &Project, id: Id) -> String {
@@ -815,6 +816,75 @@ fn window_types(project: &Project) -> String {
         "report.shading",
     ];
     sub_heading("report.windows") + &table(&header, rows)
+}
+
+fn shade_name(project: &Project, shade: &Shade) -> String {
+    text::place(project, Place::Shade(shade.id)).into()
+}
+
+/// What shades the windows besides their horizon, or nothing when none of it is in use.
+fn shades(project: &Project) -> String {
+    let used = || {
+        let is_used = |shade: &&Shade| is_used(List::Shades, project, shade.id);
+        project.shades.iter().filter(is_used)
+    };
+    let screen = |screen: Option<SideScreen>| {
+        screen.map_or_else(
+            || "–".to_owned(),
+            |screen| format!("{}/{}", exact(screen.depth_m), exact(screen.distance_m)),
+        )
+    };
+    let around = used().filter(|shade| shade.sticks_out()).map(|shade| {
+        let overhang = shade.overhang.map(|overhang| {
+            let (depth_m, distance_m) = (overhang.depth_m, overhang.distance_m);
+            let sizes = [depth_m, distance_m, overhang.past_sides_m];
+            sizes.map(exact).join("/")
+        });
+        let (width_m, height_m) = (shade.opening_width_m, shade.opening_height_m);
+        vec![
+            shade_name(project, shade),
+            format!("{} × {}", exact(width_m), exact(height_m)),
+            overhang.unwrap_or_else(|| "–".to_owned()),
+            screen(shade.left),
+            screen(shade.right),
+        ]
+    });
+    let obstacles = used().flat_map(|shade| {
+        shade.obstacles.iter().map(|obstacle| {
+            vec![
+                shade_name(project, shade),
+                obstacle.name.clone(),
+                azimuth(obstacle.from_deg),
+                azimuth(obstacle.to_deg),
+                exact(obstacle.height_deg),
+            ]
+        })
+    });
+    let (mut around, mut obstacles) = (around.peekable(), obstacles.peekable());
+    let mut html = String::new();
+    if around.peek().is_some() {
+        let header = [
+            "section.shade",
+            "report.opening",
+            "report.overhang",
+            "report.left_screen",
+            "report.right_screen",
+        ];
+        html += &sub_heading("report.shades");
+        html += &table(&header, around);
+    }
+    if obstacles.peek().is_some() {
+        let header = [
+            "section.shade",
+            "report.obstacle",
+            "field.from_direction",
+            "field.to_direction",
+            "report.obstacle_height",
+        ];
+        html += &sub_heading("section.obstacles");
+        html += &table_with_texts(4, &header, obstacles);
+    }
+    html
 }
 
 /// Cooling that condenses water and humidifiers, or nothing when no zone or unit has them.
@@ -1052,13 +1122,20 @@ fn other_side(exposure: Exposure) -> String {
     }
 }
 
-fn window_direction(window: &Window) -> String {
-    let surface = direction(window.orientation);
-    if window.horizon_deg == 0.0 {
-        return surface;
+fn window_direction(project: &Project, window: &Window) -> String {
+    let mut surface = direction(window.orientation);
+    if window.horizon_deg != 0.0 {
+        let angle = exact(window.horizon_deg);
+        surface = t!("report.horizon", surface = surface, angle = angle).into_owned();
     }
-    let angle = exact(window.horizon_deg);
-    t!("report.horizon", surface = surface, angle = angle).into_owned()
+    let shade = window.shade.and_then(|id| project.shade(id));
+    match shade.filter(|shade| !shade.is_empty()) {
+        Some(shade) => {
+            let shade = shade_name(project, shade);
+            t!("report.shaded_by", surface = surface, shade = shade).into_owned()
+        }
+        None => surface,
+    }
 }
 
 fn envelope(project: &Project) -> String {
@@ -1088,7 +1165,7 @@ fn envelope(project: &Project) -> String {
                 zone.name.clone(),
                 window.name.clone(),
                 kind.map_or_else(String::new, |k| k.name.clone()),
-                window_direction(window),
+                window_direction(project, window),
                 exact(window.height_m),
                 area(window.area_m2),
                 kind.map_or_else(String::new, |k| exact(k.u_w_m2k)),
@@ -1879,6 +1956,31 @@ mod tests {
             value: 1.1,
             size: 0.1,
         }];
+        let screen = |depth_m| {
+            Some(SideScreen {
+                depth_m,
+                distance_m: 0.1,
+            })
+        };
+        project.shades = vec![Shade {
+            id: 1,
+            name: "Balkong".to_owned(),
+            opening_width_m: 1.5,
+            opening_height_m: 1.3,
+            overhang: Some(dygn_core::model::Overhang {
+                depth_m: 1.4,
+                distance_m: 0.2,
+                past_sides_m: 0.6,
+            }),
+            left: screen(1.1),
+            right: screen(0.7),
+            obstacles: vec![dygn_core::model::Obstacle {
+                name: "Grannhus".to_owned(),
+                from_deg: 170.0,
+                to_deg: 200.0,
+                height_deg: 25.0,
+            }],
+        }];
         let case = &mut project.operating_cases[0];
         case.cool_to_c = Some(26.0);
         case.moisture_g_h_m2 = 2.0;
@@ -1932,6 +2034,7 @@ mod tests {
             to_hour: 17,
         }];
         zone.windows[0].horizon_deg = 15.0;
+        zone.windows[0].shade = Some(1);
         let part = |exposure| Part {
             name: "Yta".to_owned(),
             construction,
@@ -2053,8 +2156,15 @@ mod tests {
                     let at = path.join("/");
                     let last = path.last().unwrap();
                     // References to other lists, and what stands in the place of a calculated value.
-                    let is_reference = ["id", "construction", "window_type", "zone", "detail"]
-                        .contains(&last.as_str());
+                    let is_reference = [
+                        "id",
+                        "construction",
+                        "window_type",
+                        "shade",
+                        "zone",
+                        "detail",
+                    ]
+                    .contains(&last.as_str());
                     let is_calculated = at == from_detail;
                     // The wind doesn't reach a wall between zones.
                     let is_inside = at == shared_wall;
@@ -2073,6 +2183,7 @@ mod tests {
             "site",
             "constructions",
             "window_types",
+            "shades",
             "operating_cases",
             "air_handling_units",
             "zones",
@@ -2113,6 +2224,35 @@ mod tests {
         assert!(envelope(&project).contains("<td>0,110 W/mK</td>"));
         project.details[0].passes_partitions = false;
         assert!(envelope(&project).contains("<td>Invändiga mått per rum</td>"));
+    }
+
+    #[test]
+    fn the_report_shows_what_shades_the_windows() {
+        let mut project = with_everything();
+        let html = inputs(&project) + &envelope(&project);
+        for text in [
+            "horisontvinkel 15°, skuggas av Balkong</td>",
+            "<td>1,5 × 1,3</td><td>1,4/0,2/0,6</td><td>1,1/0,1</td><td>0,7/0,1</td>",
+            "<h3>Hinder i omgivningen</h3>",
+            "Grannhus</td>",
+        ] {
+            assert!(html.contains(text), "{text}");
+        }
+        project.shades[0].name = " ".to_owned();
+        assert!(envelope(&project).contains("skuggas av Utan namn</td>"));
+        assert!(inputs(&project).contains("<td>Utan namn</td><td>1,5 × 1,3</td>"));
+        // The size of the opening isn't used then.
+        let shade = &mut project.shades[0];
+        (shade.overhang, shade.left, shade.right) = (None, None, None);
+        assert!(!inputs(&project).contains("1,5 × 1,3"));
+        // Nor does something empty shade anything.
+        project.shades[0].obstacles.clear();
+        assert!(!envelope(&project).contains("skuggas av"));
+        project.shades = with_everything().shades;
+        for zone in &mut project.zones {
+            zone.windows[0].shade = None;
+        }
+        assert!(!inputs(&project).contains("Balkong"), "not in use");
     }
 
     #[test]

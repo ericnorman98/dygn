@@ -4,7 +4,7 @@ use crate::climate::{Climate, Reading, Weather};
 use crate::compliance::{COLDEST_COUNTED_C, ComplianceError, Envelope, typical_use};
 use crate::model::{
     Boreholes, CoolingSource, Detail, EnergyCarrier, Exposure, Fill, FreeCoolingSource, HeatPump,
-    HeatSource, Id, Level, Material, Measured, Prices, Project, Zone,
+    HeatSource, Id, Level, Material, Measured, Prices, Project, Shade, Zone,
 };
 use crate::resolve::{with_all_areas, with_areas};
 use crate::simulate::SimulationError;
@@ -140,6 +140,7 @@ pub enum Place {
     Site,
     Construction(Id),
     WindowType(Id),
+    Shade(Id),
     OperatingCase(Id),
     AirHandlingUnit(Id),
     Detail(Id),
@@ -178,6 +179,8 @@ pub enum Problem {
     ReversedBoost,
     /// A window sits in something that isn't an outer wall or a roof.
     WindowNotOutdoors,
+    /// It begins and ends in the same direction.
+    ObstacleWithoutWidth,
     /// A wall or an air flow between a zone and itself.
     ToItself,
     HeatsAboveCooling,
@@ -302,6 +305,8 @@ impl Findings {
 
 const SMALLEST: f64 = 1e-6;
 const ANY_AREA: f64 = 1e6;
+/// Also for the opening that is shaded, such as a glazed front.
+const LARGEST_SHADE_M: f64 = 1000.0;
 /// Water at this temperature hardly cools anything, and the coldest typical use is 23 °C.
 const WARMEST_COOLER_C: f64 = 20.0;
 
@@ -424,6 +429,9 @@ fn check_zone(project: &Project, zone: &Zone, findings: &mut Findings) {
             findings.range(at, "horizon", window.horizon_deg, 0.0, 89.0);
             if project.window_type(window.window_type).is_none() {
                 findings.add(at, Problem::Missing("window_type"));
+            }
+            if window.shade.is_some_and(|id| project.shade(id).is_none()) {
+                findings.add(at, Problem::Missing("shade"));
             }
         },
     );
@@ -559,6 +567,9 @@ fn check_library(project: &Project, findings: &mut Findings) {
             );
             findings.range(at, "above_indoor", shading.above_indoor_c, -70.0, 95.0);
         }
+    }
+    for shade in &project.shades {
+        check_shade(shade, findings);
     }
     for case in &project.operating_cases {
         let at = Place::OperatingCase(case.id);
@@ -767,6 +778,46 @@ fn check_heat_pump(pump: &HeatPump, findings: &mut Findings) {
     }
 }
 
+fn check_shade(shade: &Shade, findings: &mut Findings) {
+    let at = Place::Shade(shade.id);
+    if shade.sticks_out() {
+        let (width_m, height_m) = (shade.opening_width_m, shade.opening_height_m);
+        findings.size(at, "opening_width", width_m, SMALLEST, LARGEST_SHADE_M);
+        findings.size(at, "opening_height", height_m, SMALLEST, LARGEST_SHADE_M);
+    }
+    if let Some(overhang) = shade.overhang {
+        let (depth_m, distance_m) = (overhang.depth_m, overhang.distance_m);
+        let past_sides_m = overhang.past_sides_m;
+        findings.size(at, "overhang_depth", depth_m, SMALLEST, LARGEST_SHADE_M);
+        findings.range(at, "overhang_distance", distance_m, 0.0, LARGEST_SHADE_M);
+        findings.range(at, "overhang_past", past_sides_m, 0.0, LARGEST_SHADE_M);
+    }
+    for (screen, depth, distance) in [
+        (shade.left, "left_depth", "left_distance"),
+        (shade.right, "right_depth", "right_distance"),
+    ] {
+        if let Some(screen) = screen {
+            findings.size(at, depth, screen.depth_m, SMALLEST, LARGEST_SHADE_M);
+            findings.range(at, distance, screen.distance_m, 0.0, LARGEST_SHADE_M);
+        }
+    }
+    findings.rows(
+        "obstacles",
+        &shade.obstacles,
+        |obstacle| &obstacle.name,
+        |findings, obstacle| {
+            findings.range(at, "from_direction", obstacle.from_deg, 0.0, 360.0);
+            findings.range(at, "to_direction", obstacle.to_deg, 0.0, 360.0);
+            findings.size(at, "obstacle_height", obstacle.height_deg, SMALLEST, 89.0);
+            // North has two numbers, and 0 to 360 is all round.
+            let is_only_north = obstacle.from_deg == 360.0 && obstacle.to_deg == 0.0;
+            if obstacle.from_deg == obstacle.to_deg || is_only_north {
+                findings.add(at, Problem::ObstacleWithoutWidth);
+            }
+        },
+    );
+}
+
 fn check_boreholes(boreholes: &Boreholes, findings: &mut Findings) {
     let at = Place::Plant;
     for (field, value, min, max) in [
@@ -796,6 +847,7 @@ pub fn validate(project: &Project) -> Vec<Finding> {
         Place::Construction,
     );
     findings.unique(project.window_types.iter().map(|w| w.id), Place::WindowType);
+    findings.unique(project.shades.iter().map(|s| s.id), Place::Shade);
     findings.unique(
         project.operating_cases.iter().map(|c| c.id),
         Place::OperatingCase,
@@ -981,7 +1033,8 @@ mod tests {
     use crate::climate::Climate;
     use crate::library::example_house;
     use crate::model::{
-        Activity, AirFrom, CoolingSource, EnergyCarrier, Measure, Part, Price, ScheduleRule,
+        Activity, AirFrom, CoolingSource, EnergyCarrier, Measure, Obstacle, Overhang, Part, Price,
+        ScheduleRule, SideScreen,
     };
 
     fn is_out_of_range(project: &Project, at: Place, name: &str) -> bool {
@@ -1012,6 +1065,105 @@ mod tests {
                 },
             }]
         );
+    }
+
+    #[test]
+    fn a_shade_needs_its_sizes_and_directions() {
+        let found = |change: &dyn Fn(&mut Shade)| {
+            let mut project = example_house();
+            let obstacle = Obstacle {
+                name: String::new(),
+                from_deg: 300.0,
+                to_deg: 60.0,
+                height_deg: 20.0,
+            };
+            let screen = Some(SideScreen {
+                depth_m: 0.5,
+                distance_m: 0.0,
+            });
+            let mut shade = Shade {
+                id: 1,
+                name: String::new(),
+                opening_width_m: 1.2,
+                opening_height_m: 1.4,
+                overhang: Some(Overhang {
+                    depth_m: 1.0,
+                    distance_m: 0.0,
+                    past_sides_m: 0.0,
+                }),
+                left: screen,
+                right: screen,
+                obstacles: vec![obstacle],
+            };
+            change(&mut shade);
+            project.shades.push(shade);
+            project.zones[0].windows[0].shade = Some(1);
+            let found = validate(&project).into_iter();
+            found.map(|finding| finding.problem).collect::<Vec<_>>()
+        };
+        let too_far = |field| Problem::OutOfRange {
+            field,
+            min: 0.0,
+            max: LARGEST_SHADE_M,
+        };
+        assert_eq!(found(&|_| {}), []);
+        assert_eq!(
+            found(&|shade| {
+                (shade.opening_width_m, shade.opening_height_m) = (0.0, 0.0);
+                shade.overhang.as_mut().unwrap().depth_m = 0.0;
+                shade.left.as_mut().unwrap().depth_m = 0.0;
+                shade.right.as_mut().unwrap().depth_m = 0.0;
+                shade.obstacles[0].height_deg = 0.0;
+            }),
+            [
+                "opening_width",
+                "opening_height",
+                "overhang_depth",
+                "left_depth",
+                "right_depth",
+                "obstacle_height"
+            ]
+            .map(Problem::Missing)
+        );
+        assert_eq!(
+            found(&|shade| {
+                let overhang = shade.overhang.as_mut().unwrap();
+                (overhang.distance_m, overhang.past_sides_m) = (-1.0, -1.0);
+                shade.left.as_mut().unwrap().distance_m = -1.0;
+                shade.right.as_mut().unwrap().distance_m = -1.0;
+            }),
+            [
+                "overhang_distance",
+                "overhang_past",
+                "left_distance",
+                "right_distance"
+            ]
+            .map(too_far)
+        );
+        let directions = found(&|shade| {
+            (shade.obstacles[0].from_deg, shade.obstacles[0].to_deg) = (-1.0, 361.0);
+        });
+        assert_eq!(directions.len(), 2);
+        assert_eq!(
+            found(&|shade| shade.obstacles[0].to_deg = 300.0),
+            [Problem::ObstacleWithoutWidth]
+        );
+        let sector = |from_deg, to_deg| {
+            found(&move |shade| {
+                (shade.obstacles[0].from_deg, shade.obstacles[0].to_deg) = (from_deg, to_deg);
+            })
+        };
+        assert_eq!(sector(360.0, 0.0), [Problem::ObstacleWithoutWidth]);
+        assert_eq!(sector(0.0, 360.0), []);
+        // The size of the opening only matters for what sticks out around it.
+        assert_eq!(
+            found(&|shade| {
+                shade.opening_width_m = 0.0;
+                (shade.overhang, shade.left, shade.right) = (None, None, None);
+            }),
+            []
+        );
+        assert_eq!(found(&|shade| shade.id = 2), [Problem::Missing("shade")]);
     }
 
     #[test]
